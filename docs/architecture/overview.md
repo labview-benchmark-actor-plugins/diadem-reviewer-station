@@ -35,4 +35,4 @@ The decisions are the [ADR register](adr/README.md).
 
 | Decision | Addresses |
 | --- | --- |
-| [ADR-0001](adr/ADR-0001-ecosystem-repository-standard.md) | DRS-REQ-001, DRS-REQ-002, DRS-REQ-003 |
+| [ADR-0001](adr/ADR-0001-ecosystem-repository-standard.md) | DRS-REQ-001, DRS-REQ-002, DRS-REQ-003, DRS-REQ-004 |

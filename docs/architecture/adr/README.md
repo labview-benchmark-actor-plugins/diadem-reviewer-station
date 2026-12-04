@@ -8,4 +8,4 @@
 
 | ADR | Title | Status | Traces to |
 | --- | --- | --- | --- |
-| [ADR-0001](ADR-0001-ecosystem-repository-standard.md) | Follow the ecosystem repository standard: gitflow, the RSR consumer kit and a generated wiki | Accepted | DRS-REQ-001, DRS-REQ-002, DRS-REQ-003 |
+| [ADR-0001](ADR-0001-ecosystem-repository-standard.md) | Follow the ecosystem repository standard: gitflow, the RSR consumer kit and a generated wiki | Accepted | DRS-REQ-001, DRS-REQ-002, DRS-REQ-003, DRS-REQ-004 |

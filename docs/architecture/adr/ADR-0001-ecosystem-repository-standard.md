@@ -2,20 +2,20 @@
 
 - Status: Accepted
 - Date: 2026-12-04
-- Traces to: DRS-REQ-001, DRS-REQ-002, DRS-REQ-003
+- Traces to: DRS-REQ-001, DRS-REQ-002, DRS-REQ-003, DRS-REQ-004
 
 ## Context
 
 The repository was created on 4 December 2026 with one `main` branch, a licence
 and no governance. It is a plugin of the LabVIEW Benchmark Actor and joins the
 ecosystem, whose members follow one standard:
-- repo-standards-review (RSR) ADR-0001 makes gitflow the branch doctrine;
+- repo-standards-review (RSR) `ADR-0001` makes gitflow the branch doctrine;
 - the RSR consumer kit pins the RSR release a member follows;
 - ecosystem SYS-REQ-003 requires each member's wiki to conform to
   `rsr/ecosystem-wiki-standard@8`.
 
 labview-benchmark-actor, the station's main input, follows the same standard at
-RSR `v0.15.0` (its ADR-0021 states the base-branch policy).
+RSR `v0.15.0` (its `ADR-0021` states the base-branch policy).
 
 ## Decision
 
@@ -36,13 +36,19 @@ RSR `v0.15.0` (its ADR-0021 states the base-branch policy).
    `docs/architecture/adr/`. Requirements are `DRS-REQ-NNN` blocks in
    `docs/requirements/srs.md`, traced in `docs/requirements/rtm.csv`, with tests
    `T-NNN` in `docs/testing/test-plan.md`.
+5. **Wiki workflow.** `.github/workflows/wiki.yml` runs the generator on every
+   pull request (`wiki-validate`, required on both branches). After every push
+   to `develop` it publishes the output to the wiki and checks a fresh clone
+   against the generator (`wiki-publish`). The reference checker
+   `projectbuddy-wiki` needs .NET and PostgreSQL, so it runs on the workstation
+   in a throwaway PostgreSQL 19 cluster after a publish, not in CI.
 
 ## Consequences
 
 - The design pass (#1) lands as the architecture overview and ADRs, through a
   pull request to `develop`.
-- A change to the wiki is a change to `docs/`; the wiki is regenerated after
-  each merge to `develop`.
+- A change to the wiki is a change to `docs/`. The wiki follows `develop`
+  through `wiki-publish`; an edit made on the wiki itself is overwritten.
 - Moving to a newer RSR release is a deliberate `cruft update` with its own pull
   request.
 - Ecosystem membership (ecosystem SYS-REQ-001) is recorded after the first
