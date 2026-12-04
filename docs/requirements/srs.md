@@ -82,7 +82,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Statement: The converter's DETT reader shall decode LBA's public trace `dett-1.6.7.det` to the values that `dett-1.6.7.expected.json` records for it.
 - Rationale: LBA's public trace and its expected decode prove the vendored reader without real data (ADR-0003, ADR-0013, ADR-0015).
 - Acceptance Criteria:
-  1. Both files are fetched from `labview-benchmark-actor` at `ext-v2.0.1`, and the trace's SHA-256 is checked first.
+  1. Both files are fetched from `labview-benchmark-actor` at `ext-v2.0.1`, and the trace's SHA-256 is checked first against `sha256` in the expected file.
   2. The decoded `isOverflowed`, `startIndex`, `messageCount`, `countsByEventType`, `firstEpochUs`, `lastEpochUs`, `timeOrdered`, `runs` and `eventsSha256` equal the expected values.
   3. It runs on a machine with no NI software.
 - Verification: Test (T-006).
@@ -106,7 +106,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Rationale: LBA records no UTC offset, and the converting machine's time zone may not be the recording's (ADR-0005).
 - Acceptance Criteria:
   1. A pair recorded at +02:00, converted in another time zone, gives `utc_offset_minutes` 120 and `utc_offset_source` `dett-pair`.
-  2. A pair whose offset changes between rows is refused, and the message names the first row where it changes.
+  2. A pair whose offset changes between rows is refused, naming the first row where it changes.
   3. A run needing an offset, with no pair and no `--utc-offset`, is refused; with `--utc-offset`, `utc_offset_source` is `operator`.
   4. A `--utc-offset` that disagrees with the pair is refused.
   5. A text export whose times span more than 12 hours, and a DETT export in relative time, are refused.
@@ -118,7 +118,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Statement: The converter shall refuse a run whose `NITraces` folder holds two files of one trace kind, a DETT `.txt` export without its `.det` or not matching it event for event, or a `.det` over the reader limits of ADR-0003.
 - Rationale: The `.det` holds the reference clock and the text export the VI names, joined row by row; one convention and sized limits let the converter find and read each trace (ADR-0003, ADR-0014).
 - Acceptance Criteria:
-  1. A folder with two `.det`, `.txt`, `.nitrace`, `.xml` or `.csv` files, or a `.txt` without a `.det`, is refused, and the message names the files.
+  1. A folder with two `.det`, `.txt`, `.nitrace`, `.xml` or `.csv` files, or a `.txt` without a `.det`, is refused, naming the files.
   2. A pair is refused, naming the first bad row, when the counts differ, a row's number is not its position, or a row's time, after the UTC offset, is more than 1 µs from its event's.
   3. A matching pair fills `VI`, `Event` and `Details` of `DettEvents` row for row.
   4. A `.det` alone is converted with empty text channels; `absent_inputs` names the `.txt`.
@@ -168,7 +168,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Acceptance Criteria:
   1. Each group except `Uniform` holds `span_first_s` and `span_last_s`, equal to its first and last `Time_s`.
   2. `DettEvents` holds `isOverflowed`, `startIndex` and `messageCount` from the `.det`; a synthetic overflowed trace gives `isOverflowed` true.
-  3. `VisaCalls` holds `call_count` and `clock_assumed` with the value `host-local`, and `Gpu` holds `utilization_lag_s`.
+  3. `VisaCalls` holds `call_count` and `clock_assumed` = `host-local`, and `Gpu` holds `utilization_lag_s`.
   4. A trace whose first instant is after the first frame has `late_start` true; otherwise false.
 - Verification: Test (T-013).
 
