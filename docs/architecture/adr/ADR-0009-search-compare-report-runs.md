@@ -54,7 +54,7 @@ benchmark run, after 25, 27 and 28 as it starts
 - Two runs line up on the same benchmark iteration, so their DETT patterns,
   VISA calls and curves overlay directly.
 - Reports are files on the laptop. A report leaves it only through its own
-  item on #25, one per run (ADR-0015, Q3).
+  item on [ecosystem discussion #25](https://github.com/svelderrainruiz/ecosystem/discussions/25), one per run (ADR-0015, Q3).
 
 ## Alternatives
 

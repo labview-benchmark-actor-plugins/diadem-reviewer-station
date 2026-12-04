@@ -40,7 +40,7 @@
    cross-check, whose verdict is published; the station publishes nothing.
 4. **Versions.** The repository names the releases of DIAdem, LabVIEW and
    the toolkits that the design was checked against, as product name and
-   version number only (ADR-0015, Q1, answered by the operator on #25).
+   version number only (ADR-0015, Q1, answered by the operator on [ecosystem discussion #25](https://github.com/svelderrainruiz/ecosystem/discussions/25)).
 
 ## Consequences
 
