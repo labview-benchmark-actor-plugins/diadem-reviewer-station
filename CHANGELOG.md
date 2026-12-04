@@ -20,3 +20,10 @@ All notable changes to this repository are recorded here. The format follows
   sound and vibration analysis, fallback, where it runs, data boundary, relation to LBA's reviewer station), the
   decisions ADR-0002 to ADR-0016, the requirements DRS-REQ-005 to DRS-REQ-016 (Planned) and their tests T-005 to
   T-016.
+
+### Changed
+
+- ADR-0015 records the operator's answers to its three data-boundary questions (#1), given on ecosystem discussion
+  #25 on 2026-12-04: the six NI product releases the design was checked against (D4), the four derived subsets of
+  run-a79502ec that may become fixtures once the fixture check exists (D5), and one approval item per run for a
+  product of a real run that leaves the laptop (D6). ADR-0009, ADR-0013 and the architecture overview follow.
