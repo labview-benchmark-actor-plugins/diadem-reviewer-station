@@ -41,14 +41,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Check out the wiki
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          repository: ${{ github.repository }}.wiki
-          path: .wiki
+      # The wiki repository uses SHA-256 object IDs. actions/checkout cannot detect the format of a .wiki repository
+      # and would create a SHA-1 repository, whose fetch fails ("mismatched algorithms"); git clone detects it.
+      - name: Clone the wiki
+        env:
+          WIKI_URL: https://github.com/${{ github.repository }}.wiki.git
+        run: git clone --quiet "$WIKI_URL" .wiki
       - name: Publish the wiki
         env:
           SOURCE_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 .repo-standards-review/wiki_generate.py --out .wiki
           cd .wiki
@@ -59,7 +61,8 @@ jobs:
           fi
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit --quiet -m "Generate from docs/ at ${SOURCE_SHA}"
-          git push --quiet origin HEAD
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" push --quiet origin HEAD
       - name: Verify the published wiki (drift check)
         env:
           WIKI_URL: https://github.com/${{ github.repository }}.wiki.git
