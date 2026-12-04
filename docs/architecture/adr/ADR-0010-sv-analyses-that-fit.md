@@ -25,7 +25,7 @@ LBA's signals are not uniform:
 | Frames | at most `captureMaxFps` frames per second, default 12, minimum 1 | 12 Hz by default | 4.7 Hz by default |
 | Image TDMS | at most one picture per second | 1 Hz or less | none useful |
 | DETT events | single events, read to 1 µs | not sampled | after 1 ms binning: 390 Hz |
-| NI I/O Trace calls | single calls, stamped to 0.1 ms | not sampled | after 1 ms binning: 390 Hz |
+| NI I/O Trace calls | single calls; NI documents milliseconds, run-a79502ec's exports write 0.1 ms (ADR-0004, Not verified) | not sampled | after 1 ms binning: 390 Hz |
 
 Sources: `ext-v2.0.1:src/capturePlatform.ts:369-384`,
 `ext-v2.0.1:src/capturePlatform.ts:312-313`,

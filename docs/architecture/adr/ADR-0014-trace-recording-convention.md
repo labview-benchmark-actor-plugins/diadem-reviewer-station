@@ -49,16 +49,20 @@ seen in them.
    - exactly one `.nitrace` file, saved from NI I/O Trace, and its `.xml`
      export; a `.csv` export is optional and used only when there is no
      `.xml`.
-   The converter refuses a folder with two files of one kind, and names them.
+   The converter refuses a folder with two files of one kind (`.det`, `.txt`,
+   `.nitrace`, `.xml` or `.csv`), and names them. It also refuses a `.txt`
+   without its `.det`: the `.det` holds the reference clock (ADR-0004) and the
+   overflow state, and the text has neither.
 2. **When and where.** Both traces are recorded on the capture's host, in the
    same session. They start before the capture and stop after it. The
    converter does not refuse a partial trace. It records, per input, the first
    and last time on the axis (DRS-REQ-013), so a gap is visible.
 3. **No silent loss.**
-   - DETT: Maximum Events above the run's events, or When Exceed Limit set to
-     Stop Tracing. The converter copies `isOverflowed`, `startIndex` and
-     `messageCount` to the `DettEvents` group and marks an overflowed trace in
-     the layout's title.
+   - DETT: Maximum Events above the run's events and at most 1,000,000, the
+     number the converter's reader limits are sized for (ADR-0003), or When
+     Exceed Limit set to Stop Tracing. The converter copies `isOverflowed`,
+     `startIndex` and `messageCount` to the `DettEvents` group and marks an
+     overflowed trace in the layout's title.
    - NI I/O Trace: a call history depth above the run's calls, or file logging
      to an I/O Trace Capture file. The converter records the export's call
      count and its first and last time. A trace that starts after the capture
@@ -73,8 +77,6 @@ seen in them.
 - The operator's habits become checkable: an overflow, a late start or an
   early stop shows in the run's properties and layout.
 - What would change this decision:
-  - no `.det`, only its `.txt`: the converter then uses the text alone with an
-    explicit UTC offset (ADR-0005), and records `dett_source=txt`;
   - a relative time format in the DETT export: refused (ADR-0005);
   - a CSV-only I/O Trace export: accepted, with fewer fields;
   - traces kept outside the run folder: a `--traces` option naming the folder,

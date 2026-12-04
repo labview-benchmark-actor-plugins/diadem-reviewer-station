@@ -67,13 +67,13 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 
 - Status: Accepted
 - Statement: The converter shall write each run's inputs to one TDMS file, `run.tdms`, in the layout `diadem-reviewer-station/run@1` of ADR-0002.
-- Rationale: DIAdem, LabVIEW and Measurement Data Viewer read TDMS as it is, and DataFinder indexes one file per run (ADR-0002, ADR-0009, ADR-0012).
+- Rationale: DIAdem, LabVIEW and Measurement Data Viewer read TDMS directly; DataFinder indexes one file per run (ADR-0002, ADR-0009, ADR-0012).
 - Acceptance Criteria:
   1. For a synthetic run with every input, a TDMS reader finds the groups `Frames`, `Resources`, `Gpu`, `DettEvents`, `VisaCalls`, `Markers` and `Uniform`, and the root property `drs_schema` = `diadem-reviewer-station/run@1`.
   2. Every group except `Uniform` has a float64 channel `Time_s` and a timestamp channel `Time`, both as long as its value channels, and its `Time_s` never decreases.
   3. Every `Uniform` channel has `wf_start_offset`, `wf_start_time`, `wf_increment` and `wf_samples`; none is named `Time_s` or `Time`.
   4. The root holds the properties of ADR-0002 and ADR-0009, and a run without a trace names it in `absent_inputs`.
-  5. On the operator's laptop, Measurement Data Viewer 0.6.0 opens a real run's `run.tdms`, finds each group's `Time` channel and draws curves of `Resources`, `Gpu` and `DettEvents` on one time axis.
+  5. On the laptop, Measurement Data Viewer 0.6.0 opens a real run's `run.tdms` and draws `Resources`, `Gpu` and `DettEvents` on one axis by their `Time` channels.
 - Verification: Test (T-005).
 
 ### DRS-REQ-006: DETT decoding
@@ -82,9 +82,9 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Statement: The converter's DETT reader shall decode LBA's public trace `dett-1.6.7.det` to the values that `dett-1.6.7.expected.json` records for it.
 - Rationale: LBA's public trace and its expected decode prove the vendored reader without real data (ADR-0003, ADR-0013, ADR-0015).
 - Acceptance Criteria:
-  1. The test fetches both files from `labview-benchmark-actor` at `ext-v2.0.1` and first checks the trace's SHA-256 against the expected decode's `sha256`.
+  1. Both files are fetched from `labview-benchmark-actor` at `ext-v2.0.1`, and the trace's SHA-256 is checked first.
   2. The decoded `isOverflowed`, `startIndex`, `messageCount`, `countsByEventType`, `firstEpochUs`, `lastEpochUs`, `timeOrdered`, `runs` and `eventsSha256` equal the expected values.
-  3. The test runs on a machine with no NI software.
+  3. It runs on a machine with no NI software.
 - Verification: Test (T-006).
 
 ### DRS-REQ-007: Shared time axis
@@ -94,7 +94,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Rationale: The operator declared the DETT timings canonical, and LBA's frames, samplers and DETT read one host clock (ADR-0004).
 - Acceptance Criteria:
   1. For a synthetic run with known instants in every input, every `Time_s` is within 1e-7 s of its expected value.
-  2. A DETT time comes from the reader's exact microseconds: an event 1 µs after `T0` has `Time_s` = 1e-6 within 1e-9 s.
+  2. DETT times use the reader's exact microseconds: an event 1 µs after `T0` has `Time_s` = 1e-6 within 1e-9 s.
   3. Each group's `Time` equals `T0` plus its `Time_s` within 1 µs, and the root holds `t0_utc`, `t0_unix_ms` and `reference_clock` = `DETT`.
   4. An offset added to all stamps of one input stays on the axis.
 - Verification: Test (T-007).
@@ -107,7 +107,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Acceptance Criteria:
   1. A pair recorded at +02:00, converted in another time zone, gives `utc_offset_minutes` 120 and `utc_offset_source` `dett-pair`.
   2. A pair whose offset changes between rows is refused, and the message names the first row where it changes.
-  3. A run whose text exports need an offset and that has no pair and no `--utc-offset` is refused; with `--utc-offset`, `utc_offset_source` is `operator`.
+  3. A run needing an offset, with no pair and no `--utc-offset`, is refused; with `--utc-offset`, `utc_offset_source` is `operator`.
   4. A `--utc-offset` that disagrees with the pair is refused.
   5. A text export whose times span more than 12 hours, and a DETT export in relative time, are refused.
 - Verification: Test (T-008).
@@ -115,13 +115,14 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 ### DRS-REQ-009: Trace files and the DETT pair
 
 - Status: Accepted
-- Statement: The converter shall refuse a run whose `NITraces` folder holds two files of one trace kind or whose DETT `.txt` export does not match its `.det` event for event.
-- Rationale: VI names and details come only from the text export, joined row by row to the `.det`, and one convention lets the converter find each trace (ADR-0003, ADR-0014).
+- Statement: The converter shall refuse a run whose `NITraces` folder holds two files of one trace kind, a DETT `.txt` export without its `.det` or not matching it event for event, or a `.det` over the reader limits of ADR-0003.
+- Rationale: The `.det` holds the reference clock and the text export the VI names, joined row by row; one convention and sized limits let the converter find and read each trace (ADR-0003, ADR-0014).
 - Acceptance Criteria:
-  1. A folder with two `.det`, two `.txt`, two `.nitrace` or two `.xml` files is refused, and the message names them.
+  1. A folder with two `.det`, `.txt`, `.nitrace`, `.xml` or `.csv` files, or a `.txt` without a `.det`, is refused, and the message names the files.
   2. A pair is refused, naming the first bad row, when the counts differ, a row's number is not its position, or a row's time, after the UTC offset, is more than 1 µs from its event's.
   3. A matching pair fills `VI`, `Event` and `Details` of `DettEvents` row for row.
-  4. A `.det` without a `.txt` is converted with empty text channels and named in `absent_inputs`.
+  4. A `.det` alone is converted with empty text channels; `absent_inputs` names the `.txt`.
+  5. The reader gets `maxInputBytes` 256 MiB and `maxRecords` 8,000,000; with `--dett-max-records 500` the public trace is refused, naming the file, `limit-records`, the limit and both remedies.
 - Verification: Test (T-009).
 
 ### DRS-REQ-010: Markers on the time axis
@@ -130,7 +131,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Statement: The converter shall put every LBA marker, DETT user-defined event and station marker of a run into the `Markers` group at its instant on the shared time axis.
 - Rationale: A tag set in LBA, in the traced VI or in DIAdem becomes one kind of event for the cursor and every search (ADR-0008).
 - Acceptance Criteria:
-  1. A synthetic `capture.json` with a user marker, an agent cue and a GPU-edge cue gives one row each, sorted by time, at `Time_s` = `instantMs` / 1000, with the fields of ADR-0008; a missing field is empty or NaN.
+  1. A synthetic `capture.json` with a user marker, an agent cue and a GPU-edge cue gives one row each, in time order, at `Time_s` = `instantMs` / 1000, with ADR-0008's fields (empty or NaN when missing).
   2. Each DETT User Defined event gives a row of kind `dett-user-event` at its DETT time, with its details text as the label.
   3. Each entry of `markers.station.json` in the station's run folder gives a row of kind `station-marker` at its `instantMs`, and a second conversion gives the same rows.
 - Verification: Test (T-010).
@@ -139,7 +140,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 
 - Status: Accepted
 - Statement: The converter shall write a copy of each CPU, RAM, disk and GPU curve on a uniform 0.1 s grid to the `Uniform` group.
-- Rationale: The sound and vibration analyses and DIAdem's FFT need uniform samples, and LBA's samplers are irregular at 10 Hz or less (ADR-0010).
+- Rationale: S&V analyses and DIAdem's FFT need uniform samples; LBA's samplers are irregular, at 10 Hz or less (ADR-0010).
 - Acceptance Criteria:
   1. Each grid value is the linear interpolation of its two neighbouring samples, within 1e-9 of the curve's range.
   2. A grid point inside a gap of more than 0.5 s between two samples is NaN.
@@ -154,7 +155,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Statement: The converter shall count DETT events and NI I/O Trace calls in 1 ms bins as waveform channels of the `Uniform` group.
 - Rationale: 1 ms bins make the trace stamps uniform signals with a band up to about 390 Hz (ADR-0010, ADR-0011).
 - Acceptance Criteria:
-  1. There is one channel for all DETT events, one per DETT event type and one for NI I/O Trace calls, each with `wf_increment` 0.001 and the other waveform properties of DRS-REQ-011.
+  1. There is one channel for all DETT events, one per DETT event type and one for NI I/O Trace calls, each with `wf_increment` 0.001 and DRS-REQ-011's other waveform properties.
   2. The bins start with the 0.1 s grid, and each 100 bins sum to the events of the matching 0.1 s interval.
   3. Each channel sums to the number of events or calls it counts; an event at a bin's start counts in that bin.
 - Verification: Test (T-012).
@@ -163,7 +164,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 
 - Status: Accepted
 - Statement: The converter shall record, for each input of a run, its first and last instant on the shared time axis, its known timing limits and, for the DETT trace, whether it overflowed.
-- Rationale: A partial or overflowed trace is still converted, so its limits show as properties (ADR-0004, ADR-0014).
+- Rationale: A partial or overflowed trace is still converted; its limits show as properties (ADR-0004, ADR-0014).
 - Acceptance Criteria:
   1. Each group except `Uniform` holds `span_first_s` and `span_last_s`, equal to its first and last `Time_s`.
   2. `DettEvents` holds `isOverflowed`, `startIndex` and `messageCount` from the `.det`; a synthetic overflowed trace gives `isOverflowed` true.
@@ -178,7 +179,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Rationale: The run folder is LBA's record of the capture, and LBA writes its markers there (ADR-0002, ADR-0008).
 - Acceptance Criteria:
   1. With a synthetic run folder made read-only, a conversion succeeds and writes only under `<stationRoot>\run-<uuid>\`.
-  2. The name, size and SHA-256 of every file in the run folder are the same before and after a conversion that merges a `markers.station.json`.
+  2. Every run-folder file's name, size and SHA-256 are unchanged by a conversion that merges a `markers.station.json`.
   3. A `<stationRoot>` inside a `captures\run-*` folder is refused before any input is read.
 - Verification: Test (T-014).
 
@@ -188,19 +189,19 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 - Statement: The review layout shall show the latest written frame at or before the cursor, on the one cursor that every curve, trace and marker area follows.
 - Rationale: The specialist reads frames, curves and trace events at one instant (ADR-0006, ADR-0007).
 - Acceptance Criteria:
-  1. On the laptop, the layout script builds the layout from a converted synthetic run; every axis system has `Time_s` as X, and a cursor step moves the cursor in every area.
-  2. At cursor positions before the first frame, on a frame, between two frames, on an unwritten frame and past the last frame, the picture and its text box show the frame, index and distances of ADR-0007.
-  3. The time from a cursor step to the new picture is measured over 100 steps and recorded as its median and maximum.
-  4. Criteria 1 and 2 also pass on one real run; only pass or fail and the timings are recorded.
+  1. On the laptop, the layout script builds the layout from a converted synthetic run; every axis system's X is `Time_s`, and one cursor step moves every area's cursor.
+  2. At a cursor before the first frame, on a frame, between frames, on an unwritten frame and after the last, the picture and its text box show what ADR-0007 specifies.
+  3. The delay from a cursor step to the new picture is recorded as the median and maximum of 100 steps.
+  4. Criteria 1 and 2 also pass on one real run; only the verdict and timings are recorded.
 - Verification: Test (T-015).
 
 ### DRS-REQ-016: No capture data in the repository
 
 - Status: Accepted
 - Statement: The repository shall hold no file taken or derived from an operator's capture or trace unless `test/fixtures/APPROVED.md` lists it with the link of its approval item on the ecosystem's fixture discussion (ADR-0015).
-- Rationale: The repository is public, and a capture holds screen pictures, VI and resource names, paths and hardware names (ADR-0013, ADR-0015).
+- Rationale: The repository is public; a capture holds screen pictures, VI and resource names, paths and hardware names (ADR-0013, ADR-0015).
 - Acceptance Criteria:
-  1. A CI check fails on a tracked file of a kind that ADR-0015 lists, and on a path or text holding `run-` and a UUID, unless `test/fixtures/APPROVED.md` lists the file with an approval link.
+  1. A CI check fails on a tracked file of a kind that ADR-0015 lists, and on a path or text holding `run-` and a UUID, unless `APPROVED.md` lists it with an approval link.
   2. A test commit of each kind fails the check, and passes once listed with a link.
   3. The check runs on every pull request and on every push to `develop`.
 - Verification: Test (T-016).

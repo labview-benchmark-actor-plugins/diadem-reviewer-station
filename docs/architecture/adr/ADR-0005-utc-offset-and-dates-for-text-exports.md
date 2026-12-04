@@ -6,15 +6,19 @@
 
 ## Context
 
-Two exports carry only a local time of day, with no date and no offset:
+Two exports carry only a time of day, with no date and no offset:
 - The DETT text export. DETT writes its time column in the format chosen on
   the General page of its Options dialog box. That page offers absolute and
   relative time and a set of format codes (NI DETT manual:
   `lvdett-api-ref/dialog-boxes_general-page-options-dialog-box.html`,
   "General Page (Options Dialog Box)"). In the operator's canonical capture
   run-a79502ec the format is an absolute time of day with seven decimal places.
-- The NI I/O Trace XML and CSV exports. Their times are a local time of day
-  to 0.1 ms (ADR-0004; NI I/O Trace help: `iotrace.chm/SelectingColumnHeaders.html`).
+- The NI I/O Trace XML and CSV exports. NI documents a call's start time as
+  hours, minutes, seconds and milliseconds, with no date and no time zone (NI
+  I/O Trace help: `iotrace.chm/SelectingColumnHeaders.html`, "Selecting Column
+  Headers"). In run-a79502ec the exports write a time of day with four
+  decimals (0.1 ms). That they are local time is an assumption (ADR-0004, Not
+  verified).
 
 LBA records no UTC offset in a run folder. A search of `capture.json`,
 `capture-meta.json` and the samplers' records at `ext-v2.0.1` finds no offset
@@ -52,7 +56,8 @@ export was made, row by row.
 - The offset rests on the operator's own data, not on the laptop's settings at
   conversion time.
 - The I/O Trace times use the same offset as DETT. That assumes both tools ran
-  on the same host in the same session (ADR-0014).
+  on the same host in the same session (ADR-0014), and that I/O Trace writes
+  local time, which is not verified (ADR-0004).
 - A run longer than 12 hours of text-export times cannot be converted until
   the rule is extended. LBA's capture length makes that unlikely, and the
   refusal says why.

@@ -18,7 +18,7 @@ differently:
 | Markers | `instantMs`, ms after the first frame | relative to `startMs` | `ext-v2.0.1:src/captureMarkers.ts:58-61` |
 | `resources.jsonl` | `ms`, Unix ms, taken after the sample's reads | the host's wall clock | `ext-v2.0.1:src/capturePlatform.ts:369-384` |
 | `gpu.jsonl` | `ms`, from nvidia-smi's local timestamp, parsed in the host's time zone | the host's wall clock, to 1 ms | `ext-v2.0.1:src/gpuSamples.ts:117-127` |
-| NI I/O Trace | the call's start time, as a local time of day to 0.1 ms | NI documents no clock | NI I/O Trace help: `iotrace.chm/SelectingColumnHeaders.html` ("Selecting Column Headers") |
+| NI I/O Trace | the call's start time, as hours, minutes, seconds and milliseconds; the exports of run-a79502ec write a time of day with four decimals (0.1 ms) | NI names no clock and no time zone; assumed the host's local time (see Not verified) | NI I/O Trace help: `iotrace.chm/SelectingColumnHeaders.html` ("Selecting Column Headers"); the format of run-a79502ec's exports (ADR-0015) |
 
 LBA's own DETT cross-check already treats a frame's time (`startMs + tMs`) and
 a DETT `TimeStamp` as readings of one clock
@@ -49,9 +49,19 @@ a DETT `TimeStamp` as readings of one clock
 | --- | --- |
 | GPU utilization reports compute about 0.45 s late on Windows (`ext-v2.0.1:src/gpuSamples.ts:69-76`) | `Gpu` group property `utilization_lag_s` |
 | A resource sample is stamped after its reads finish, sub-millisecond on the current sampler (`ext-v2.0.1:src/capturePlatform.ts:349-352`) | none: below the curve's resolution |
-| `arrival` frames are timed some frames after their grab (`ext-v2.0.1:src/capturePlatform.ts:20-25`) | root property `frame_clock`; a `Frames` channel `ArrivalTimed` (1 from `meta.frameClockFallbackFrame` on, `ext-v2.0.1:src/capturePlatform.ts:12-17`) |
+| `arrival` frames are timed some frames after their grab (`ext-v2.0.1:src/capturePlatform.ts:20-25`) | root property `frame_clock`; a `Frames` channel `ArrivalTimed`, by the rule below |
 | The latency between an event and its DETT or I/O Trace stamp | none: NI documents neither |
 | The I/O Trace's clock | `VisaCalls` group property `clock_assumed` = `host-local` |
+
+`ArrivalTimed` follows `capture.json` `meta`
+(`ext-v2.0.1:src/extension.ts:1885-1890`,
+`ext-v2.0.1:docs/requirements/srs.md:4303-4306`):
+- `frameClock` `arrival` with no `frameClockFallbackFrame`: LBA had no grab
+  times from the start, so 1 for every frame;
+- `frameClock` `arrival` with `frameClockFallbackFrame` = N: 0 for
+  `FrameIndex` below N and 1 from N on; LBA numbers frames from 1, as N does
+  (`ext-v2.0.1:src/captureRing.ts:312-316`);
+- `recorder` or `recording`: 0 for every frame.
 
 ## Consequences
 
@@ -66,6 +76,13 @@ a DETT `TimeStamp` as readings of one clock
   <-> Time Channels").
 - A capture whose host clock stepped during the run (a time sync) is not
   detected by the station. LBA's cross-check is where such a step shows up.
+- Not verified: that NI I/O Trace times are the host's local time of day, and
+  that they resolve 0.1 ms. NI's help gives only hours to milliseconds and no
+  time zone. Both rest on the format of run-a79502ec's exports (a time of day
+  with four decimals, no date and no zone) and on I/O Trace running on the
+  DETT host (ADR-0014). A run with a DETT user event logged just before a
+  known VISA call would test both; an I/O Trace that sits a whole UTC offset
+  away from DETT would show the times are not local.
 
 ## Alternatives
 

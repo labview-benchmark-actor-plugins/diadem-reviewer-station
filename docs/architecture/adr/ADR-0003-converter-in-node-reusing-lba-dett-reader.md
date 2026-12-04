@@ -15,8 +15,19 @@ NI documents no reader for the `.det` format.
 
 LBA already reads `.det` files without NI software, in Node.js:
 - `nrbf.mjs` decodes the .NET binary serialization that a `.det` file uses,
-  within fixed limits (`ext-v2.0.1:experiments/dett-timing/nrbf.mjs:24`,
-  `ext-v2.0.1:experiments/dett-timing/nrbf.mjs:221`).
+  within limits. By default it refuses an input over 64 MiB or with more than
+  1,000,000 records, each with a typed code, `limit-input` or `limit-records`
+  (`ext-v2.0.1:experiments/dett-timing/nrbf.mjs:24-30`,
+  `ext-v2.0.1:experiments/dett-timing/nrbf.mjs:221-241`;
+  `ext-v2.0.1:docs/testing/test-plan.md:139`). `readDettTrace(bytes, limits)`
+  passes a caller's limits on
+  (`ext-v2.0.1:experiments/dett-timing/dett-events.mjs:63-65`).
+- LBA's public trace has 188 events in 31,442 bytes
+  (`ext-v2.0.1:experiments/dett-timing/fixtures/dett-1.6.7.expected.json:3-11`),
+  and the reader counts 1,004 records in it: about 5.3 records and 167 bytes
+  per event. The default record limit thus ends near 187,000 events. DETT
+  keeps 100,000 events by default, and ADR-0014 asks the operator to raise
+  that when a run has more.
 - `readDettTrace` returns, for each message in stream order, `index`,
   `eventType`, `evtSubType`, `threadID`, `callChainID`, the `TimeStamp`
   (decimal seconds since 1904-01-01 UTC), and the same instant in Unix
@@ -55,7 +66,16 @@ LBA is licensed 0BSD (`ext-v2.0.1:package.json:7`); this repository is MIT.
      property `absent_inputs` names it.
 4. It writes `isOverflowed`, `startIndex` and `messageCount` as properties of
    the `DettEvents` group (ADR-0014).
-5. It parses the NI I/O Trace XML or CSV export itself. Those exports are text
+5. **Reader limits.** The converter calls `readDettTrace` with
+   `maxInputBytes` 256 MiB and `maxRecords` 8,000,000. That fits 1,000,000
+   events at the public trace's density with about half again as margin.
+   LBA's other limits stay as they are. `--dett-max-mib <n>` and
+   `--dett-max-records <n>` set the two limits for one conversion. When the
+   reader refuses with `limit-input` or `limit-records`, the converter refuses
+   the run. Its message names the `.det`, LBA's code, the limit and two
+   remedies: record again with Maximum Events at most 1,000,000 (ADR-0014), or
+   pass the option with a higher limit.
+6. It parses the NI I/O Trace XML or CSV export itself. Those exports are text
    (ADR-0014).
 
 ## Consequences
@@ -68,14 +88,18 @@ LBA is licensed 0BSD (`ext-v2.0.1:package.json:7`); this repository is MIT.
 - The converter runs and is tested on any machine with Node.js (ADR-0013).
 - A DETT release that changes the `.det` structure fails the decode with
   LBA's refusal codes. The station then waits for an LBA fix and re-vendors.
+- The reader holds the whole trace in memory, as in LBA. The raised limits
+  bound that; a trace near them needs a machine with memory to spare.
 
 ## Alternatives
 
-- **The text export alone.** Rejected as the default: it has only a local time
-  of day, with no date and no UTC offset, and its precision depends on the
-  operator's format setting (NI DETT manual:
-  `lvdett-api-ref/dialog-boxes_general-page-options-dialog-box.html`). ADR-0014
-  keeps it as the fallback when no `.det` exists.
+- **The text export alone.** Rejected: it has only a local time of day, with
+  no date and no UTC offset, no overflow state, and a precision that depends
+  on the operator's format setting (NI DETT manual:
+  `lvdett-api-ref/dialog-boxes_general-page-options-dialog-box.html`). A
+  `.txt` without its `.det` is refused (ADR-0014).
+- **LBA's default limits.** Rejected: they refuse a trace of more than about
+  187,000 events, which the recording convention allows.
 - **Reading the trace in LabVIEW.** Not possible: the toolkit's LabVIEW
   palette holds only the function that generates a user-defined trace event
   (NI DETT manual:

@@ -66,13 +66,15 @@ Concern: one instant means the same in every input.
 - **Origin.** `T0` is `capture.json` `startMs`, the first frame. Every group's
   `Time_s` is seconds after `T0`; its `Time` channel holds the same instants in
   UTC. Markers keep LBA's numbers: `Time_s` = `instantMs` / 1000.
-- **UTC offset.** The DETT and NI I/O Trace text exports hold a local time of
-  day only. The offset comes from the `.det` and `.txt` pair, row by row, or
-  from the operator; never from the converting machine.
+- **UTC offset.** The DETT and NI I/O Trace text exports hold a time of day
+  only. The DETT export's is local time; the offset comes from the `.det` and
+  `.txt` pair, row by row, or from the operator; never from the converting
+  machine. NI documents I/O Trace times to the millisecond with no time zone;
+  run-a79502ec's exports write 0.1 ms, and the station assumes local time.
 - **Unknown, and recorded as such.** The latency between an event and its DETT
-  or NI I/O Trace stamp; the clock NI I/O Trace reads (assumed host-local); a
-  clock step during the run. The GPU's reporting lag and arrival-timed frames
-  are recorded next to their channels.
+  or NI I/O Trace stamp; the clock and time zone NI I/O Trace writes (assumed
+  host-local; not verified, ADR-0004); a clock step during the run. The GPU's
+  reporting lag and arrival-timed frames are recorded next to their channels.
 
 Decisions: ADR-0004, ADR-0005. Requirements: DRS-REQ-007, DRS-REQ-008,
 DRS-REQ-013.
@@ -149,7 +151,7 @@ DRS-REQ-005.
 | LabVIEW analyses with S&V and ASPT | yes | no |
 | Repository checks, wiki | yes | every pull request and push |
 
-Decision: ADR-0013. Requirements: DRS-REQ-006, DRS-REQ-015.
+Decision: ADR-0013. Requirements: DRS-REQ-006, DRS-REQ-016.
 
 ### 3.8 Data boundary
 
