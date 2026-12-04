@@ -53,8 +53,8 @@ benchmark run, after 25, 27 and 28 as it starts
   and `frame_clock` is `recorder`, without opening the files.
 - Two runs line up on the same benchmark iteration, so their DETT patterns,
   VISA calls and curves overlay directly.
-- Reports are files on the laptop. Whether they may leave it is a data-boundary
-  question (ADR-0015).
+- Reports are files on the laptop. A report leaves it only through its own
+  item on #25, one per run (ADR-0015, Q3).
 
 ## Alternatives
 

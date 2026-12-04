@@ -160,11 +160,15 @@ Concern: nothing private leaves the laptop by way of this public repository.
 Tests use synthetic runs and LBA's public DETT trace, fetched by tag and
 SHA-256. No file of the operator's canonical capture run-a79502ec, or derived
 from it, is committed; the ADRs describe its schemas only. No NI text or
-images, and no product versions. Converted runs and reports stay on the
-laptop. Three data-boundary questions wait for the operator on
+images. Converted runs and reports stay on the laptop. The operator answered
+the three data-boundary questions on 2026-12-04 on
 [ecosystem discussion #25](https://github.com/svelderrainruiz/ecosystem/discussions/25):
-Q1 product versions, Q2 fixtures from run-a79502ec, Q3 converted runs and
-reports leaving the laptop. Decision: ADR-0015. Requirement: DRS-REQ-016.
+Q1, the repository names the releases of the six NI products that the design
+was checked against, by name and version number only; Q2, the raw run stays
+out, and four truncated, anonymised subsets derived from it may enter once
+the fixture check exists, each listed in `test/fixtures/APPROVED.md`; Q3, a
+converted run or report leaves the laptop only through its own item on #25,
+one per run. Decision: ADR-0015. Requirement: DRS-REQ-016.
 
 ### 3.9 Relation to LBA's reviewer station
 

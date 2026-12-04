@@ -38,8 +38,9 @@
    writes only under `<stationRoot>` (DRS-REQ-014). DIAdem and LabVIEW must run
    on the laptop's desktop anyway. LBA's Sandbox rule is for its own
    cross-check, whose verdict is published; the station publishes nothing.
-4. **Versions.** The repository names no product versions of DIAdem, LabVIEW
-   or the toolkits until the operator allows it (ADR-0015, open question Q1).
+4. **Versions.** The repository names the releases of DIAdem, LabVIEW and
+   the toolkits that the design was checked against, as product name and
+   version number only (ADR-0015, Q1, answered by the operator on #25).
 
 ## Consequences
 
