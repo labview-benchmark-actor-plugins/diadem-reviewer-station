@@ -15,3 +15,4 @@ All notable changes to this repository are recorded here. The format follows
   after every push to `develop` and checks the published wiki for drift.
 - The first software requirements (DRS-REQ-001 to DRS-REQ-004), their tests (T-001 to T-004), and the architecture
   description skeleton for the design pass (#1).
+- The published wiki passes the reference checker `projectbuddy-wiki` (DRS-REQ-004, T-004): 0 problems, exportable (#2).
