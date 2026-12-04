@@ -1,0 +1,30 @@
+{
+  "template": "https://github.com/svelderrainruiz/repo-standards-review-consumer-kit",
+  "commit": "028a485f6b56c3b29caaf73379edeb61e2940a26",
+  "checkout": "v0.15.0",
+  "context": {
+    "cookiecutter": {
+      "repo_name": "diadem-reviewer-station",
+      "forge": "github",
+      "github_runs_on": "ubuntu-latest",
+      "default_branches": "main,develop",
+      "gitlab_stage": "test",
+      "script_dirs": "",
+      "lf_paths": "*.py",
+      "exempt_paths": "",
+      "rsr_tag": "v0.15.0",
+      "rsr_commit": "3d4a10f1e974ad5a3cb09840c452159465154f6d",
+      "workbench_image": "registry.gitlab.com/svelderrainruiz/repo-standards-review/assurance-workbench@sha256:f3193f850d290feeb5cb99d8ded9e9eb1c3edd7f336f726b6308ef60e690c278",
+      "__kit_dir": "diadem-reviewer-station",
+      "_copy_without_render": [
+        ".repo-standards-review/check_consumer.py",
+        ".repo-standards-review/observations.py",
+        ".repo-standards-review/wiki_generate.py"
+      ],
+      "_gitattributes": ".gitattributes",
+      "_template": "https://github.com/svelderrainruiz/repo-standards-review-consumer-kit",
+      "_commit": "028a485f6b56c3b29caaf73379edeb61e2940a26"
+    }
+  },
+  "directory": null
+}

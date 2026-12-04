@@ -1,0 +1,4 @@
+ReqID,Requirement,TestID,CodeRef,Status,Notes
+DRS-REQ-001,"The repository shall pass the repo-standards-review consumer check of its pinned consumer kit on every pull request and on every push to main and develop.",T-001,".cruft.json; .repo-standards-review.json; .repo-standards-review/check_consumer.py; .github/workflows/repo-standards-review.yml",Implemented,"Baked with cruft from the consumer kit at v0.15.0 (#2)."
+DRS-REQ-002,"The repository's wiki shall be the output of the consumer kit's wiki generator for the docs/ folder at the head of develop, and it shall conform to rsr/ecosystem-wiki-standard@8.",T-002,".wiki-generator.json; .repo-standards-review/wiki_generate.py; docs/",Implemented,"Generated and checked under #2."
+DRS-REQ-003,"The repository shall refuse to merge a pull request into main unless its head branch is a release/* or hotfix/* branch.",T-003,".github/workflows/pr-base-branch-guard.yml",Implemented,"The main ruleset requires the check (#2)."

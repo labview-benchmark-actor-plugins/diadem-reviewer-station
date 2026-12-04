@@ -1,0 +1,34 @@
+name: PR Base Branch Guard
+
+# ADR-0001 / DRS-REQ-003: every non-release pull request targets `develop`; `main` takes only release/* and
+# hotfix/*. This runs on pull requests that target main and fails closed unless the head is a release-lane branch.
+# Pull requests that target develop do not trigger it.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-base-branch-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  base-branch-guard:
+    name: enforce non-release PRs target develop
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce the base-branch policy (ADR-0001)
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          case "$HEAD_REF" in
+            release/*|hotfix/*)
+              echo "ok: $HEAD_REF may target main" ;;
+            *)
+              echo "::error::Only release/* and hotfix/* branches may target main. Retarget $HEAD_REF to develop."
+              exit 1 ;;
+          esac
