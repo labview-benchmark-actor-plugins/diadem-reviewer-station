@@ -15,9 +15,9 @@ A row waives one file and has three cells:
    link. A row without such a link waives nothing.
 3. **Description**: what the file is and how it was derived (truncated, times shifted, names replaced).
 
-This file must be a regular UTF-8 file with no NUL byte; otherwise the check refuses it and it waives nothing. A row
-counts only at the left margin (indented by three spaces at most), outside HTML comments and fenced or indented code
-blocks.
+This file must be a regular UTF-8 file with no NUL byte and no HTML comment; otherwise the check refuses it and it
+waives nothing. A row counts only at the left margin (indented by three spaces at most), outside fenced or indented
+code blocks.
 
 For example:
 

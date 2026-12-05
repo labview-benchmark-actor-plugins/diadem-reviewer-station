@@ -161,34 +161,36 @@ class DataBoundaryCheckTest(unittest.TestCase):
                 self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
                 self.assert_passes(repo)
 
-    def test_rows_in_html_comments_or_indented_code_waive_nothing(self) -> None:
+    def test_rows_in_indented_code_waive_nothing(self) -> None:
         path = "fixtures/resources.jsonl"
         repo = self.make_repo({path: b'{"t": 0}\n'})
         row = f"| `{path}` | {VALID_LINK} | Example |"
-        for hidden in (
-            f"<!--\n{row}\n-->\n",
-            f"<!-- note\n\n{row}\n\nend -->\n",
-            f"<!-- unclosed\n{row}\n",
-            f"Text.\n\n    {row}\n",
-            f"\t{row}\n",
-        ):
+        for hidden in (f"Text.\n\n    {row}\n", f"\t{row}\n"):
             with self.subTest(hidden=hidden):
                 self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + hidden).encode()}, "hidden row")
                 self.assert_fails_naming(repo, path)
-        self.commit(repo, {APPROVED: (APPROVED_HEADER + "<!-- a note -->\n" + row + "\n").encode()}, "row")
+        self.commit(repo, {APPROVED: (APPROVED_HEADER + row + "\n").encode()}, "row")
         self.assert_passes(repo)
 
-    def test_a_comment_closing_inside_a_fence_does_not_expose_fenced_rows(self) -> None:
+    def test_an_approval_list_with_an_html_comment_is_refused(self) -> None:
         path = "fixtures/resources.jsonl"
         repo = self.make_repo({path: b'{"t": 0}\n'})
         row = f"| `{path}` | {VALID_LINK} | Example |"
-        repro = f"Type <!-- to open a comment.\n\n```text\n-->\n{row}\n```\n"
-        self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + repro).encode()}, "hidden row")
-        self.assert_fails_naming(repo, path)
-        # A <!-- inside a fence is text: it hides nothing after the fence.
-        fenced = f"```text\nType <!-- to open a comment.\n```\n\n{row}\n"
-        self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + fenced).encode()}, "row")
-        self.assert_passes(repo)
+        for comment in (
+            f"<!--\n{row}\n-->\n",
+            f"<!-- note\n\n{row}\n\nend -->\n",
+            f"<!-- unclosed\n{row}\n",
+            f"<!-- a note -->\n{row}\n",
+            f"Type <!-- to open a comment.\n\n```text\n-->\n{row}\n```\n",
+            f"<!--\n```\n-->\n```\n-->\n{row}\n",
+            f"```text\nType <!-- to open a comment.\n```\n\n{row}\n",
+        ):
+            with self.subTest(comment=comment):
+                self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + comment).encode()}, "comment")
+                result = run_check(repo)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"FAIL: {APPROVED}: refused: {APPROVED} must not contain HTML comments", result.stdout)
+                self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
 
     def test_a_symlink_target_in_the_index_is_scanned(self) -> None:
         repo = self.make_repo({})

@@ -12,8 +12,8 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   searched as raw bytes and with every NUL byte removed, so neither a NUL byte nor
   UTF-16 or UTF-32 text at any alignment hides a run folder name.
   A tracked symbolic link is never followed: its target text is scanned instead.
-  test/fixtures/APPROVED.md itself must be a regular UTF-8 file with no NUL byte;
-  rows in HTML comments, fenced or indented code blocks waive nothing.
+  test/fixtures/APPROVED.md itself must be a regular UTF-8 file with no NUL byte
+  and no HTML comment; rows in fenced or indented code blocks waive nothing.
 
 Exit 0 with a one-line summary when clean; exit 1 with one line per finding;
 exit 2 when the tracked files cannot be listed. Python standard library only.
@@ -102,14 +102,10 @@ def read_approvals(root: Path, links: dict[str, bytes]) -> tuple[set[str], set[s
     if APPROVED_PATH in links or file.is_symlink() or not file.is_file():
         return approved, unlinked, rows  # a link is refused by its content scan; it waives nothing
     text = plain_utf8(file.read_bytes())
-    if text is None:
+    if text is None or "<!--" in text:
         return approved, unlinked, rows  # refused by its content scan; it waives nothing
     fence: str | None = None
-    in_comment = False
     for number, line in enumerate(text.splitlines(), 1):
-        # Fences and comments are tracked in one pass, and a row counts only outside both (fail closed). Fence
-        # lines are tracked even inside a comment; inside a fence, <!-- and --> are text. Outside a fence, <!--
-        # hides every row up to the next --> outside a fence. A line holding any part of a comment is no row.
         marker = FENCE.match(line)
         if fence is not None:
             # A fence closes only on a run of its own character, at least as long, with nothing after it.
@@ -119,15 +115,6 @@ def read_approvals(root: Path, links: dict[str, bytes]) -> tuple[set[str], set[s
             continue
         if marker:
             fence = marker.group(1)
-            continue
-        if in_comment:
-            end = line.find("-->")
-            if end >= 0:
-                rest = line[end + 3:]
-                in_comment = "<!--" in rest and "-->" not in rest[rest.rfind("<!--") + 4:]
-            continue
-        if "<!--" in line:
-            in_comment = "-->" not in line[line.rfind("<!--") + 4:]
             continue
         stripped = line.strip()
         if INDENTED_CODE.match(line) or not stripped.startswith("|"):
@@ -197,6 +184,8 @@ def content_findings(root: Path, path: str, masks: dict[int, str], links: dict[s
         text = plain_utf8(data)
         if text is None:
             return [f"{path}: refused: the approval list must be UTF-8 text with no NUL byte"]
+        if "<!--" in text:
+            return [f"{path}: refused: {APPROVED_PATH} must not contain HTML comments"]
     else:
         text = decode_text(data)
     lines = [
