@@ -221,7 +221,42 @@
           "type": "float64",
           "values": []
         },
+        "DettCount": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "int32",
+          "values": []
+        },
+        "FirstDettRow": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "int32",
+          "values": []
+        },
+        "FirstMarkerRow": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "int32",
+          "values": []
+        },
+        "FirstVisaRow": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "int32",
+          "values": []
+        },
         "FrameIndex": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "int32",
+          "values": []
+        },
+        "Gap": {
           "length": 0,
           "properties": {},
           "propertyTypes": {},
@@ -244,6 +279,34 @@
             "unit_string": "string"
           },
           "type": "float64",
+          "values": []
+        },
+        "MarkerCount": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "int32",
+          "values": []
+        },
+        "NextWrittenRow": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "int32",
+          "values": []
+        },
+        "PrevWrittenRow": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "int32",
+          "values": []
+        },
+        "ShownRow": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "int32",
           "values": []
         },
         "Stream": {
@@ -277,6 +340,13 @@
           "type": "float64",
           "values": []
         },
+        "VisaCount": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "int32",
+          "values": []
+        },
         "Written": {
           "length": 0,
           "properties": {},
@@ -287,6 +357,7 @@
       },
       "properties": {
         "frame_count": 0,
+        "interval_median_s": "NaN",
         "partial_lines": 0,
         "span_first_s": "NaN",
         "span_last_s": "NaN",
@@ -295,6 +366,7 @@
       },
       "propertyTypes": {
         "frame_count": "int32",
+        "interval_median_s": "float64",
         "partial_lines": "int32",
         "span_first_s": "float64",
         "span_last_s": "float64",
