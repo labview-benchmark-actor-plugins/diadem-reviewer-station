@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import os
 import subprocess
 import sys
 import tempfile
@@ -62,7 +63,7 @@ class DataBoundaryCheckTest(unittest.TestCase):
             target = repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-        git(repo, "add", "--all")
+        git(repo, "add", "--", *files)
         git(repo, "commit", "--quiet", "-m", message)
 
     def approve(self, repo: Path, rows: str) -> None:
@@ -159,6 +160,56 @@ class DataBoundaryCheckTest(unittest.TestCase):
                 self.assert_fails_naming(repo, path)
                 self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
                 self.assert_passes(repo)
+
+    def test_rows_in_html_comments_or_indented_code_waive_nothing(self) -> None:
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        row = f"| `{path}` | {VALID_LINK} | Example |"
+        for hidden in (
+            f"<!--\n{row}\n-->\n",
+            f"<!-- note\n\n{row}\n\nend -->\n",
+            f"<!-- unclosed\n{row}\n",
+            f"Text.\n\n    {row}\n",
+            f"\t{row}\n",
+        ):
+            with self.subTest(hidden=hidden):
+                self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + hidden).encode()}, "hidden row")
+                self.assert_fails_naming(repo, path)
+        self.commit(repo, {APPROVED: (APPROVED_HEADER + "<!-- a note -->\n" + row + "\n").encode()}, "row")
+        self.assert_passes(repo)
+
+    def test_a_symlink_target_in_the_index_is_scanned(self) -> None:
+        repo = self.make_repo({})
+        cases = {
+            "notes-link": f"captures/{RUN_NAME}/notes.txt".encode(),
+            "fixtures/frame.png": b"harmless-target.txt",
+        }
+        for path, target in cases.items():
+            with self.subTest(path=path):
+                sha = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=target,
+                                     capture_output=True, check=True).stdout.decode().strip()
+                git(repo, "update-index", "--add", "--cacheinfo", f"120000,{sha},{path}")
+                git(repo, "commit", "--quiet", "-m", "link")
+                self.assert_fails_naming(repo, path)
+                self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test link |\n")
+                self.assert_passes(repo)
+                git(repo, "rm", "--quiet", "--cached", path)
+                self.commit(repo, {APPROVED: APPROVED_HEADER.encode()}, "unlink")
+
+    def test_a_symlink_is_scanned_not_followed(self) -> None:
+        repo = self.make_repo({"plain.txt": b"invented\n"})
+        link = repo / "notes-link"
+        try:
+            os.symlink(f"captures/{RUN_NAME}/notes.txt", link)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(f"os.symlink is unavailable ({type(error).__name__})")
+        git(repo, "-c", "core.symlinks=true", "add", "notes-link")
+        git(repo, "commit", "--quiet", "-m", "dangling link")
+        self.assert_fails_naming(repo, "notes-link")
+        result = subprocess.run([sys.executable, "-B", str(TOOL), "--root", str(repo), "--paths", "notes-link"],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL: notes-link: symbolic link target holds", result.stdout)
 
     def test_a_short_run_name_passes(self) -> None:
         repo = self.make_repo({

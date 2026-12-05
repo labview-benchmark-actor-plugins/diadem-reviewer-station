@@ -11,7 +11,9 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   as text by its byte order mark or as UTF-8; every file but APPROVED.md is also
   searched as raw bytes and with every NUL byte removed, so neither a NUL byte nor
   UTF-16 or UTF-32 text at any alignment hides a run folder name.
-  test/fixtures/APPROVED.md itself must be UTF-8 text with no NUL byte.
+  A tracked symbolic link is never followed: its target text is scanned instead.
+  test/fixtures/APPROVED.md itself must be a regular UTF-8 file with no NUL byte;
+  rows in HTML comments, fenced or indented code blocks waive nothing.
 
 Exit 0 with a one-line summary when clean; exit 1 with one line per finding;
 exit 2 when the tracked files cannot be listed. Python standard library only.
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import os
 import re
 import subprocess
 import sys
@@ -37,6 +40,9 @@ APPROVAL_LINK = re.compile(
 )
 URL = re.compile(r"https?://[^\s<>()\[\]]+")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
+SYMLINK_MODE = b"120000"
+COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+INDENTED_CODE = re.compile(r"(?: {4}|\t| {1,3}\t)")
 RUN_UUID_BYTES = re.compile(RUN_UUID.pattern.encode("ascii"), re.IGNORECASE)
 # UTF-32 comes first: the UTF-32 LE mark begins with the UTF-16 LE mark.
 BOMS = (
@@ -48,13 +54,29 @@ BOMS = (
 )
 
 
-def tracked_files(root: Path) -> list[str]:
-    result = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=False
-    )
+def git(root: Path, *args: str) -> bytes:
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False)
     if result.returncode != 0:
-        raise RuntimeError(result.stderr.decode("utf-8", "replace").strip() or "git ls-files failed")
-    return [p for p in result.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
+        raise RuntimeError(result.stderr.decode("utf-8", "replace").strip() or f"git {args[0]} failed")
+    return result.stdout
+
+
+def tracked_files(root: Path) -> tuple[list[str], dict[str, bytes]]:
+    """Return the tracked paths and, for each symbolic link (mode 120000), the target text git stores."""
+    paths: list[str] = []
+    links: dict[str, bytes] = {}
+    for entry in git(root, "ls-files", "-s", "-z").split(b"\0"):
+        if not entry:
+            continue
+        info, _, raw_path = entry.partition(b"\t")
+        mode, sha = info.split(b" ")[:2]
+        path = raw_path.decode("utf-8", "surrogateescape")
+        if path in paths:
+            continue  # an unmerged path is listed once per stage
+        paths.append(path)
+        if mode == SYMLINK_MODE:
+            links[path] = git(root, "cat-file", "blob", sha.decode("ascii"))
+    return paths, links
 
 
 def split_row(line: str) -> list[str]:
@@ -72,17 +94,19 @@ def unquote_path(cell: str) -> str:
     return cell
 
 
-def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str, str]]]:
+def read_approvals(root: Path, links: dict[str, bytes]) -> tuple[set[str], set[str], dict[int, tuple[str, str]]]:
     """Return (approved paths, paths listed without a valid link, {line number: (path, path cell)} of approved rows)."""
     approved: set[str] = set()
     unlinked: set[str] = set()
     rows: dict[int, tuple[str, str]] = {}
     file = root / APPROVED_PATH
-    if not file.is_file():
-        return approved, unlinked, rows
+    if APPROVED_PATH in links or file.is_symlink() or not file.is_file():
+        return approved, unlinked, rows  # a link is refused by its content scan; it waives nothing
     text = plain_utf8(file.read_bytes())
     if text is None:
         return approved, unlinked, rows  # refused by its content scan; it waives nothing
+    # HTML comments, even over several lines, hold no rows; blanking them keeps the line numbers.
+    text = COMMENT.sub(lambda comment: "\n" * comment.group().count("\n"), text)
     fence: str | None = None
     for number, line in enumerate(text.splitlines(), 1):
         marker = FENCE.match(line)
@@ -96,8 +120,8 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
                 fence = None
             continue
         stripped = line.strip()
-        if not stripped.startswith("|"):
-            continue
+        if INDENTED_CODE.match(line) or not stripped.startswith("|"):
+            continue  # a row indented four columns or more is an indented code block
         cells = split_row(stripped)
         if len(cells) != 3:
             continue
@@ -140,8 +164,18 @@ def hidden_run_name(data: bytes) -> bool:
     return bool(RUN_UUID_BYTES.search(data) or RUN_UUID_BYTES.search(data.replace(b"\0", b"")))
 
 
-def content_findings(root: Path, path: str, masks: dict[int, str]) -> list[str]:
-    """Scan a file's content for run folder names; masks maps a line number to a text to blank out on that line."""
+def content_findings(root: Path, path: str, masks: dict[int, str], links: dict[str, bytes]) -> list[str]:
+    """Scan a file's content, or a link's target text, for run folder names.
+
+    masks maps a line number to a text to blank out on that line. Links are never followed.
+    """
+    if path in links:
+        if path == APPROVED_PATH:
+            return [f"{path}: refused: the approval list must be a regular file, not a symbolic link"]
+        target = links[path]
+        if RUN_UUID.search(decode_text(target)) or hidden_run_name(target):
+            return [f"{path}: symbolic link target holds a run folder name with a UUID"]
+        return []
     file = root / path
     if not file.is_file():
         return []
@@ -168,9 +202,13 @@ def content_findings(root: Path, path: str, masks: dict[int, str]) -> list[str]:
     return []
 
 
-def check(root: Path, paths: list[str]) -> tuple[list[str], int]:
-    """Return (unwaived findings, number of waived findings)."""
-    approved, unlinked, rows = read_approvals(root)
+def check(root: Path, paths: list[str], links: dict[str, bytes] | None = None) -> tuple[list[str], int]:
+    """Return (unwaived findings, number of waived findings); links maps a symbolic link's path to its target text."""
+    links = dict(links or {})
+    for path in paths:
+        if path not in links and (root / path).is_symlink():
+            links[path] = os.fsencode(os.readlink(root / path))
+    approved, unlinked, rows = read_approvals(root, links)
     tracked = set(paths)
     # An approved row's path cell may hold a run folder name; it is masked only when that path is tracked.
     masks = {number: cell for number, (listed, cell) in rows.items() if listed in tracked}
@@ -185,7 +223,7 @@ def check(root: Path, paths: list[str]) -> tuple[list[str], int]:
             found.append(f"{path}: refused file kind {Path(name).suffix}")
         if RUN_UUID.search(path):
             found.append(f"{path}: path holds a run folder name with a UUID")
-        found.extend(content_findings(root, path, masks if path == APPROVED_PATH else {}))
+        found.extend(content_findings(root, path, masks if path == APPROVED_PATH else {}, links))
         if path in approved:
             waived += len(found)
             continue
@@ -204,11 +242,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
     try:
-        paths = [p.replace("\\", "/") for p in args.paths] if args.paths else tracked_files(root)
+        paths, links = ([p.replace("\\", "/") for p in args.paths], {}) if args.paths else tracked_files(root)
     except (OSError, RuntimeError) as error:
         print(f"data-boundary: ERROR: cannot list the tracked files: {error}", file=sys.stderr)
         return 2
-    findings, waived = check(root, paths)
+    findings, waived = check(root, paths, links)
     for finding in findings:
         print(f"data-boundary: FAIL: {finding}")
     if findings:
