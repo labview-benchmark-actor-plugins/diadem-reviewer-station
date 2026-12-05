@@ -62,12 +62,19 @@ All notable changes to this repository are recorded here. The format follows
 - The `Uniform` group (#14, DRS-REQ-011, DRS-REQ-012, ADR-0010, ADR-0011): `src/uniform.mjs` writes each CPU, RAM,
   disk and GPU curve on a 0.1 s grid (linear interpolation, NaN outside the samples and in gaps over 0.5 s) and
   counts DETT events, per event type, and NI I/O Trace calls in 1 ms bins, as waveforms on one grid with
-  `wf_start_offset`, `wf_start_time`, `wf_increment` and `wf_samples`. A group over 512 MiB is refused before it is
+  `wf_start_time` (the first point's instant), `wf_start_offset` 0, `wf_increment`, `wf_samples` and
+  `drs_t0_offset_s` (the first point's `Time_s`). A group over 512 MiB is refused before it is
   built, naming its span and the option `--uniform-max-mib`. The TDMS writer takes typed arrays. T-011 and T-012
-  check the values on synthetic runs, and the npTDMS cross-check reads each waveform's time track.
+  check the values on synthetic runs, and the npTDMS cross-check checks that each waveform's absolute time track
+  starts at its first point's instant.
 
 ### Changed
 
+- DRS-REQ-011 criterion 4, ADR-0010 and ADR-0012 (#14): a `Uniform` channel's `wf_start_time` is its first point's
+  instant and `wf_start_offset` is 0, because NI's waveform properties, which npTDMS follows, place a point at
+  `wf_start_time + wf_start_offset + k * wf_increment`; the start on `Time_s` is `drs_t0_offset_s`.
+- The converter checks the station root again right before it renames the staged `run.tdms` into place, and after
+  each retry's wait (#14, DRS-REQ-014).
 - ADR-0015 records the operator's answers to its three data-boundary questions (#1), given on ecosystem discussion
   #25 on 2026-12-04: the six NI product releases the design was checked against (D4), the four derived subsets of
   run-a79502ec that may become fixtures once the fixture check exists (D5), and one approval item per run for a

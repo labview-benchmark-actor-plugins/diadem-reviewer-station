@@ -75,8 +75,9 @@ test('T-011: each CPU, RAM, disk and GPU curve on a 0.1 s grid, NaN in gaps over
     const p = channel.properties;
     assert.equal(channel.type, 'float64', name);
     assert.equal(p.wf_increment, 0.1, name);
-    assert.equal(p.wf_start_offset, -0.2, name);
-    assert.equal(tdmsTimeToUnixNs(p.wf_start_time), t0Ns + BigInt(startUs) * 1000n, `${name}: wf_start_time is T0 plus wf_start_offset`);
+    assert.equal(p.wf_start_offset, 0, name);
+    assert.equal(p.drs_t0_offset_s, -0.2, name);
+    assert.equal(tdmsTimeToUnixNs(p.wf_start_time), t0Ns + BigInt(startUs) * 1000n, `${name}: wf_start_time is the first point's instant`);
     assert.equal(p.wf_samples, points, name);
     assert.equal(channel.values.length, points, name);
 
@@ -122,7 +123,7 @@ test('T-011: each CPU, RAM, disk and GPU curve on a 0.1 s grid, NaN in gaps over
   assert.deepEqual(raw('Gpu', 'Gpu1UtilizationPct'), gpu.map((s) => s.gpus[1].utilizationPct));
   assert.deepEqual(raw('Gpu', 'Gpu0PowerW'), gpu.map((s) => s.gpus[0].powerW ?? Number.NaN));
 
-  assert.deepEqual([uniform.properties.grid_start_s, uniform.properties.grid_points], [-0.2, points]);
+  assert.deepEqual([uniform.properties.drs_t0_offset_s, uniform.properties.grid_points], [-0.2, points]);
 });
 
 // DETT events at these µs after T0: the first on the grid start, others on bin starts, inside bins, on the start of a
@@ -150,7 +151,8 @@ test('T-012: DETT events, per type, and NI I/O Trace calls in 1 ms bins with the
     // Criterion 1: waveform properties.
     assert.equal(channel.type, 'int32', name);
     assert.equal(p.wf_increment, 0.001, name);
-    assert.equal(p.wf_start_offset, -0.3, name);
+    assert.equal(p.wf_start_offset, 0, name);
+    assert.equal(p.drs_t0_offset_s, -0.3, name);
     assert.equal(tdmsTimeToUnixNs(p.wf_start_time), run.t0Us * 1000n + BigInt(startUs) * 1000n, name);
     assert.equal(p.wf_samples, bins, name);
     assert.equal(channel.values.length, bins, name);
@@ -185,12 +187,13 @@ test('T-012.2: with curves and events, the bins start with the 0.1 s grid and 10
   const uniform = tdms.groups.get('Uniform');
   const curve = uniform.channels.get('CpuPct').properties;
   const rate = uniform.channels.get('DettEventsPerMs').properties;
-  assert.equal(curve.wf_start_offset, -0.5, 'the first DETT event, at -0.5 s, is the earliest instant');
-  assert.equal(rate.wf_start_offset, curve.wf_start_offset);
+  assert.equal(curve.drs_t0_offset_s, -0.5, 'the first DETT event, at -0.5 s, is the earliest instant');
+  assert.equal(rate.drs_t0_offset_s, curve.drs_t0_offset_s);
   assert.deepEqual(rate.wf_start_time, curve.wf_start_time);
   assert.equal(rate.wf_samples, 100 * curve.wf_samples);
   for (const [name, channel] of uniform.channels) {
-    assert.equal(channel.properties.wf_start_offset, -0.5, name);
+    assert.equal(channel.properties.wf_start_offset, 0, name);
+    assert.equal(channel.properties.drs_t0_offset_s, -0.5, name);
     assert.equal(channel.properties.wf_samples, channel.values.length, name);
   }
   assert.equal(sum(uniform.channels.get('DettEventsPerMs').values), 8);

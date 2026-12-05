@@ -9,8 +9,9 @@
 //
 // Both grids start at one instant, the multiple of 0.1 s at or before the earliest sample, event or call of these
 // inputs, and end with the 0.1 s interval that holds the latest, so each 100 bins sum to one 0.1 s interval. Every
-// channel has wf_start_offset (seconds on Time_s), wf_start_time (the same instant in UTC), wf_increment and
-// wf_samples. Instants are placed in integer nanoseconds after T0, so a stamp on a bin's start counts in that bin.
+// channel has wf_start_time (the first point's instant in UTC), wf_start_offset 0, wf_increment and wf_samples, as
+// NI's waveform properties define them: a reader places point k at wf_start_time + wf_start_offset + k * wf_increment
+// (npTDMS's time_track). drs_t0_offset_s keeps the first point's Time_s, its seconds after T0. Instants are placed in integer nanoseconds after T0, so a stamp on a bin's start counts in that bin.
 //
 // The group's size grows with the span of its inputs, not with their sample count. A span that would need more than
 // the limit (512 MiB of channel data by default) is refused before anything is allocated.
@@ -104,7 +105,7 @@ export function uniformGroup({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIF
     gap_limit_s: GAP_LIMIT_S,
   };
   if (first === null) {
-    return { name: 'Uniform', properties: { ...properties, grid_start_s: Number.NaN, grid_points: { type: 'int32', value: 0 } }, channels: [] };
+    return { name: 'Uniform', properties: { ...properties, drs_t0_offset_s: Number.NaN, grid_points: { type: 'int32', value: 0 } }, channels: [] };
   }
 
   const startIndex = floorDiv(first - t0Ns, POINT_NS);
@@ -126,12 +127,13 @@ export function uniformGroup({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIF
   const bins = points * BINS_PER_POINT;
   const startNs = t0Ns + startIndex * POINT_NS;
   const waveform = (increment, samples) => ({
-    wf_start_offset: startS,
     wf_start_time: { type: 'timestamp', value: startNs },
+    wf_start_offset: 0,
     wf_increment: increment,
     wf_samples: { type: 'int32', value: samples },
     wf_xname: 'Time',
     wf_xunit_string: 's',
+    drs_t0_offset_s: startS,
   });
 
   const channels = curves.map(({ group, channel, time }) => {
@@ -182,7 +184,7 @@ export function uniformGroup({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIF
 
   return {
     name: 'Uniform',
-    properties: { ...properties, grid_start_s: startS, grid_points: { type: 'int32', value: points } },
+    properties: { ...properties, drs_t0_offset_s: startS, grid_points: { type: 'int32', value: points } },
     channels,
   };
 }

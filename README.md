@@ -67,8 +67,9 @@ later, as CI runs.
   ([ADR-0010](docs/architecture/adr/ADR-0010-sv-analyses-that-fit.md)): each CPU, RAM, disk and GPU curve on a
   0.1 s grid by linear interpolation, NaN before the first sample, after the last and in a gap of more than 0.5 s;
   DETT events (all, and per event type) and NI I/O Trace calls counted in 1 ms bins (`DettEventsPerMs`,
-  `DettEventsPerMs_Type<n>`, `VisaCallsPerMs`). Every channel is a waveform (`wf_start_offset` on `Time_s`,
-  `wf_start_time` in UTC, `wf_increment`, `wf_samples`) on one grid that starts at a multiple of 0.1 s at or before
+  `DettEventsPerMs_Type<n>`, `VisaCallsPerMs`). Every channel is a waveform (`wf_start_time`, the first point's
+  instant in UTC, `wf_start_offset` 0, `wf_increment`, `wf_samples`, and `drs_t0_offset_s`, the first point's
+  `Time_s`) on one grid that starts at a multiple of 0.1 s at or before
   the first sample, event or call, so 100 bins sum to one 0.1 s point. A group over 512 MiB is refused before it is
   built (`--uniform-max-mib`).
 - `src/tdms-writer.mjs`: a TDMS 2.0 writer in one segment, with no dependencies.

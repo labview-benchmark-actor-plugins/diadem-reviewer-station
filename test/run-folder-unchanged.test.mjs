@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { rename as renameAsync, writeFile as writeFileAsync } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -100,6 +101,34 @@ test('T-014.1: a station root swapped for a link into the run while the inputs a
   assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', String(outcome));
   assert.deepEqual(listing(run.runDir), before, 'no folder, run.tdms or staging file was created in the run folder');
   assert.equal(existsSync(join(run.runDir, run.runName)), false, 'no station run folder was created inside the run');
+});
+
+test('T-014.1: a station root swapped for a link into the run after run.tdms is staged is refused before the rename', async (t) => {
+  const parent = join(work.dir, 'swapped-after-write');
+  const run = await writeSyntheticRun(parent);
+  const before = listing(run.runDir);
+  const station = join(parent, 'station');
+  let linked = false;
+  let renamed = false;
+  const fs = {
+    writeFile: async (path, data, options) => {
+      await writeFileAsync(path, data, options);
+      renameSync(station, join(parent, 'station-moved'));
+      linked = tryLink(dirname(run.runDir), station);
+    },
+    rename: async (...args) => {
+      renamed = true;
+      return renameAsync(...args);
+    },
+  };
+  const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs }).catch((error) => error);
+  if (!linked) {
+    t.skip('links cannot be made here');
+    return;
+  }
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', String(outcome));
+  assert.equal(renamed, false, 'no rename was tried');
+  assert.deepEqual(listing(run.runDir), before, 'no run.tdms or staging file in the run folder');
 });
 
 test('T-014.1: a destination <root>/<run folder name> that is a link into a run is refused, and the run folder stays', async (t) => {

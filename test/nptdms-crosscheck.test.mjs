@@ -82,6 +82,15 @@ function assertWithinOneUs(text, ns, where) {
   assert.ok(diff <= 1000n && diff >= -1000n, `${where}: ${text} is ${diff} ns from the written instant`);
 }
 
+/** The earliest Time, in Unix ns, of the groups the Uniform group is built from. */
+function earliestInputNs(tdms) {
+  const firsts = ['Resources', 'Gpu', 'DettEvents', 'VisaCalls']
+    .map((name) => tdms.groups.get(name)?.channels.get('Time')?.values[0])
+    .filter((stamp) => stamp !== undefined)
+    .map(tdmsTimeToUnixNs);
+  return firsts.reduce((a, b) => (b < a ? b : a));
+}
+
 test('npTDMS reads run.tdms as the test reader does', { skip: PYTHON === null && 'no Python with nptdms (set DRS_NPTDMS_PYTHON)' }, async () => {
   let checkedWaveforms = 0;
   for (const [label, options] of [['full', {}], ['no-traces', { dett: false, visa: false, gpu: false }]]) {
@@ -110,18 +119,22 @@ test('npTDMS reads run.tdms as the test reader does', { skip: PYTHON === null &&
         }
         const p = channel.properties;
         if ('wf_increment' in p) {
-          // npTDMS builds the waveform's time track from wf_start_offset, wf_increment and wf_start_time.
+          // npTDMS places point k at wf_start_time + wf_start_offset + k * wf_increment, as NI's waveform properties
+          // define them; wf_start_offset is 0, so its absolute start is wf_start_time, the first point's instant.
           const track = other.channels[channelName].time_track;
           assert.ok(track, `${where} has a time track`);
-          assert.ok(Math.abs(track.first - p.wf_start_offset) < 1e-9, `${where} first ${track.first}`);
+          assert.equal(p.wf_start_offset, 0, where);
+          assert.ok(Math.abs(track.first) < 1e-12, `${where} first ${track.first}`);
           assert.ok(Math.abs(track.step - p.wf_increment) < 1e-9, `${where} step ${track.step}`);
-          assert.ok(Math.abs(track.last - (p.wf_start_offset + (channel.values.length - 1) * p.wf_increment)) < 1e-6, `${where} last ${track.last}`);
-          // npTDMS's absolute time track is wf_start_time plus the relative track. ADR-0010 and ADR-0012 make
-          // wf_start_time the first point's own instant (the viewer's absolute start) and wf_start_offset its Time_s
-          // (DIAdem's relative start), so npTDMS's absolute start is that instant plus wf_start_offset.
-          const offsetNs = BigInt(Math.round(p.wf_start_offset * 1e9));
-          assertWithinOneUs(track.first_absolute, tdmsTimeToUnixNs(p.wf_start_time) + offsetNs, `${where} absolute start`);
-          assert.equal(tdmsTimeToUnixNs(p.wf_start_time), run.t0Us * 1000n + offsetNs, `${where} wf_start_time is T0 plus wf_start_offset`);
+          assert.ok(Math.abs(track.last - (channel.values.length - 1) * p.wf_increment) < 1e-6, `${where} last ${track.last}`);
+          // The first point is T0 + drs_t0_offset_s, a multiple of 0.1 s at or before the earliest sample, event or
+          // call, and less than 0.1 s before it: npTDMS's absolute time must be that instant, with no shift.
+          const firstUs = run.t0Us + BigInt(Math.round(p.drs_t0_offset_s * 1e6));
+          assert.ok(Math.round(p.drs_t0_offset_s * 1e6) % 100_000 === 0, `${where} drs_t0_offset_s ${p.drs_t0_offset_s}`);
+          const earliestNs = earliestInputNs(ours);
+          assert.ok(firstUs * 1000n <= earliestNs && earliestNs < firstUs * 1000n + 100_000_000n, `${where} first point against the earliest input`);
+          assertWithinOneUs(track.first_absolute, firstUs * 1000n, `${where} npTDMS absolute start`);
+          assert.equal(tdmsTimeToUnixNs(p.wf_start_time), firstUs * 1000n, `${where} wf_start_time`);
           checkedWaveforms += 1;
         }
       }

@@ -561,8 +561,10 @@ function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
 }
 
 // Windows refuses a rename onto a file that another rename is replacing at that moment; that is transient.
-async function renameReplacing(from, to, renameFile = rename) {
+// `check` runs right before each attempt, so the station root is checked again after every wait.
+async function renameReplacing(from, to, renameFile = rename, check = async () => {}) {
   for (let attempt = 0; ; attempt += 1) {
+    await check();
     try {
       return await renameFile(from, to);
     } catch (error) {
@@ -681,7 +683,7 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   await mkdir(stationRunDir, { recursive: true });
   await checkStationRoot(stationRoot, runDir);
   const tdmsPath = join(stationRunDir, RUN_FILE);
-  await writeStaged(tdmsPath, bytes, fs);
+  await writeStaged(tdmsPath, bytes, fs, () => checkStationRoot(stationRoot, runDir));
   return { stationRunDir, tdmsPath, bytes: bytes.length, file };
 }
 
@@ -802,14 +804,14 @@ async function releaseLock({ lockPath, body }) {
 
 /**
  * Write `bytes` to `path` through an exclusive staging file beside it and a rename, so a reader sees all or nothing.
- * `beforeRename`, when given, runs between the staging write and the rename.
+ * `check`, when given, runs right before each rename attempt.
  */
-async function writeStaged(path, bytes, fs, beforeRename) {
+async function writeStaged(path, bytes, fs, check) {
   const staging = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
   try {
     await fs.writeFile(staging, bytes, { flag: 'wx' });
-    if (beforeRename) await beforeRename();
-    await renameReplacing(staging, path, fs.rename);
+    // The write is a wait too: `check`, when given, runs right before the rename and after each retry's wait.
+    await renameReplacing(staging, path, fs.rename, check);
   } catch (error) {
     // EEXIST from the exclusive create means the file is someone else's; any later failure leaves ours behind.
     if (error?.code !== 'EEXIST') await rm(staging, { force: true });
