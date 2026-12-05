@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, TRACE_KINDS } from '../src/convert.mjs';
 import { dettTextExport, ioTraceCsvExport, ioTraceXmlExport, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
-import { joinDettText, parseDettText, parseIoTraceCsv, parseIoTraceXml, readTextExport } from '../src/text-exports.mjs';
+import { ioTraceExportSource, joinDettText, parseDettText, parseIoTraceCsv, parseIoTraceXml, readTextExport } from '../src/text-exports.mjs';
 import { readTdms } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -328,4 +328,33 @@ test('a text export over the read limit is refused from its size with limit-inpu
   await refusal(readTextExport(path, { maxBytes: 100, fs }), 'limit-input', /invented-capture\.csv: the text export is 101 bytes; the converter reads text exports of at most 100 bytes/);
   assert.equal(opened, false);
   assert.match(await readTextExport(path, { maxBytes: 100_000 }), /^"viOpen/);
+});
+
+test('a CSV status of about 1 MB that would make the status pattern backtrack is refused in well under a second', async () => {
+  const s = await syntheticRun({ dett: false, nitraceFiles: {} });
+  for (const status of [`Status: x${' '.repeat(1_000_000)}y`, `Status: ${'('.repeat(1_000_000)} z`]) {
+    await writeFile(join(s.nitraces, 'invented-capture.csv'), `a,b,c,${status}\r\n`);
+    const started = performance.now();
+    await assert.rejects(ioTraceExportSource()({ nitracesDir: s.nitraces, nitraceFiles: ['invented-capture.csv'] }), (e) => e instanceof ConvertRefusal && e.code === 'bad-export' && /invented-capture\.csv line 1: call 0 is not in the layout/.test(e.message));
+    assert.ok(performance.now() - started < 1000, `${status.slice(0, 12)}... took ${performance.now() - started} ms`);
+  }
+});
+
+test('a text export with two BOMs is refused as DETT .txt, CSV and XML; one BOM is accepted', async () => {
+  const BOM = '\ufeff';
+  const dett = await syntheticRun({ dettText: { offsetMinutes: 60 } });
+  const txt = dettTextExport(dett.run.dettTrace, { offsetMinutes: 60 });
+  await writeFile(join(dett.nitraces, 'invented-trace.txt'), BOM + txt);
+  await convert(dett);
+  await writeFile(join(dett.nitraces, 'invented-trace.txt'), BOM + BOM + txt);
+  await refusal(convert(dett), 'bad-export', /invented-trace\.txt row 0 \(line 1\) has the number "\ufeff0", not a row number/);
+  for (const format of ['csv', 'xml']) {
+    const s = await syntheticRun({ dett: false, iotrace: { format, offsetMinutes: 0 } });
+    const name = `invented-capture.${format}`;
+    const text = format === 'xml' ? ioTraceXmlExport(s.run.visaCalls) : ioTraceCsvExport(s.run.visaCalls);
+    await writeFile(join(s.nitraces, name), BOM + text);
+    assert.equal(read(await convert(s, { utcOffset: 0 })).groups.get('VisaCalls').channels.get('Call').values.length, 3, format);
+    await writeFile(join(s.nitraces, name), BOM + BOM + text);
+    await refusal(convert(s, { utcOffset: 0 }), 'bad-export', new RegExp(`${name.replace('.', '\\.')} line 1`));
+  }
 });

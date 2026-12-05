@@ -75,7 +75,8 @@ export function formatUtcOffset(minutes) {
   return `${minutes < 0 ? '-' : '+'}${String(Math.floor(size / 60)).padStart(2, '0')}:${String(size % 60).padStart(2, '0')}`;
 }
 
-const UTF8 = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM: readTextExport strips one BOM itself; the decoder must not strip a second.
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /**
  * Read a text export of at most `maxBytes` (stat first, then a bounded read) and decode it: UTF-8 with or without a
@@ -526,7 +527,8 @@ function* csvRecords(text, file, { maxFields, layout }) {
 
 const CSV_IDS = /^Process ID:\s*(\S+)\s+Thread ID:\s*(\S+)\s*$/;
 const CSV_TIMES = /^Start Time:\s*(\S+)\s+Call Duration\s*(\S+)\s*$/;
-const CSV_STATUS = /^Status:\s*(\S+)\s*(?:\((.*)\))?\s*$/;
+// The status code cannot hold white space or '(', so the pattern cannot backtrack quadratically.
+const CSV_STATUS = /^Status:\s*([^\s(]+)(?:\s*\((.*)\))?\s*$/;
 
 const CSV_LAYOUT = 'the export has the call, its IDs, its times and its status';
 // The four fields and the empty one after the trailing comma.

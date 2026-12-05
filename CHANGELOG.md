@@ -98,7 +98,11 @@ All notable changes to this repository are recorded here. The format follows
   at its first bad row, whether the row fails to parse or to pair; parsing stops at the first row that does not
   parse. The DETT text, CSV and JSON-lines readers scan their text record by record instead of splitting it or
   building every record first, so an export of millions of empty or malformed lines under the read limit is refused
-  at its first bad record instead of exhausting the heap.
+  at its first bad record instead of exhausting the heap. A DETT row's fields are found from its first six tabs, the
+  rest kept as Details, and a CSV record of more than 5 fields (the four and the empty one after the trailing comma)
+  is refused with `bad-export` as soon as its sixth field starts; records with extra empty fields, accepted before,
+  are refused. The CSV status pattern no longer backtracks quadratically on a long status field, and a text export
+  with two BOMs is refused: only one leading BOM is stripped.
 - T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
 
 ### Changed
