@@ -8,6 +8,7 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- The proposed frame-correlator design and acceptance test (DRS-REQ-023, ADR-0019, T-023; #35).
 - The design of the station's part of the ecosystem's DIAdem adoption (grant G25): ADR-0017 runs the station on each
   DIAdem license holder's machine, started from the LabVIEW Benchmark Actor 3.0.0, and ADR-0018 reviews the ecosystem's
   requirements and API confidence levels in DIAdem; DRS-REQ-018 to DRS-REQ-022 and T-018 to T-022, all planned.
