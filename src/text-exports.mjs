@@ -133,15 +133,24 @@ export function parseDettText(text, file, { maxRows = Number.POSITIVE_INFINITY }
 }
 
 function parseDettRow(line, where) {
-  const fields = line.split('\t');
+  // Only the first six tabs are located: the details keep any further tabs, as split('\t') and join('\t') would.
+  const fields = [];
+  let from = 0;
+  while (fields.length < 6) {
+    const tab = line.indexOf('\t', from);
+    if (tab === -1) break;
+    fields.push(line.slice(from, tab));
+    from = tab + 1;
+  }
+  fields.push(line.slice(from));
   if (fields.length < 7) refuse('bad-export', `${where} has ${fields.length} tab-separated fields; DETT's text export with the default columns has 7 (ADR-0014)`);
-  const [number, time, vi, event, , cpuId, ...details] = fields;
+  const [number, time, vi, event, , cpuId, details] = fields;
   if (!ROW_NUMBER.test(number)) refuse('bad-export', `${where} has the number ${JSON.stringify(number)}, not a row number`);
   const timeOfDayNs = parseTimeOfDay(time);
   if (timeOfDayNs === null) {
     refuse('relative-time', `${where} has the time ${JSON.stringify(time)}, not an absolute time of day hh:mm:ss.fffffff; export the trace again with DETT's absolute time format (ADR-0005, ADR-0014)`);
   }
-  return { number: Number(number), time, timeOfDayNs, vi, event, cpuId: CPU_ID.test(cpuId) ? Number(cpuId) : null, details: details.join('\t') };
+  return { number: Number(number), time, timeOfDayNs, vi, event, cpuId: CPU_ID.test(cpuId) ? Number(cpuId) : null, details };
 }
 
 const TIMESTAMP = /^(\d{1,29})(?:\.(\d{1,28}))?$/;
@@ -457,13 +466,15 @@ function xmlCall(element, k, fail) {
 
 /**
  * The records of a CSV text, yielded one at a time as { fields, line }: fields split on commas, a quoted field may
- * hold "" and line ends. A generator, so the caller can refuse a record before the rest are read.
+ * hold "" and line ends. A generator, so the caller can refuse a record before the rest are read. A record with more
+ * than `maxFields` fields is refused as soon as its next comma is found, so the fields of one record stay bounded.
  */
-function* csvRecords(text, file) {
+function* csvRecords(text, file, { maxFields, layout }) {
   let i = 0;
   let line = 1;
+  let k = 0;
   const fail = (message) => refuse('bad-export', `${file} line ${line}: ${message} (ADR-0014)`);
-  while (i < text.length) {
+  for (; i < text.length; k += 1) {
     const fields = [];
     const startLine = line;
     for (;;) {
@@ -493,6 +504,7 @@ function* csvRecords(text, file) {
         i = j;
       }
       if (text[i] === ',') {
+        if (fields.length >= maxFields) refuse('bad-export', `${file} line ${startLine}: call ${k} has more than ${maxFields} fields; ${layout} (ADR-0014)`);
         i += 1;
       } else if (text[i] === '\r' && text[i + 1] === '\n') {
         i += 2;
@@ -516,17 +528,21 @@ const CSV_IDS = /^Process ID:\s*(\S+)\s+Thread ID:\s*(\S+)\s*$/;
 const CSV_TIMES = /^Start Time:\s*(\S+)\s+Call Duration\s*(\S+)\s*$/;
 const CSV_STATUS = /^Status:\s*(\S+)\s*(?:\((.*)\))?\s*$/;
 
+const CSV_LAYOUT = 'the export has the call, its IDs, its times and its status';
+// The four fields and the empty one after the trailing comma.
+const CSV_MAX_FIELDS = 5;
+
 /**
  * Parse NI I/O Trace's CSV export: no header, one call per record with its call text, its process and thread IDs,
  * its start time and duration, and its status. It has no call type, so Type is empty (ADR-0014: fewer fields).
  */
 export function parseIoTraceCsv(text, file) {
   const calls = [];
-  for (const { fields, line } of csvRecords(text, file)) {
+  for (const { fields, line } of csvRecords(text, file, { maxFields: CSV_MAX_FIELDS, layout: CSV_LAYOUT })) {
     const k = calls.length;
     const fail = (message) => refuse('bad-export', `${file} line ${line}: call ${k} ${message} (ADR-0014)`);
     const [call, ids, times, status, ...rest] = fields;
-    if (fields.length < 4 || rest.some((f) => f !== '')) fail(`has ${fields.length} fields; the export has the call, its IDs, its times and its status`);
+    if (fields.length < 4 || rest.some((f) => f !== '')) fail(`has ${fields.length} fields; ${CSV_LAYOUT}`);
     const idMatch = CSV_IDS.exec(ids);
     const timeMatch = CSV_TIMES.exec(times);
     const statusMatch = CSV_STATUS.exec(status);

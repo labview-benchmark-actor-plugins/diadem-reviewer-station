@@ -120,6 +120,21 @@ test('the text parsers refuse the first bad record of a huge export without buil
   const parsed = parseDettText(newlines, 'invented-trace.txt');
   assert.deepEqual([parsed.rows.length, parsed.pending.index, parsed.rowCount], [0, 0, 130_000_000]);
   assert.throws(() => joinDettText({ events: [{ epochUs: 0n }] }, parsed, { detFile: 'injected', txtFile: 'invented-trace.txt' }), (e) => e.code === 'bad-export' && /invented-trace\.txt row 0 \(line 1\) has 1 tab-separated fields/.test(e.message));
+  // One 256 MiB row of tabs, and one 256 MiB record of commas: only the first fields are taken.
+  const badExport = (pattern) => (e) => e instanceof ConvertRefusal && e.code === 'bad-export' && pattern.test(e.message);
+  const tabs = parseDettText('\t'.repeat(256 * 2 ** 20), 'invented-trace.txt', { maxRows: 1 });
+  assert.equal(tabs.pending.refusal.code, 'bad-export');
+  assert.match(tabs.pending.refusal.message, /invented-trace\.txt row 0 \(line 1\) has the number "", not a row number/);
+  assert.throws(() => parseIoTraceCsv(','.repeat(256 * 2 ** 20), 'invented-capture.csv'), badExport(/invented-capture\.csv line 1: call 0 has more than 5 fields/));
+});
+
+test('a DETT row keeps every tab after its sixth in Details; a CSV record of more than 5 fields is refused', async () => {
+  const row = parseDettText('0\t09:00:00.0000000\tvi\tevent\t1\t2\ta\tb\t\tc\t\r\n', 'invented-trace.txt');
+  assert.deepEqual([row.pending, row.rows[0].vi, row.rows[0].event, row.rows[0].cpuId, row.rows[0].details], [null, 'vi', 'event', 2, 'a\tb\t\tc\t']);
+  const s = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: 0 } });
+  const [first, second] = ioTraceCsvExport(s.run.visaCalls.slice(0, 2)).split('\r\n');
+  assert.equal(parseIoTraceCsv(`${first}\r\n${second}\r\n`, 'invented-capture.csv').length, 2);
+  assert.throws(() => parseIoTraceCsv(`${first}\r\n${second},\r\n`, 'invented-capture.csv'), (e) => e instanceof ConvertRefusal && e.code === 'bad-export' && /invented-capture\.csv line 2: call 1 has more than 5 fields/.test(e.message));
 });
 
 test('T-009.3: a matching pair fills VI, Event and Details of DettEvents row for row', async () => {
