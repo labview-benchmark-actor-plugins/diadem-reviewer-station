@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: <work>/convert-refusals/txt-only/captures/run-<uuid>/NITraces holds the DETT text export invented.txt without its .det; the .det holds the reference clock (ADR-0014)

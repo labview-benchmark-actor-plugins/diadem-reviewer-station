@@ -1,0 +1,4 @@
+exit: 0
+stdout:
+{"tdms":"<station>/requirements-20261205T130000Z-fa90415e/requirements.tdms","bytes":7099,"groups":6}
+stderr:

@@ -1,0 +1,19 @@
+exit: 0
+stdout:
+{
+ "tdms": "<station>/run-<uuid>/run.tdms",
+ "bytes": 28260,
+ "groups": {
+  "Frames": 24,
+  "Resources": 30,
+  "Gpu": 25,
+  "DettEvents": 0,
+  "VisaCalls": 0,
+  "Markers": 3,
+  "Uniform": 30
+ },
+ "absent_inputs": "dett-det, dett-txt, iotrace-export",
+ "utc_offset_minutes": null,
+ "utc_offset_source": "none"
+}
+stderr:

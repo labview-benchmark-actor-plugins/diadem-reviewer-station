@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-requirements: <work>/requirements-refusals/missing.json: no such file

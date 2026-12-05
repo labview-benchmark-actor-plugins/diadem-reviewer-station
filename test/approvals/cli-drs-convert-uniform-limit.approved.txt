@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: <work>/convert-refusals/captures/run-<uuid>: the Uniform group would hold 0.003891 MiB: 30 points of 0.1 s from -0.2 s to 2.8 s on Time_s, 17 curves and 0 event-rate channels in 1 ms bins; the limit is 0.00001 MiB (ADR-0010). Check that the traces were recorded with this capture (ADR-0014), or pass --uniform-max-mib with a higher limit.

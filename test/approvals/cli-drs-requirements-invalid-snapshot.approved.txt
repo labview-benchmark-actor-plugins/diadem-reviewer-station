@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-requirements: $.members[0].level: does not match ecosystem-requirements@1

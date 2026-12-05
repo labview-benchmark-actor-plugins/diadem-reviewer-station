@@ -1,0 +1,663 @@
+{
+  "groups": {
+    "DettEvents": {
+      "channels": {
+        "CallChainID": {
+          "length": 0,
+          "properties": {},
+          "type": "int64",
+          "values": []
+        },
+        "CpuId": {
+          "length": 0,
+          "properties": {
+            "description": "the CPU of the event; -1 = unknown, when the trace does not give it"
+          },
+          "type": "int32",
+          "values": []
+        },
+        "Details": {
+          "length": 0,
+          "properties": {},
+          "type": "string",
+          "values": []
+        },
+        "Event": {
+          "length": 0,
+          "properties": {},
+          "type": "string",
+          "values": []
+        },
+        "EventType": {
+          "length": 0,
+          "properties": {},
+          "type": "int32",
+          "values": []
+        },
+        "EvtSubType": {
+          "length": 0,
+          "properties": {},
+          "type": "int32",
+          "values": []
+        },
+        "Index": {
+          "length": 0,
+          "properties": {},
+          "type": "int32",
+          "values": []
+        },
+        "ThreadID": {
+          "length": 0,
+          "properties": {},
+          "type": "int64",
+          "values": []
+        },
+        "Time": {
+          "length": 0,
+          "properties": {
+            "description": "the same instant in UTC"
+          },
+          "type": "timestamp",
+          "values": []
+        },
+        "Time_s": {
+          "length": 0,
+          "properties": {
+            "description": "seconds after t0_utc (ADR-0004)",
+            "unit_string": "s"
+          },
+          "type": "float64",
+          "values": []
+        },
+        "VI": {
+          "length": 0,
+          "properties": {},
+          "type": "string",
+          "values": []
+        }
+      },
+      "properties": {
+        "event_count": 0,
+        "late_start": false,
+        "span_first_s": "NaN",
+        "span_last_s": "NaN"
+      }
+    },
+    "Frames": {
+      "channels": {
+        "ArrivalTimed": {
+          "length": 24,
+          "properties": {},
+          "type": "float64",
+          "values": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "FrameIndex": {
+          "length": 24,
+          "properties": {},
+          "type": "int32",
+          "values": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24
+          ]
+        },
+        "Image": {
+          "length": 24,
+          "properties": {},
+          "type": "string",
+          "values": [
+            "frame-00001.png",
+            "frame-00002.png",
+            "frame-00003.png",
+            "frame-00004.png",
+            "frame-00005.png",
+            "frame-00006.png",
+            "",
+            "frame-00008.png",
+            "frame-00009.png",
+            "frame-00010.png",
+            "frame-00011.png",
+            "frame-00012.png",
+            "frame-00013.png",
+            "frame-00014.png",
+            "frame-00015.png",
+            "frame-00016.png",
+            "frame-00017.png",
+            "frame-00018.png",
+            "frame-00019.png",
+            "frame-00020.png",
+            "frame-00021.png",
+            "frame-00022.png",
+            "frame-00023.png",
+            "frame-00024.png"
+          ]
+        },
+        "Interval_s": {
+          "length": 24,
+          "properties": {
+            "unit_string": "s"
+          },
+          "type": "float64",
+          "values": [
+            "NaN",
+            0.0833330078125,
+            0.083333984375,
+            0.0833330078125,
+            0.08333300781250003,
+            0.08333398437499995,
+            0.08333300781250003,
+            0.166666015625,
+            0.08333398437500006,
+            0.08333300781249997,
+            0.08333300781249997,
+            0.08333398437500006,
+            0.08333300781249997,
+            0.08333300781250008,
+            0.08333398437499984,
+            0.08333300781250008,
+            0.08333300781250008,
+            0.08333398437499984,
+            0.08333300781250008,
+            0.08333300781250008,
+            0.08333398437499984,
+            0.08333300781250008,
+            0.08333300781250008,
+            0.08333398437499984
+          ]
+        },
+        "Stream": {
+          "length": 24,
+          "properties": {},
+          "type": "int32",
+          "values": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        },
+        "Time": {
+          "length": 24,
+          "properties": {
+            "description": "the same instant in UTC"
+          },
+          "type": "timestamp",
+          "values": [
+            "1931246813000500000",
+            "1931246813083833008",
+            "1931246813167166992",
+            "1931246813250500000",
+            "1931246813333833008",
+            "1931246813417166992",
+            "1931246813500500000",
+            "1931246813583833008",
+            "1931246813667166992",
+            "1931246813750500000",
+            "1931246813833833008",
+            "1931246813917166992",
+            "1931246814000500000",
+            "1931246814083833008",
+            "1931246814167166992",
+            "1931246814250500000",
+            "1931246814333833008",
+            "1931246814417166992",
+            "1931246814500500000",
+            "1931246814583833008",
+            "1931246814667166992",
+            "1931246814750500000",
+            "1931246814833833008",
+            "1931246814917166992"
+          ]
+        },
+        "Time_s": {
+          "length": 24,
+          "properties": {
+            "description": "seconds after t0_utc (ADR-0004)",
+            "unit_string": "s"
+          },
+          "type": "float64",
+          "values": [
+            0,
+            0.0833330078125,
+            0.1666669921875,
+            0.25,
+            0.3333330078125,
+            0.4166669921875,
+            0.5,
+            0.5833330078125,
+            0.6666669921875,
+            0.75,
+            0.8333330078125,
+            0.9166669921875,
+            1,
+            1.0833330078125,
+            1.1666669921875,
+            1.25,
+            1.3333330078125,
+            1.4166669921875,
+            1.5,
+            1.5833330078125,
+            1.6666669921875,
+            1.75,
+            1.8333330078125,
+            1.9166669921875
+          ]
+        },
+        "Written": {
+          "length": 24,
+          "properties": {},
+          "type": "int32",
+          "values": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            0,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "properties": {
+        "frame_count": 24,
+        "partial_lines": 0,
+        "span_first_s": 0,
+        "span_last_s": 1.9166669921875,
+        "stream_0_format": "4x3, bit depth 8, colour type 2, interlace 0",
+        "stream_1_format": "8x6, bit depth 8, colour type 2, interlace 0",
+        "stream_count": 2,
+        "written_count": 23
+      }
+    },
+    "Gpu": {
+      "channels": {
+        "Time": {
+          "length": 0,
+          "properties": {
+            "description": "the same instant in UTC"
+          },
+          "type": "timestamp",
+          "values": []
+        },
+        "Time_s": {
+          "length": 0,
+          "properties": {
+            "description": "seconds after t0_utc (ADR-0004)",
+            "unit_string": "s"
+          },
+          "type": "float64",
+          "values": []
+        }
+      },
+      "properties": {
+        "gpu_available": false,
+        "partial_lines": 0,
+        "sample_count": 0,
+        "span_first_s": "NaN",
+        "span_last_s": "NaN",
+        "utilization_lag_max_s": 0.45,
+        "utilization_lag_min_s": 0.45,
+        "utilization_lag_s": 0.45
+      }
+    },
+    "Markers": {
+      "channels": {
+        "FrameIndex": {
+          "length": 3,
+          "properties": {},
+          "type": "float64",
+          "values": [
+            6,
+            11,
+            15
+          ]
+        },
+        "GrabAdmitted": {
+          "length": 3,
+          "properties": {},
+          "type": "float64",
+          "values": [
+            1,
+            1,
+            1
+          ]
+        },
+        "GrabDeltaMs": {
+          "length": 3,
+          "properties": {
+            "unit_string": "ms"
+          },
+          "type": "float64",
+          "values": [
+            -3.5,
+            16.7,
+            0.4
+          ]
+        },
+        "Id": {
+          "length": 3,
+          "properties": {},
+          "type": "string",
+          "values": [
+            "cue-500-2",
+            "cue-900-3",
+            "m-1234-1"
+          ]
+        },
+        "Kind": {
+          "length": 3,
+          "properties": {},
+          "type": "string",
+          "values": [
+            "agent-cue",
+            "agent-cue",
+            "user-marker"
+          ]
+        },
+        "Label": {
+          "length": 3,
+          "properties": {},
+          "type": "string",
+          "values": [
+            "invented agent cue",
+            "GPU 0 utilization rise",
+            "invented user marker"
+          ]
+        },
+        "SourceKind": {
+          "length": 3,
+          "properties": {},
+          "type": "string",
+          "values": [
+            "",
+            "gpu-edge",
+            ""
+          ]
+        },
+        "SourceSampleMs": {
+          "length": 3,
+          "properties": {
+            "unit_string": "ms"
+          },
+          "type": "float64",
+          "values": [
+            "NaN",
+            1931246813860,
+            "NaN"
+          ]
+        },
+        "Time": {
+          "length": 3,
+          "properties": {
+            "description": "the same instant in UTC"
+          },
+          "type": "timestamp",
+          "values": [
+            "1931246813500500000",
+            "1931246813900500000",
+            "1931246814235000000"
+          ]
+        },
+        "Time_s": {
+          "length": 3,
+          "properties": {
+            "description": "seconds after t0_utc (ADR-0004)",
+            "unit_string": "s"
+          },
+          "type": "float64",
+          "values": [
+            0.5,
+            0.9,
+            1.2345
+          ]
+        }
+      },
+      "properties": {
+        "marker_count": 3,
+        "span_first_s": 0.5,
+        "span_last_s": 1.2345
+      }
+    },
+    "Resources": {
+      "channels": {
+        "CpuPct": {
+          "length": 0,
+          "properties": {
+            "unit_string": "%"
+          },
+          "type": "float64",
+          "values": []
+        },
+        "DiskPct": {
+          "length": 0,
+          "properties": {
+            "unit_string": "%"
+          },
+          "type": "float64",
+          "values": []
+        },
+        "RamMb": {
+          "length": 0,
+          "properties": {
+            "unit_string": "MB"
+          },
+          "type": "float64",
+          "values": []
+        },
+        "Time": {
+          "length": 0,
+          "properties": {
+            "description": "the same instant in UTC"
+          },
+          "type": "timestamp",
+          "values": []
+        },
+        "Time_s": {
+          "length": 0,
+          "properties": {
+            "description": "seconds after t0_utc (ADR-0004)",
+            "unit_string": "s"
+          },
+          "type": "float64",
+          "values": []
+        }
+      },
+      "properties": {
+        "partial_lines": 0,
+        "sample_count": 0,
+        "span_first_s": "NaN",
+        "span_last_s": "NaN"
+      }
+    },
+    "Uniform": {
+      "channels": {},
+      "properties": {
+        "bin_increment_s": 0.001,
+        "curve_increment_s": 0.1,
+        "drs_t0_offset_s": "NaN",
+        "gap_limit_s": 0.5,
+        "grid_points": 0
+      }
+    },
+    "VisaCalls": {
+      "channels": {
+        "Call": {
+          "length": 0,
+          "properties": {},
+          "type": "string",
+          "values": []
+        },
+        "Duration_s": {
+          "length": 0,
+          "properties": {
+            "unit_string": "s"
+          },
+          "type": "float64",
+          "values": []
+        },
+        "ProcessId": {
+          "length": 0,
+          "properties": {},
+          "type": "int64",
+          "values": []
+        },
+        "StatusCode": {
+          "length": 0,
+          "properties": {},
+          "type": "int64",
+          "values": []
+        },
+        "StatusName": {
+          "length": 0,
+          "properties": {},
+          "type": "string",
+          "values": []
+        },
+        "ThreadId": {
+          "length": 0,
+          "properties": {},
+          "type": "int64",
+          "values": []
+        },
+        "Time": {
+          "length": 0,
+          "properties": {
+            "description": "the same instant in UTC"
+          },
+          "type": "timestamp",
+          "values": []
+        },
+        "Time_s": {
+          "length": 0,
+          "properties": {
+            "description": "seconds after t0_utc (ADR-0004)",
+            "unit_string": "s"
+          },
+          "type": "float64",
+          "values": []
+        },
+        "Type": {
+          "length": 0,
+          "properties": {},
+          "type": "string",
+          "values": []
+        }
+      },
+      "properties": {
+        "call_count": 0,
+        "clock_assumed": "host-local",
+        "export_format": "",
+        "late_start": false,
+        "span_first_s": "NaN",
+        "span_last_s": "NaN"
+      }
+    }
+  },
+  "properties": {
+    "absent_inputs": "resources.jsonl, gpu.jsonl, dett-det, dett-txt, iotrace-export",
+    "dett_event_count": 0,
+    "drs_schema": "diadem-reviewer-station/run@1",
+    "duration_s": 1.9166669921875,
+    "frame_clock": "recorder",
+    "frame_count": 24,
+    "lba_run": "run-<uuid>",
+    "lba_run_dir": "<work>/<case>/captures/run-<uuid>",
+    "marker_count": 3,
+    "name": "run-<uuid>",
+    "plane": "WIN",
+    "reference_clock": "DETT",
+    "source": "ffmpeg-gdigrab",
+    "t0_unix_ms": 1931246813000.5,
+    "t0_utc": "1931246813000500000",
+    "utc_offset_minutes": "NaN",
+    "utc_offset_source": "none",
+    "visa_call_count": 0,
+    "workload": "labview-launch"
+  },
+  "segments": 1,
+  "toc": 14,
+  "version": 4713
+}

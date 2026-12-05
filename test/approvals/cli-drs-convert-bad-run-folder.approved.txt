@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: <work>/convert-refusals/not-a-run is not an LBA run folder (run-<uuid>)

@@ -10,6 +10,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { convertRun, ConvertRefusal, GROUP_NAMES, INPUT_NAMES, injectedDettSource, injectedVisaSource, RUN_SCHEMA } from '../src/convert.mjs';
 import { syntheticDettTrace, writeSyntheticRun } from '../src/synthetic-run.mjs';
+import { verifyApproval } from './helpers/approvals.mjs';
 import { readTdms, tdmsTimeToUnixNs } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 import { TRACE_NAME, verifiedPublicTrace } from './lba-public-trace.mjs';
@@ -43,6 +44,32 @@ async function convertSynthetic(options = {}, { dett, visa } = {}) {
   return { run, result, tdms: readTdms(readFileSync(result.tdmsPath)) };
 }
 
+function approvalTdms(tdms, run) {
+  const slash = (path) => path.replaceAll('\\', '/');
+  const workPath = slash(work.dir);
+  const casePath = slash(dirname(dirname(run.runDir)));
+  const runPath = slash(run.runDir);
+  assert.ok(casePath.startsWith(`${workPath}/`));
+  const caseName = casePath.slice(workPath.length + 1);
+  assert.match(caseName, /^case-\d+$/);
+  assert.equal(runPath, `${casePath}/captures/${run.runName}`);
+  assert.equal(slash(tdms.properties.lba_run_dir), runPath);
+  assert.equal(tdms.properties.lba_run, run.runName);
+  assert.equal(tdms.properties.name, run.runName);
+  const relativePath = runPath.slice(workPath.length)
+    .replace(`/${caseName}/`, '/<case>/')
+    .replace(`/${run.runName}`, '/run-<uuid>');
+  return {
+    ...tdms,
+    properties: {
+      ...tdms.properties,
+      lba_run_dir: `<work>${relativePath}`,
+      lba_run: 'run-<uuid>',
+      name: 'run-<uuid>',
+    },
+  };
+}
+
 const channelValues = (tdms, group, channel) => tdms.groups.get(group).channels.get(channel).values;
 
 async function refusal(promise, code) {
@@ -55,12 +82,13 @@ async function refusal(promise, code) {
 
 // ---- T-005: the layout diadem-reviewer-station/run@1 (DRS-REQ-005 criteria 1 to 4) ----
 
-test('T-005.1: run.tdms holds the seven groups and drs_schema', async () => {
+test('T-005.1: run.tdms holds the seven groups and drs_schema', async (t) => {
   const { run, result, tdms } = await convertSynthetic();
   assert.equal(result.tdmsPath, join(dirname(dirname(run.runDir)), 'station', run.runName, 'run.tdms'));
   assert.deepEqual([...tdms.groups.keys()], ['Frames', 'Resources', 'Gpu', 'DettEvents', 'VisaCalls', 'Markers', 'Uniform']);
   assert.equal(tdms.properties.drs_schema, RUN_SCHEMA);
   assert.equal(RUN_SCHEMA, 'diadem-reviewer-station/run@1');
+  await verifyApproval(t, 'convert-default', approvalTdms(tdms, run));
 });
 
 test('T-005.2: every group but Uniform has float64 Time_s and timestamp Time as long as its channels, Time_s never decreasing', async () => {
@@ -110,10 +138,11 @@ test('T-005.2: Frames keeps every packet, written or not, with Interval_s to the
   assert.deepEqual([group.frame_count, group.written_count, group.stream_count], [24, 23, 2]);
 });
 
-test('T-005.2: equal times keep their source order (stable sort), and unsorted input is put in time order', async () => {
-  const { tdms } = await convertSynthetic({ dett: { offsetsUs: [300, 100, 200, 100, 100] } });
+test('T-005.2: equal times keep their source order (stable sort), and unsorted input is put in time order', async (t) => {
+  const { run, tdms } = await convertSynthetic({ dett: { offsetsUs: [300, 100, 200, 100, 100] } });
   assert.deepEqual(channelValues(tdms, 'DettEvents', 'Index'), [1, 3, 4, 2, 0]);
   assert.deepEqual(channelValues(tdms, 'DettEvents', 'Time_s'), [1e-4, 1e-4, 1e-4, 2e-4, 3e-4]);
+  await verifyApproval(t, 'convert-stable-sort', approvalTdms(tdms, run));
 });
 
 test('T-005.3: every Uniform channel is a waveform with no Time_s or Time', async () => {
@@ -142,8 +171,8 @@ test('T-005.4: the root holds the properties of ADR-0002 and ADR-0009', async ()
   assert.equal(root.absent_inputs, 'dett-txt', 'every input but the DETT .txt export (#12) is there');
 });
 
-test('T-005.4: a run without traces, GPU or resources names them in absent_inputs, and its groups stay in the layout', async () => {
-  const { tdms } = await convertSynthetic({ dett: false, visa: false, gpu: false, resources: false });
+test('T-005.4: a run without traces, GPU or resources names them in absent_inputs, and its groups stay in the layout', async (t) => {
+  const { run, tdms } = await convertSynthetic({ dett: false, visa: false, gpu: false, resources: false });
   assert.equal(tdms.properties.absent_inputs, 'resources.jsonl, gpu.jsonl, dett-det, dett-txt, iotrace-export');
   for (const name of INPUT_NAMES.filter((n) => n !== 'frames.jsonl')) assert.ok(tdms.properties.absent_inputs.includes(name), name);
   for (const name of ['Resources', 'Gpu', 'DettEvents', 'VisaCalls']) {
@@ -156,6 +185,8 @@ test('T-005.4: a run without traces, GPU or resources names them in absent_input
   const noFrames = await convertSynthetic({ frames: false });
   assert.equal(noFrames.tdms.properties.absent_inputs, 'frames.jsonl, dett-txt');
   assert.equal(noFrames.tdms.properties.frame_clock, '');
+  await t.test('approval: absent inputs', (subtest) => verifyApproval(subtest, 'convert-absent-inputs', approvalTdms(tdms, run)));
+  await t.test('approval: no frames', (subtest) => verifyApproval(subtest, 'convert-no-frames', approvalTdms(noFrames.tdms, noFrames.run)));
 });
 
 // ---- T-007: the shared time axis (DRS-REQ-007) ----
@@ -192,7 +223,7 @@ test('T-007.3: each Time is T0 plus its Time_s within 1 µs; the root holds t0_u
   }
 });
 
-test('T-007.4: an offset added to all stamps of one input stays on the axis', async () => {
+test('T-007.4: an offset added to all stamps of one input stays on the axis', async (t) => {
   const plain = await convertSynthetic({ runId: '00000000-0000-4000-8000-000000000001' });
   const shifted = await convertSynthetic({ runId: '00000000-0000-4000-8000-000000000002', resources: { offsetMs: 250 } });
   const a = channelValues(plain.tdms, 'Resources', 'Time_s');
@@ -204,6 +235,7 @@ test('T-007.4: an offset added to all stamps of one input stays on the axis', as
   for (const name of TIMED_GROUPS.filter((n) => n !== 'Resources')) {
     assert.deepEqual(channelValues(shifted.tdms, name, 'Time_s'), channelValues(plain.tdms, name, 'Time_s'), `${name} does not move`);
   }
+  await verifyApproval(t, 'convert-resources-offset', approvalTdms(shifted.tdms, shifted.run));
 });
 
 // ---- T-013: spans, overflow and timing limits (DRS-REQ-013) ----
@@ -219,7 +251,7 @@ test('T-013.1: each group but Uniform holds span_first_s and span_last_s, its fi
   assert.ok(!('span_first_s' in tdms.groups.get('Uniform').properties));
 });
 
-test('T-013.2: DettEvents holds isOverflowed, startIndex and messageCount; an overflowed trace gives isOverflowed true', async () => {
+test('T-013.2: DettEvents holds isOverflowed, startIndex and messageCount; an overflowed trace gives isOverflowed true', async (t) => {
   const complete = await convertSynthetic();
   const props = complete.tdms.groups.get('DettEvents').properties;
   assert.deepEqual([props.isOverflowed, props.startIndex, props.messageCount, props.event_count], [false, 0, 8, 8]);
@@ -227,9 +259,10 @@ test('T-013.2: DettEvents holds isOverflowed, startIndex and messageCount; an ov
   const over = overflowed.tdms.groups.get('DettEvents').properties;
   assert.deepEqual([over.isOverflowed, over.startIndex, over.messageCount], [true, 3, 8]);
   assert.equal(channelValues(overflowed.tdms, 'DettEvents', 'Time_s').length, 8, 'an overflowed trace is still converted');
+  await verifyApproval(t, 'convert-overflowed', approvalTdms(overflowed.tdms, overflowed.run));
 });
 
-test('T-013.3: VisaCalls holds call_count and clock_assumed host-local; Gpu holds utilization_lag_s', async () => {
+test('T-013.3: VisaCalls holds call_count and clock_assumed host-local; Gpu holds utilization_lag_s', async (t) => {
   const win = await convertSynthetic();
   const visa = win.tdms.groups.get('VisaCalls').properties;
   assert.deepEqual([visa.call_count, visa.clock_assumed], [3, 'host-local']);
@@ -238,9 +271,10 @@ test('T-013.3: VisaCalls holds call_count and clock_assumed host-local; Gpu hold
   const gpu = linux.tdms.groups.get('Gpu').properties;
   assert.deepEqual([gpu.utilization_lag_s, gpu.utilization_lag_min_s, gpu.utilization_lag_max_s], [0.38, 0.18, 0.38]);
   assert.deepEqual([linux.tdms.groups.get('VisaCalls').properties.call_count, linux.tdms.groups.get('VisaCalls').properties.clock_assumed], [0, 'host-local']);
+  await verifyApproval(t, 'convert-linux-no-visa', approvalTdms(linux.tdms, linux.run));
 });
 
-test('T-013.4: a trace whose first instant is after the first frame has late_start true; otherwise false', async () => {
+test('T-013.4: a trace whose first instant is after the first frame has late_start true; otherwise false', async (t) => {
   const early = await convertSynthetic();
   assert.equal(early.tdms.groups.get('DettEvents').properties.late_start, false);
   assert.equal(early.tdms.groups.get('VisaCalls').properties.late_start, false);
@@ -249,6 +283,8 @@ test('T-013.4: a trace whose first instant is after the first frame has late_sta
   assert.equal(late.tdms.groups.get('VisaCalls').properties.late_start, true);
   const atFirstFrame = await convertSynthetic({ dett: { offsetsUs: [0, 10] } });
   assert.equal(atFirstFrame.tdms.groups.get('DettEvents').properties.late_start, false, 'at the first frame is not after it');
+  await t.test('approval: late start', (subtest) => verifyApproval(subtest, 'convert-late-start', approvalTdms(late.tdms, late.run)));
+  await t.test('approval: at first frame', (subtest) => verifyApproval(subtest, 'convert-at-first-frame', approvalTdms(atFirstFrame.tdms, atFirstFrame.run)));
 });
 
 // ---- inputs the converter refuses ----
@@ -269,7 +305,7 @@ test('unknown schema strings are refused', async () => {
   }
 });
 
-test('a malformed line inside a JSON-lines file, or a malformed last line that ends with a newline, is refused; an unterminated last line is skipped and counted', async () => {
+test('a malformed line inside a JSON-lines file, or a malformed last line that ends with a newline, is refused; an unterminated last line is skipped and counted', async (t) => {
   const parent = nextDir();
   const run = await writeSyntheticRun(parent);
   const file = join(run.runDir, 'resources.jsonl');
@@ -285,6 +321,7 @@ test('a malformed line inside a JSON-lines file, or a malformed last line that e
     writeFileSync(file, `${lines}{"ms": 12${ending}`);
     await refusal(convertRun({ runDir: run.runDir, stationRoot: join(parent, 'station'), dett: injectedDettSource(null) }), 'bad-json');
   }
+  await verifyApproval(t, 'convert-partial-line', approvalTdms(tdms, run));
 });
 
 test('two concurrent conversions of one run both succeed, each with its own staging file, and leave one valid run.tdms', async () => {
