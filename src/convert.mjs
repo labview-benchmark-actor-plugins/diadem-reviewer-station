@@ -643,7 +643,11 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
       maxBytes: uniformMaxMib * MIB,
     });
   } catch (error) {
-    if (error instanceof UniformLimitError) refuse(error.code, `${runDir}: ${error.message}`);
+    if (error instanceof UniformLimitError) {
+      const refusal = new ConvertRefusal(error.code, `${runDir}: ${error.message}`);
+      refusal.reason = error.reason;
+      throw refusal;
+    }
     throw error;
   }
   const groups = [frames, resources, gpu.group, dettEvents, visaCalls, markers, uniform];

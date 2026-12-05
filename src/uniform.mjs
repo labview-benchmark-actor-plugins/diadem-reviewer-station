@@ -11,10 +11,13 @@
 // inputs, and end with the 0.1 s interval that holds the latest, so each 100 bins sum to one 0.1 s interval. Every
 // channel has wf_start_time (the first point's instant in UTC), wf_start_offset 0, wf_increment and wf_samples, as
 // NI's waveform properties define them: a reader places point k at wf_start_time + wf_start_offset + k * wf_increment
-// (npTDMS's time_track). drs_t0_offset_s keeps the first point's Time_s, its seconds after T0. Instants are placed in integer nanoseconds after T0, so a stamp on a bin's start counts in that bin.
+// (npTDMS's time_track). drs_t0_offset_s keeps the first point's Time_s, its seconds after T0. Instants are placed
+// in integer nanoseconds after T0, so a stamp on a bin's start counts in that bin.
 //
 // The group's size grows with the span of its inputs, not with their sample count. A span that would need more than
-// the limit (512 MiB of channel data by default) is refused before anything is allocated.
+// the limit (512 MiB of channel data by default) is refused before anything is allocated. Whatever the limit, so is a
+// grid of more than 2^31 - 1 points or a span of 2^53 ns or more (instants stay exact integers as doubles), and, when
+// there are event-rate channels, more than 2^31 - 1 bins.
 
 export const CURVE_INCREMENT_S = 0.1;
 export const BIN_INCREMENT_S = 0.001;
@@ -28,16 +31,21 @@ const POINT_NS_NUMBER = 100_000_000;
 const BIN_NS_NUMBER = 1_000_000;
 const GAP_LIMIT_NS = 500_000_000;
 const INT32_MAX = 2 ** 31 - 1;
+const MAX_EXACT_NS = 2n ** 53n;
 const CURVE_CHANNELS = Object.freeze({
   Resources: /^(CpuPct|RamMb|DiskPct|Disk\d+(Write|Read)MBs)$/,
   Gpu: /^Gpu\d+/,
 });
 
+/** A Uniform group refused before it is built. `reason`: 'uniform-size' (over maxBytes; --uniform-max-mib can raise
+ * it), 'uniform-bins' (more 1 ms bins than int32), 'uniform-points' (more grid points than int32) or 'uniform-span'
+ * (a grid span of 2^53 ns or more). Only 'uniform-size' depends on the limit. */
 export class UniformLimitError extends Error {
-  constructor(message) {
+  constructor(message, reason = 'uniform-size') {
     super(message);
     this.name = 'UniformLimitError';
     this.code = 'uniform-limit';
+    this.reason = reason;
   }
 }
 
@@ -113,14 +121,28 @@ export function uniformGroup({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIF
   const startS = Number(startIndex) / 10;
   const dettTypes = dett ? [...new Set(channelOf(dett, 'EventType').values)].sort((a, b) => a - b) : [];
   const eventChannels = (dett ? 1 + dettTypes.length : 0) + (visa ? 1 : 0);
-  const bytes = Number(pointsBig) * (curves.length * 8 + eventChannels * BINS_PER_POINT * 4);
+  const span = `${pointsBig} points of 0.1 s from ${startS} s to ${Number(startIndex + pointsBig) / 10} s on Time_s`;
+  const remedy = 'Check that the traces were recorded with this capture (ADR-0014).';
+  // Instants are placed as Number ns after the grid start, so the grid's span must stay an exact integer there; and
+  // a channel's length must fit a typed array and the int32 wf_samples. These hold whatever the size limit.
+  if (pointsBig > BigInt(INT32_MAX)) {
+    throw new UniformLimitError(`the Uniform grid would have ${span}, more than ${INT32_MAX} points (ADR-0010). ${remedy}`, 'uniform-points');
+  }
+  if (pointsBig * POINT_NS >= MAX_EXACT_NS) {
+    throw new UniformLimitError(`the Uniform grid would span ${pointsBig * POINT_NS} ns, ${span}, at or over 2^53 ns, which a double does not hold exactly (ADR-0010). ${remedy}`, 'uniform-span');
+  }
   const binsBig = pointsBig * BigInt(BINS_PER_POINT);
-  if (bytes > maxBytes || binsBig > BigInt(INT32_MAX)) {
+  if (eventChannels > 0 && binsBig > BigInt(INT32_MAX)) {
+    throw new UniformLimitError(`the Uniform group's 1 ms bins would have ${binsBig} samples, ${span}, more than ${INT32_MAX} (ADR-0010). ${remedy}`, 'uniform-bins');
+  }
+  const bytesBig = pointsBig * BigInt(curves.length * 8 + eventChannels * BINS_PER_POINT * 4);
+  const bytes = Number(bytesBig);
+  if (!(bytes <= maxBytes)) {
     const mib = (n) => `${Number((n / MIB).toPrecision(4))} MiB`;
     throw new UniformLimitError(
-      `the Uniform group would hold ${mib(bytes)}: ${pointsBig} points of 0.1 s from ${startS} s to ${Number(startIndex + pointsBig) / 10} s on Time_s, ` +
+      `the Uniform group would hold ${mib(bytes)}: ${span}, ` +
         `${curves.length} curves and ${eventChannels} event-rate channels in 1 ms bins; the limit is ${mib(maxBytes)} (ADR-0010). ` +
-        'Check that the traces were recorded with this capture (ADR-0014), or pass --uniform-max-mib with a higher limit.',
+        `${remedy.slice(0, -1)}, or pass --uniform-max-mib with a higher limit.`,
     );
   }
   const points = Number(pointsBig);

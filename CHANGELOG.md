@@ -64,7 +64,9 @@ All notable changes to this repository are recorded here. The format follows
   counts DETT events, per event type, and NI I/O Trace calls in 1 ms bins, as waveforms on one grid with
   `wf_start_time` (the first point's instant), `wf_start_offset` 0, `wf_increment`, `wf_samples` and
   `drs_t0_offset_s` (the first point's `Time_s`). A group over 512 MiB is refused before it is
-  built, naming its span and the option `--uniform-max-mib`. The TDMS writer takes typed arrays. T-011 and T-012
+  built, naming its span and the option `--uniform-max-mib`; whatever the limit, a grid of more than 2^31 − 1 points
+  or of 2^53 ns or more is refused, and so are more than 2^31 − 1 bins when there are event-rate channels. The TDMS
+  writer takes typed arrays. T-011 and T-012
   check the values on synthetic runs, and the npTDMS cross-check checks that each waveform's absolute time track
   starts at its first point's instant.
 

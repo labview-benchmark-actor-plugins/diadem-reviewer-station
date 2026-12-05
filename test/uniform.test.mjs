@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, injectedVisaSource } from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
+import { MIB, UniformLimitError, uniformGroup } from '../src/uniform.mjs';
 import { readTdms, tdmsTimeToUnixNs } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -225,4 +226,57 @@ test('a Uniform group over its limit is refused before it is built, naming the s
   await refused(convertSynthetic(tenMinutes, { uniformMaxMib: 5 }));
   const raised = await convertSynthetic(tenMinutes, { uniformMaxMib: 64 });
   assert.equal(raised.tdms.groups.get('Uniform').channels.get('DettEventsPerMs').values.length, 6003 * 100, '-0.2 s to 600 s');
+});
+
+// Groups in the converter's shape for uniformGroup itself: Time in BigInt Unix ns, at `ns` after T0.
+const T0_NS = 1_000_000_000_000_000_000n;
+const timeChannel = (ns) => ({ name: 'Time', type: 'timestamp', values: ns.map((n) => T0_NS + n) });
+const cpuOnly = (ns) => ({ name: 'Resources', channels: [timeChannel(ns), { name: 'CpuPct', type: 'float64', values: ns.map((_, i) => i + 1), properties: {} }] });
+const dettAt = (ns) => ({ name: 'DettEvents', channels: [timeChannel(ns), { name: 'EventType', type: 'int32', values: ns.map(() => 25) }] });
+const build = (inputs, maxMib) => uniformGroup({ t0Ns: T0_NS, resources: null, gpu: null, dett: null, visa: null, ...inputs, maxBytes: maxMib * MIB });
+const refusedFor = (reason) => (error) => {
+  assert.ok(error instanceof UniformLimitError, String(error));
+  assert.equal(error.reason, reason, error.message);
+  return true;
+};
+
+// 24.9 days: 21,500,001 points of 0.1 s, so 2,150,000,100 bins of 1 ms, more than an int32, and 164 MiB for one curve.
+const LONG_NS = 2_150_000_000n * 1_000_000n;
+
+test('a curve-only run with more 1 ms bins than an int32 is limited by its size alone, which --uniform-max-mib raises', async () => {
+  assert.throws(() => build({ resources: cpuOnly([0n, LONG_NS]) }, 100), refusedFor('uniform-size'));
+  const group = build({ resources: cpuOnly([0n, LONG_NS]) }, 200);
+  const cpu = group.channels.find((c) => c.name === 'CpuPct');
+  assert.equal(cpu.values.length, 21_500_001);
+  assert.equal(cpu.properties.wf_samples.value, 21_500_001);
+  assert.deepEqual([cpu.values[0], cpu.values.at(-1)], [1, 2]);
+  assert.ok(Number.isNaN(cpu.values[1]), 'the gap between the two samples is NaN');
+
+  // With event-rate channels the bins are allocated, so the int32 cap holds whatever the limit.
+  assert.throws(() => build({ resources: cpuOnly([0n, LONG_NS]), dett: dettAt([0n]) }, Infinity), refusedFor('uniform-bins'));
+
+  // Through the converter (three curves, 492 MiB): refused under a lower limit, naming the remedy.
+  await assert.rejects(convertSynthetic({ gpu: false, dett: false, visa: false, resources: { atMs: [0, 2_150_000_000], disks: [], counters: [] } }, { uniformMaxMib: 100 }), (error) => {
+    assert.ok(error instanceof ConvertRefusal && error.code === 'uniform-limit' && error.reason === 'uniform-size', String(error));
+    assert.match(error.message, /--uniform-max-mib/);
+    return true;
+  });
+});
+
+test('a grid of 2^53 ns or more, or of more than 2^31 - 1 points, is refused whatever the limit', () => {
+  const pointNs = 100_000_000n;
+  assert.throws(() => build({ resources: cpuOnly([0n, 2n ** 53n]) }, Infinity), refusedFor('uniform-span'));
+  // The longest grid under 2^53 ns passes that check and meets the size limit instead.
+  assert.throws(() => build({ resources: cpuOnly([0n, 90_071_991n * pointNs]) }, 512), refusedFor('uniform-size'));
+  assert.throws(() => build({ resources: cpuOnly([0n, BigInt(2 ** 31 - 1) * pointNs]) }, Infinity), refusedFor('uniform-points'));
+  assert.throws(() => build({ dett: dettAt([0n, 2n ** 53n]) }, Infinity), refusedFor('uniform-span'), 'events only');
+});
+
+test('a group with instants but no channels holds 0 bytes, and a limit that is not a number refuses', () => {
+  const timeOnly = { name: 'Gpu', channels: [timeChannel([0n, 10_000_000_000n])] };
+  const group = build({ gpu: timeOnly }, 1e-9);
+  assert.deepEqual([group.channels.length, group.properties.grid_points.value, group.properties.drs_t0_offset_s], [0, 101, 0]);
+  assert.throws(() => build({ gpu: timeOnly }, Number.NaN), refusedFor('uniform-size'));
+  assert.throws(() => build({ resources: cpuOnly([0n, 1n]) }, Number.NaN), refusedFor('uniform-size'));
+  assert.throws(() => build({ gpu: { name: 'Gpu', channels: [timeChannel([0n, 2n ** 53n])] } }, Infinity), refusedFor('uniform-span'), 'no channels, still exact');
 });
