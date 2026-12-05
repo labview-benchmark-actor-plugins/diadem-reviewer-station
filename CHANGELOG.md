@@ -72,7 +72,8 @@ All notable changes to this repository are recorded here. The format follows
 - The data-boundary check (#9, DRS-REQ-016, ADR-0015 decision 8, T-016): `tools/data_boundary_check.py` fails on a
   tracked `.det`, `.nitrace`, `.tdms`, `.tdms_index`, `.png`, `.jsonl`, `capture.json` or `ring.json`, and on a path
   or text holding `run-` and a UUID, unless `test/fixtures/APPROVED.md` lists the file's exact path with the link of
-  its approval item on ecosystem discussion #25. The `data-boundary` workflow runs the check and its tests on every
+  its approval item on ecosystem discussion #25. It reads the content git will commit (the index blobs), not the
+  working tree, and refuses submodules. The `data-boundary` workflow runs the check and its tests on every
   pull request and every push to `develop` and `main`. `test/fixtures/APPROVED.md` defines the row format and lists
   no fixture yet.
 

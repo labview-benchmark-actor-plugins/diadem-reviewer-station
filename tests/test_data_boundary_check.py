@@ -336,6 +336,41 @@ class DataBoundaryCheckTest(unittest.TestCase):
             self.commit(repo, {APPROVED: f"{head}{fence}text\n{fence} x\n{fence}\n\n{table}".encode()}, "closed")
             self.assert_passes(repo)
 
+    def test_the_index_is_scanned_not_the_working_tree(self) -> None:
+        text = f"Captured in {RUN_NAME}.\n".encode()
+        with self.subTest(case="deleted from the working tree"):
+            repo = self.make_repo({"docs/notes.md": text})
+            (repo / "docs/notes.md").unlink()
+            self.assert_fails_naming(repo, "docs/notes.md")
+        with self.subTest(case="working tree clean, index holds a run name"):
+            repo = self.make_repo({"docs/notes.md": text})
+            (repo / "docs/notes.md").write_bytes(b"clean\n")
+            self.assert_fails_naming(repo, "docs/notes.md")
+        with self.subTest(case="index clean, working tree holds a run name"):
+            repo = self.make_repo({"docs/notes.md": b"clean\n"})
+            (repo / "docs/notes.md").write_bytes(text)
+            self.assert_passes(repo)
+        with self.subTest(case="an approval list deleted from the working tree still waives"):
+            path = "fixtures/resources.jsonl"
+            repo = self.make_repo({path: b'{"t": 0}\n'})
+            self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
+            (repo / APPROVED).unlink()
+            self.assert_passes(repo)
+
+    def test_a_gitlink_or_an_unreadable_blob_is_a_finding(self) -> None:
+        repo = self.make_repo({})
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, check=True,
+                              text=True).stdout.strip()
+        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},vendor/sub")
+        result = run_check(repo)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL: vendor/sub: refused: a submodule (gitlink) cannot be scanned", result.stdout)
+        missing = "1" * len(head)
+        git(repo, "update-index", "--add", "--info-only", "--cacheinfo", f"100644,{missing},docs/lost.md")
+        result = run_check(repo)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL: docs/lost.md: cannot be read\n", result.stdout)
+
     def test_a_symlink_target_in_the_index_is_scanned(self) -> None:
         repo = self.make_repo({})
         cases = {

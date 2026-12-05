@@ -11,7 +11,9 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   as text by its byte order mark or as UTF-8; every file but APPROVED.md is also
   searched as raw bytes and with every NUL byte removed, so neither a NUL byte nor
   UTF-16 or UTF-32 text at any alignment hides a run folder name.
-  A tracked symbolic link is never followed: its target text is scanned instead.
+  The check reads what git will commit: every index entry's blob, through git cat-file
+  --batch, not the working tree. A blob that cannot be read and a submodule (gitlink)
+  are findings. A tracked symbolic link is never followed: its target text is scanned.
   test/fixtures/APPROVED.md itself must be tracked as a regular file (mode 100644),
   with no ancestor that is a symbolic link, hold only printable ASCII, tab, CR and LF,
   and no "<" (so no raw HTML), backslash, "&", "[" or "]", no list, no block quote and no
@@ -47,7 +49,8 @@ PATH_CELL = re.compile(r"`([^` \t](?:[^`]*[^` \t])?)`")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 # A backtick run with another backtick later on the line is no fence for GitHub; refused rather than modelled.
 INVALID_FENCE = re.compile(r" {0,3}`{3,}(?!`)[^`]*`")
-SYMLINK_MODE = b"120000"
+SYMLINK_MODE = "120000"
+GITLINK_MODE = "160000"
 REGULAR_MODE = "100644"
 LINE_END = re.compile(r"\r\n|\r|\n")
 # APPROVED.md must be printable ASCII, tab, CR or LF: no control, line separator or Unicode space can shape it.
@@ -74,24 +77,60 @@ def git(root: Path, *args: str) -> bytes:
     return result.stdout
 
 
-def tracked_files(root: Path) -> tuple[list[str], dict[str, bytes], dict[str, str]]:
-    """Return the tracked paths, the target text git stores for each symbolic link, and each path's index mode."""
-    paths: list[str] = []
-    links: dict[str, bytes] = {}
-    modes: dict[str, str] = {}
+class Index:
+    """What git will commit: each tracked path's index entries, as (mode, blob contents or None if unreadable)."""
+
+    def __init__(self, entries: dict[str, list[tuple[str, bytes | None]]] | None = None) -> None:
+        self.entries = entries or {}
+
+    @property
+    def paths(self) -> list[str]:
+        return list(self.entries)
+
+    def modes(self, path: str) -> set[str]:
+        return {mode for mode, _ in self.entries.get(path, [])}
+
+
+def read_index(root: Path) -> Index:
+    """List the index with git ls-files -s -z and read every blob with git cat-file --batch, never the work tree."""
+    listed: dict[str, list[tuple[str, str]]] = {}
     for entry in git(root, "ls-files", "-s", "-z").split(b"\0"):
         if not entry:
             continue
         info, _, raw_path = entry.partition(b"\t")
-        mode, sha = info.split(b" ")[:2]
-        path = raw_path.decode("utf-8", "surrogateescape")
-        if path in paths:
-            continue  # an unmerged path is listed once per stage
-        paths.append(path)
-        modes[path] = mode.decode("ascii")
-        if mode == SYMLINK_MODE:
-            links[path] = git(root, "cat-file", "blob", sha.decode("ascii"))
-    return paths, links, modes
+        mode, oid = (field.decode("ascii") for field in info.split(b" ")[:2])
+        # An unmerged path is listed once per stage; every stage is scanned.
+        listed.setdefault(raw_path.decode("utf-8", "surrogateescape"), []).append((mode, oid))
+    oids = sorted({oid for stages in listed.values() for mode, oid in stages if mode != GITLINK_MODE})
+    blobs = read_blobs(root, oids)
+    return Index({
+        path: [(mode, None if mode == GITLINK_MODE else blobs.get(oid)) for mode, oid in stages]
+        for path, stages in listed.items()
+    })
+
+
+def read_blobs(root: Path, oids: list[str]) -> dict[str, bytes | None]:
+    """Return each object's contents from git cat-file --batch; a missing or non-blob object maps to None."""
+    if not oids:
+        return {}
+    result = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        input="".join(f"{oid}\n" for oid in oids).encode("ascii"), capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.decode("utf-8", "replace").strip() or "git cat-file failed")
+    out, at, blobs = result.stdout, 0, {}
+    for oid in oids:
+        end = out.index(b"\n", at)
+        header = out[at:end].split(b" ")
+        at = end + 1
+        if len(header) != 3:
+            blobs[oid] = None  # "<oid> missing" or "<oid> ambiguous"
+            continue
+        size = int(header[2])
+        blobs[oid] = out[at:at + size] if header[1] == b"blob" else None
+        at += size + 1
+    return blobs
 
 
 def split_row(line: str) -> list[str]:
@@ -103,47 +142,38 @@ def split_row(line: str) -> list[str]:
     return [cell.strip(BLANK) for cell in cells.split("|")]
 
 
-def approval_list_problem(root: Path, modes: dict[str, str]) -> str | None:
+def approval_list_problem(root: Path, index: Index) -> str | None:
     """Return why the approval list cannot be used, "" when there is none, or None when it is usable.
 
-    It is usable only as a regular file (mode 100644) in the index, with no ancestor that is a symbolic link on
-    disk or in the index, so that it is never read through a link.
+    It is usable only as one regular file (mode 100644) entry in the index, with a readable blob and no ancestor
+    that is a symbolic link in the index or on disk. Its contents are read from the index, never through a link.
     """
     parts = APPROVED_PATH.split("/")
     for ancestor in ("/".join(parts[:end]) for end in range(1, len(parts))):
-        if modes.get(ancestor) == SYMLINK_MODE.decode() or (root / ancestor).is_symlink():
+        if SYMLINK_MODE in index.modes(ancestor) or (root / ancestor).is_symlink():
             return f"its ancestor {ancestor} is a symbolic link"
-    file = root / APPROVED_PATH
-    mode = modes.get(APPROVED_PATH)
-    if mode is None and not os.path.lexists(file):
-        return ""
-    if mode != REGULAR_MODE:
+    stages = index.entries.get(APPROVED_PATH)
+    if stages is None:
+        return "" if not os.path.lexists(root / APPROVED_PATH) else (
+            f"it is not tracked as a regular file (mode {REGULAR_MODE})")
+    if [mode for mode, _ in stages] != [REGULAR_MODE]:
         return f"it is not tracked as a regular file (mode {REGULAR_MODE})"
-    if file.is_symlink():
+    if stages[0][1] is None:
+        return "it cannot be read"
+    if (root / APPROVED_PATH).is_symlink():
         return "it is a symbolic link"
-    if not file.is_file():
-        return "it is missing from the working tree"
     return None
 
 
-def read_no_follow(file: Path) -> bytes:
-    descriptor = os.open(file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-    with os.fdopen(descriptor, "rb") as stream:
-        return stream.read()
-
-
-def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str, str]]]:
+def read_approvals(data: bytes) -> tuple[set[str], set[str], dict[int, tuple[str, str]]]:
     """Return (approved paths, paths listed without a valid link, {line number: (path, path cell)} of approved rows).
 
-    Call it only when approval_list_problem() returned None.
+    data is the approval list's index blob; call it only when approval_list_problem() returned None.
     """
     approved: set[str] = set()
     unlinked: set[str] = set()
     rows: dict[int, tuple[str, str]] = {}
-    try:
-        text = plain_utf8(read_no_follow(root / APPROVED_PATH))
-    except OSError:
-        return approved, unlinked, rows
+    text = plain_utf8(data)
     lines = None if text is None else split_lines(text)
     if lines is None or any(char in text for char in "<\\&[]") or NOT_PRINTABLE_ASCII.search(text) \
             or any(map(CONTAINER.match, lines)) or any(map(INVALID_FENCE.match, lines)):
@@ -227,23 +257,15 @@ def hidden_run_name(data: bytes) -> bool:
     return bool(RUN_UUID_BYTES.search(data) or RUN_UUID_BYTES.search(data.replace(b"\0", b"")))
 
 
-def content_findings(root: Path, path: str, masks: dict[int, str], links: dict[str, bytes]) -> list[str]:
-    """Scan a file's content, or a link's target text, for run folder names.
+def link_findings(path: str, target: bytes) -> list[str]:
+    """Scan a symbolic link's target text; links are never followed."""
+    if RUN_UUID.search(decode_text(target)) or hidden_run_name(target):
+        return [f"{path}: symbolic link target holds a run folder name with a UUID"]
+    return []
 
-    masks maps a line number to a text to blank out on that line. Links are never followed.
-    """
-    if path in links:
-        target = links[path]
-        if RUN_UUID.search(decode_text(target)) or hidden_run_name(target):
-            return [f"{path}: symbolic link target holds a run folder name with a UUID"]
-        return []
-    file = root / path
-    if not file.is_file():
-        return []
-    try:
-        data = read_no_follow(file) if path == APPROVED_PATH else file.read_bytes()
-    except OSError as error:
-        return [f"{path}: cannot be read ({error.strerror})"]
+
+def content_findings(path: str, data: bytes, masks: dict[int, str]) -> list[str]:
+    """Scan a file's content for run folder names; masks maps a line number to a text to blank out on that line."""
     if path == APPROVED_PATH:
         text = plain_utf8(data)
         if text is None:
@@ -277,21 +299,37 @@ def content_findings(root: Path, path: str, masks: dict[int, str], links: dict[s
     return []
 
 
-def check(
-    root: Path, paths: list[str], links: dict[str, bytes] | None = None, modes: dict[str, str] | None = None
-) -> tuple[list[str], int]:
-    """Return (unwaived findings, number of waived findings).
+def path_findings(root: Path, path: str, index: Index, masks: dict[int, str]) -> list[str]:
+    """Scan what git will commit for a tracked path; an untracked path (--paths only) is read without following links."""
+    found: list[str] = []
+    if path not in index.entries:
+        file = root / path
+        if file.is_symlink():
+            return link_findings(path, os.fsencode(os.readlink(file)))
+        if not file.is_file():
+            return []
+        try:
+            return content_findings(path, file.read_bytes(), masks)
+        except OSError:
+            return [f"{path}: cannot be read"]
+    for mode, data in index.entries[path]:
+        if mode == GITLINK_MODE:
+            found.append(f"{path}: refused: a submodule (gitlink) cannot be scanned")
+        elif data is None:
+            found.append(f"{path}: cannot be read")
+        elif mode == SYMLINK_MODE:
+            found.extend(link_findings(path, data))
+        else:
+            found.extend(content_findings(path, data, masks))
+    return list(dict.fromkeys(found))
 
-    links maps a symbolic link's path to its target text; modes maps a tracked path to its index mode.
-    """
-    links = dict(links or {})
-    for path in paths:
-        if path not in links and (root / path).is_symlink():
-            links[path] = os.fsencode(os.readlink(root / path))
+
+def check(root: Path, paths: list[str], index: Index) -> tuple[list[str], int]:
+    """Return (unwaived findings, number of waived findings) for paths, scanning their index blobs."""
     findings: list[str] = []
-    problem = approval_list_problem(root, modes or {})
+    problem = approval_list_problem(root, index)
     if problem is None:
-        approved, unlinked, rows = read_approvals(root)
+        approved, unlinked, rows = read_approvals(index.entries[APPROVED_PATH][0][1] or b"")
     else:
         approved, unlinked, rows = set(), set(), {}
         if problem:
@@ -310,7 +348,7 @@ def check(
         if RUN_UUID.search(path):
             found.append(f"{path}: path holds a run folder name with a UUID")
         if path != APPROVED_PATH or problem is None:  # a refused approval list is never read
-            found.extend(content_findings(root, path, masks if path == APPROVED_PATH else {}, links))
+            found.extend(path_findings(root, path, index, masks if path == APPROVED_PATH else {}))
         if path in approved:
             waived += len(found)
             continue
@@ -329,18 +367,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
     try:
-        paths, links, modes = tracked_files(root) if not args.paths else ([], {}, {})
+        index = read_index(root)
     except (OSError, RuntimeError) as error:
-        print(f"data-boundary: ERROR: cannot list the tracked files: {error}", file=sys.stderr)
-        return 2
-    if args.paths:
-        paths = [p.replace("\\", "/") for p in args.paths]
-        try:
-            _, index_links, modes = tracked_files(root)
-        except (OSError, RuntimeError):
-            index_links = {}  # no index: the approval list is refused if present
-        links = {p: index_links[p] for p in paths if p in index_links}
-    findings, waived = check(root, paths, links, modes)
+        if not args.paths:
+            print(f"data-boundary: ERROR: cannot list the tracked files: {error}", file=sys.stderr)
+            return 2
+        index = Index()  # no index: the approval list is refused if present
+    paths = [p.replace("\\", "/") for p in args.paths] if args.paths else index.paths
+    findings, waived = check(root, paths, index)
     for finding in findings:
         print(f"data-boundary: FAIL: {finding}")
     if findings:
