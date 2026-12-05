@@ -143,7 +143,7 @@ test('T-008.7: I/O Trace times on both sides of local midnight take the date nea
 });
 
 test('T-008.5: text exports whose times span more than 12 hours are refused', async () => {
-  const io = await syntheticRun({ dett: false, visa: { offsetsUs: [-HOUR_US, 12 * HOUR_US] }, iotrace: { format: 'xml', offsetMinutes: 0 } });
+  const io = await syntheticRun({ dett: false, visa: { offsetsUs: [-HOUR_US, 5 * HOUR_US, 11 * HOUR_US + 1_000_000] }, iotrace: { format: 'xml', offsetMinutes: 0 } });
   await refusal(convertRun({ runDir: io.run.runDir, stationRoot: io.station, utcOffset: 0 }), 'time-span', /invented-capture\.xml: its times span more than 12 hours/);
   const dett = await syntheticRun({ dett: { offsetsUs: [0, 12 * HOUR_US + 1] }, dettText: { offsetMinutes: 0 } });
   await refusal(convert(dett), 'time-span', /invented-trace\.txt: its times span more than 12 hours/);
@@ -168,8 +168,10 @@ test('T-008.5: the span is that of the chronological times, midnight crossings u
       }
       return convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 });
     };
-    // 09:00 then 22:00 with T0 at 00:00 span 13 hours; dating each alone would put 22:00 a day early and see 11 hours.
-    await refusal(io(midnight, [9 * HOUR_US, 22 * HOUR_US]), 'time-span', file);
+    // 09:00, 15:00 then 22:00 with T0 at 00:00 span 13 hours; dating each alone would put 22:00 a day early and see 11 hours.
+    await refusal(io(midnight, [9 * HOUR_US, 15 * HOUR_US, 22 * HOUR_US]), 'time-span', file);
+    // 09:00 then 22:00 directly is 13 hours ahead, so 11 hours back across midnight: refused as of ambiguous order.
+    await refusal(io(midnight, [9 * HOUR_US, 22 * HOUR_US]), 'time-span', /call 1 at 22:00:00\.0000 is 39600 s before call 0 at 09:00:00\.0000, so their order is ambiguous/);
     // 23:00 then 01:00 with T0 at 12:00 cross midnight and span 2 hours: 01:00 is the next day, not 11 hours before T0.
     const crossing = read(await io(noon, [11 * HOUR_US, 13 * HOUR_US]));
     assert.deepEqual(visaTimesUs(crossing), [utcUs(15, 23), utcUs(16, 1)], format);
@@ -226,6 +228,17 @@ test('T-008.5: a call more than 1 s and at most 12 hours before the latest one i
     await refusal(io(at(12), [HOUR_US, -11 * HOUR_US]), 'time-span', ambiguous(1, '01:00:00.0000', 0, '13:00:00.0000'));
     // Steps back are from the latest start: two steps of 0.6 s add up to 1.2 s and are refused.
     await refusal(io(at(12), [HOUR_US, HOUR_US - 600_000, HOUR_US - 1_200_000]), 'time-span', ambiguous(2, '12:59:58.8000', 0, '13:00:00.0000'));
+    // Under 1 s back across midnight is out of order, not a day later: T0 00:00, 00:00:00.5 then 23:59:59.8.
+    const acrossBack = read(await io(at(0), [500_000, -200_000]));
+    assert.deepEqual(visaTimesUs(acrossBack), [utcUs(0) - 200_000n, utcUs(0) + 500_000n], format);
+    // T0 23:00, 23:59:59, 00:00:00.5 then 23:59:59.8.
+    const acrossBack3 = read(await io(at(23), [3_599_000_000, 3_600_500_000, 3_599_800_000]));
+    assert.deepEqual(visaTimesUs(acrossBack3), [utcUs(23) + 3_599_000_000n, utcUs(23) + 3_599_800_000n, utcUs(23) + 3_600_500_000n], format);
+    // A step forward of more than 12 hours is a step back across midnight: 00:30 then 23:00 is 1.5 hours back, refused.
+    await refusal(io(at(0), [HOUR_US / 2, -HOUR_US]), 'time-span', ambiguous(1, '23:00:00.0000', 0, '00:30:00.0000'));
+    // A step forward of exactly 12 hours stays forward: 00:30 then 12:30.
+    const twelveAhead = read(await io(at(0), [HOUR_US / 2, 12.5 * HOUR_US], 0));
+    assert.deepEqual(visaTimesUs(twelveAhead), [utcUs(0, 30), utcUs(12, 30)], format);
   }
   // An XML end 2 s before its start wraps to the next day, so the call spans almost 24 hours and is refused.
   const s = await syntheticRun({ startMs: at(12), dett: false, visa: { offsetsUs: [HOUR_US] }, iotrace: { format: 'xml', offsetMinutes: 0 } });

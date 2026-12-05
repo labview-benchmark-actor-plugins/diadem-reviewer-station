@@ -566,6 +566,8 @@ export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
   const unwrapped = calls.map((call, k) => {
     let start = latest === null ? call.timeOfDayNs : latest.local - mod(latest.local, DAY_NS) + call.timeOfDayNs;
     if (latest !== null) {
+      // More than 12 hours ahead on the latest start's day is the day before: a step back across midnight.
+      if (start - latest.local > HALF_DAY_NS) start -= DAY_NS;
       const back = latest.local - start;
       if (back > OUT_OF_ORDER_TOLERANCE_NS && back <= HALF_DAY_NS) {
         refuse(

@@ -89,8 +89,10 @@ The operator decided to fail closed:
    dated +9 h and -2 h, an 11-hour span, and the second a day early. The
    calls are in the order recorded, so the span is measured first on their
    times of day in that order, each start against the latest start before
-   it. A start more than 12 hours before it has crossed midnight and is a day
-   later. A start at most 1 s before it (the out-of-order tolerance,
+   it. A start more than 12 hours after it on the same day is a step back
+   across midnight (00:00:00.5 then 23:59:59.8 is 0.7 s back); one exactly 12
+   hours after it stays ahead. A start more than 12 hours before it has
+   crossed midnight and is a day later. A start at most 1 s before it (the out-of-order tolerance,
    `OUT_OF_ORDER_TOLERANCE_NS`) is a call out of order. A step back of more
    than 1 s and at most 12 hours is refused with `time-span`, naming both
    calls: with only times of day, a step back of `b` is either a call out of
