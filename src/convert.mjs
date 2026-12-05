@@ -26,6 +26,7 @@ import { existsSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readDettFile } from './dett.mjs';
+import { correlate } from './correlate.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
 import { MIB, UNIFORM_DEFAULT_MAX_MIB, UniformLimitError, uniformGroup } from './uniform.mjs';
@@ -237,14 +238,17 @@ function stableByTime(rows, key) {
     .map(({ row }) => row);
 }
 
+const timeSeconds = (timeNs, t0Ns) => Number(timeNs - t0Ns) / 1e9;
+
 function msInstant(ms, startMs) {
-  return { timeS: (ms - startMs) / 1000, timeNs: unixMsToNs(ms), key: ms };
+  const timeNs = unixMsToNs(ms);
+  return { timeS: timeSeconds(timeNs, unixMsToNs(startMs)), timeNs, key: timeNs };
 }
 
 function usInstant(epochUs, t0Ns) {
   if (typeof epochUs !== 'bigint') refuse('bad-input', 'a trace instant must be a BigInt of Unix microseconds');
   const timeNs = epochUs * 1000n;
-  return { timeS: Number(timeNs - t0Ns) / 1e9, timeNs, key: epochUs };
+  return { timeS: timeSeconds(timeNs, t0Ns), timeNs, key: epochUs };
 }
 
 const channel = (name, type, values, properties) => ({ name, type, values, ...(properties ? { properties } : {}) });
@@ -536,7 +540,10 @@ const isDettUserEvent = (e) => typeof e?.event === 'string' && e.event.trim().to
 function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
   const markers = Array.isArray(capture.markers) ? capture.markers : [];
   const lacking = { frameIndex: Number.NaN, grabDeltaMs: Number.NaN, grabAdmitted: Number.NaN, sourceKind: '', sourceSampleMs: Number.NaN };
-  const onLbaAxis = (instantMs) => ({ timeS: instantMs / 1000, timeNs: t0Ns + BigInt(Math.round(instantMs * 1e6)) });
+  const onLbaAxis = (instantMs) => {
+    const timeNs = t0Ns + BigInt(Math.round(instantMs * 1e6));
+    return { timeS: timeSeconds(timeNs, t0Ns), timeNs };
+  };
   const rows = markers.map((m, i) => {
     if (m === null || typeof m !== 'object' || !finite(m.instantMs)) refuse('bad-input', `capture.json markers[${i}] has no finite instantMs`);
     const grab = m.imageGrab && typeof m.imageGrab === 'object' ? m.imageGrab : {};
@@ -561,7 +568,6 @@ function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
   for (const m of stationMarkers ?? []) {
     rows.push({ ...onLbaAxis(m.instantMs), id: m.id ?? '', kind: STATION_MARKER_KIND, label: m.label, ...lacking });
   }
-  // By integer nanoseconds: float Time_s can split one instant (1.005 ms) into two and break the source order.
   const sorted = stableByTime(rows, (r) => r.timeNs);
   return timedGroup('Markers', sorted, [
     { name: 'Id', type: 'string', get: (r) => r.id },
@@ -707,6 +713,16 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const dettEvents = dettGroup(dettSource, t0Ns, firstFrameS);
   const visaCalls = visaGroup(visaSource, t0Ns, firstFrameS);
   const markers = markersGroup(capture, t0Ns, dettSource, await readStationMarkers(join(root, lbaRun)));
+  const values = (group, name) => group.channels.find((c) => c.name === name).values;
+  const correlation = correlate(
+    values(frames, 'Time').map((timeNs, i) => ({
+      timeNs, written: values(frames, 'Written')[i], intervalS: values(frames, 'Interval_s')[i],
+    })),
+    values(dettEvents, 'Time'), values(visaCalls, 'Time'), values(markers, 'Time'),
+  );
+  const { interval_median_s, ...correlationChannels } = correlation;
+  frames.properties.interval_median_s = { type: 'float64', value: interval_median_s };
+  for (const [name, data] of Object.entries(correlationChannels)) frames.channels.push(channel(name, 'int32', data));
   let uniform;
   try {
     uniform = uniformGroup({

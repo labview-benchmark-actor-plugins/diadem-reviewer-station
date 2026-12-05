@@ -700,5 +700,5 @@ test('T-010.3: markers at one instant stay ties by integer nanoseconds (1.005 ms
   const rows = markerRows(readTdms(readFileSync(result.tdmsPath))).filter((r) => r.Kind === 'dett-user-event' || r.Kind === 'station-marker');
   assert.deepEqual(rows.map((r) => r.Kind), ['dett-user-event', 'station-marker']);
   assert.equal(rows[0].TimeNs, rows[1].TimeNs, 'one instant');
-  assert.ok(rows[1].Time_s < rows[0].Time_s, 'their float Time_s differ, so a float sort would swap them');
+  assert.equal(rows[1].Time_s, rows[0].Time_s, 'equal instants share the same Time_s');
 });

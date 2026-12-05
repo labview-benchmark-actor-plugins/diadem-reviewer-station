@@ -1,0 +1,33 @@
+{
+  "DettCount": [
+    -1
+  ],
+  "FirstDettRow": [
+    0
+  ],
+  "FirstMarkerRow": [
+    0
+  ],
+  "FirstVisaRow": [
+    0
+  ],
+  "Gap": [
+    1
+  ],
+  "MarkerCount": [
+    -1
+  ],
+  "NextWrittenRow": [
+    0
+  ],
+  "PrevWrittenRow": [
+    0
+  ],
+  "ShownRow": [
+    0
+  ],
+  "VisaCount": [
+    -1
+  ],
+  "interval_median_s": "NaN"
+}
