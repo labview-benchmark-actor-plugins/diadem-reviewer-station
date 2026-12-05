@@ -359,6 +359,22 @@ test('XML input parameters are accumulated in bounded blocks instead of retained
   assert.equal(Number(child.stdout), 2 * 300_000 + 2);
 });
 
+test('malformed field diagnostics stay bounded for large values', () => {
+  const controlField = '\u0001'.repeat(90 * 2 ** 20);
+  const dett = parseDettText(`${controlField}\t09:00:00.0000000\tvi\tevent\t1\t0\t`, 'invented-trace.txt');
+  assert.equal(dett.pending.refusal.code, 'bad-export');
+  assert.ok(dett.pending.refusal.message.length < 512);
+  assert.ok(dett.pending.refusal.message.includes(`(${controlField.length} characters total)`));
+
+  const field = 'x'.repeat(1_000_000);
+  const xml = '<iotracelog><call type="t" description="d" process="0x1" thread="0x2">' +
+    `<status code="${field}" name="s"/><input time="12:00:00.0000"></input><output time="12:00:00.0001"/>` +
+    '</call></iotracelog>';
+  assert.throws(() => parseIoTraceXml(xml, 'invented-capture.xml'), (error) => error instanceof ConvertRefusal && error.message.length < 512);
+  const csv = `"call",Process ID: 0x00000001 Thread ID: 0x00000002,Start Time: 12:00:00.0000 Call Duration 00:00:00.0001,Status: ${field}\r\n`;
+  assert.throws(() => parseIoTraceCsv(csv, 'invented-capture.csv'), (error) => error instanceof ConvertRefusal && error.message.length < 512);
+});
+
 test('a text export over the read limit is refused from its size with limit-input, naming it', async () => {
   const s = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: 0 } });
   const path = join(s.nitraces, 'invented-capture.csv');

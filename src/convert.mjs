@@ -14,7 +14,8 @@
 //     threadID, callChainID, epochUs }] }). The default, detFileDettSource(), reads the one `.det` in `NITraces`.
 //   - visa: async (same context) => ({ calls, file, format? } | null), each call { epochUs, durationS, statusCode,
 //     processId, threadId, call, type, statusName }; with timesOfDay: true, each call has timeOfDayNs (local time of
-//     day) in place of epochUs. The default, ioTraceExportSource(), reads the `.xml` export, else the `.csv`.
+//     day) in place of epochUs, and endTimeOfDayNs when supplied; otherwise, finite nonnegative durationS gives its end.
+//     The default, ioTraceExportSource(), reads the `.xml` export, else the `.csv`.
 //
 // `NITraces` follows ADR-0014: at most one file of each kind (.det, .txt, .nitrace, .xml, .csv), and a DETT `.txt`
 // only with its `.det`. The `.txt` is joined to the trace row by row; the pair gives the UTC offset that dates the

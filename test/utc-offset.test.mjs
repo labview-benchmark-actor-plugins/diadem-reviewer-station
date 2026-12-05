@@ -278,6 +278,28 @@ test('T-008.5: a call\'s end counts in the 12-hour span in the XML and the CSV: 
   assert.equal(read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 })).groups.get('VisaCalls').channels.get('Time').values.length, 1);
 });
 
+test('a custom time-of-day source uses duration when it omits an end time', async () => {
+  const s = await syntheticRun({ dett: false, nitraceFiles: {} });
+  const source = (durationS) => async () => ({
+    calls: [{
+      timeOfDayNs: 6n * 3_600_000_000_000n,
+      time: '06:00:00.0000',
+      durationS,
+      statusCode: 0,
+      processId: 1,
+      threadId: 1,
+      call: 'custom call',
+      type: '',
+      statusName: '',
+    }],
+    file: 'custom-source',
+    timesOfDay: true,
+  });
+  const input = { runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 };
+  await refusal(convertRun({ ...input, visa: source(13 * 3600) }), 'time-span', /custom-source: call 0 lasts more than 12 hours/);
+  await refusal(convertRun({ ...input, visa: source(Number.NaN) }), 'bad-export', /duration that is not a finite nonnegative number/);
+});
+
 test('T-008.5: a DETT export in relative time is refused', async () => {
   const s = await syntheticRun({ dettText: { offsetMinutes: 0 } });
   const first = s.run.dettTrace.events[0].epochUs;

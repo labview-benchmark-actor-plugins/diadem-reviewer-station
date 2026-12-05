@@ -52,6 +52,11 @@ function formatTimeOfDay(ns) {
 
 const formatDuration = (ns) => `${ns < 0n ? '-' : ''}${Number(abs(ns)) / 1000} µs`;
 
+function quotedField(text) {
+  if (text.length <= 40) return JSON.stringify(text);
+  return `${JSON.stringify(text.slice(0, 40))}... (${text.length} characters total)`;
+}
+
 const UTC_OFFSET = /^([+-])(\d{2}):([0-5]\d)$/;
 
 /** Minutes east of UTC for `+hh:mm` or `-hh:mm`, from -12:00 to +14:00; a RangeError otherwise. */
@@ -146,10 +151,10 @@ function parseDettRow(line, where) {
   fields.push(line.slice(from));
   if (fields.length < 7) refuse('bad-export', `${where} has ${fields.length} tab-separated fields; DETT's text export with the default columns has 7 (ADR-0014)`);
   const [number, time, vi, event, , cpuId, details] = fields;
-  if (!ROW_NUMBER.test(number)) refuse('bad-export', `${where} has the number ${JSON.stringify(number)}, not a row number`);
+  if (!ROW_NUMBER.test(number)) refuse('bad-export', `${where} has the number ${quotedField(number)}, not a row number`);
   const timeOfDayNs = parseTimeOfDay(time);
   if (timeOfDayNs === null) {
-    refuse('relative-time', `${where} has the time ${JSON.stringify(time)}, not an absolute time of day hh:mm:ss.fffffff; export the trace again with DETT's absolute time format (ADR-0005, ADR-0014)`);
+    refuse('relative-time', `${where} has the time ${quotedField(time)}, not an absolute time of day hh:mm:ss.fffffff; export the trace again with DETT's absolute time format (ADR-0005, ADR-0014)`);
   }
   return { number: Number(number), time, timeOfDayNs, vi, event, cpuId: CPU_ID.test(cpuId) ? Number(cpuId) : null, details };
 }
@@ -498,7 +503,7 @@ function xmlCall(element, k, fail) {
   const threadId = parseId(thread);
   if (processId === null || threadId === null) fail(`call ${k} has a process or thread that is not a number`, element.position);
   const statusCode = parseStatusCode(status.attributes.code);
-  if (statusCode === null) fail(`call ${k} has the status code ${JSON.stringify(status.attributes.code)}, not a 32-bit number`, element.position);
+  if (statusCode === null) fail(`call ${k} has the status code ${quotedField(status.attributes.code)}, not a 32-bit number`, element.position);
   return {
     timeOfDayNs: start,
     time: input.attributes.time,
@@ -671,7 +676,7 @@ export function parseIoTraceCsv(text, file) {
     const duration = parseTimeOfDay(timeMatch[2]);
     if (start === null || duration === null) fail('has a start time or duration that is not hh:mm:ss.ffff');
     const statusCode = parseStatusCode(statusMatch[1]);
-    if (statusCode === null) fail(`has the status ${JSON.stringify(statusMatch[1])}, not a 32-bit number`);
+    if (statusCode === null) fail(`has the status ${quotedField(statusMatch[1])}, not a 32-bit number`);
     calls.push({
       timeOfDayNs: start,
       time: timeMatch[1],
@@ -724,9 +729,22 @@ export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
       if (back > HALF_DAY_NS) start += DAY_NS;
     }
     if (latest === null || start > latest.local) latest = { local: start, k, time: call.time };
-    const end = call.endTimeOfDayNs === undefined ? start : start + mod(call.endTimeOfDayNs - call.timeOfDayNs, DAY_NS);
+    let end;
+    let endTime = call.endTime ?? call.time;
+    if (call.endTimeOfDayNs === undefined) {
+      if (!Number.isFinite(call.durationS) || call.durationS < 0) {
+        refuse('bad-export', `${file}: call ${k} has a duration that is not a finite nonnegative number (ADR-0005)`);
+      }
+      if (call.durationS > Number(HALF_DAY_NS / NS_PER_S)) {
+        refuse('time-span', `${file}: call ${k} lasts more than 12 hours, so its dates would be ambiguous (ADR-0005)`);
+      }
+      end = start + BigInt(Math.round(call.durationS * Number(NS_PER_S)));
+      endTime = `${call.time} + ${call.durationS} s`;
+    } else {
+      end = start + mod(call.endTimeOfDayNs - call.timeOfDayNs, DAY_NS);
+    }
     if (first === null || start < first.local) first = { local: start, time: call.time };
-    if (last === null || end > last.local) last = { local: end, time: call.endTime ?? call.time };
+    if (last === null || end > last.local) last = { local: end, time: endTime };
     return start;
   });
   if (first !== null && last.local - first.local > HALF_DAY_NS) {
