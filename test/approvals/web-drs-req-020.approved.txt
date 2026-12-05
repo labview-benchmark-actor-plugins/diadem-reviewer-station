@@ -1,11 +1,14 @@
-- heading "DRS-REQ-020: Ecosystem requirements snapshot to TDMS" [level=1, ref]
-- link "Permalink: DRS-REQ-020: Ecosystem requirements snapshot to TDMS" [ref]
-- heading "Status" [level=2, ref]
-- link "Permalink: Status" [ref]
+- generic
+  - heading "DRS-REQ-020: Ecosystem requirements snapshot to TDMS" [level=1, ref]
+  - link "Permalink: DRS-REQ-020: Ecosystem requirements snapshot to TDMS" [ref]
+- generic
+  - heading "Status" [level=2, ref]
+  - link "Permalink: Status" [ref]
 - paragraph
   - StaticText "Proposed"
-- heading "Statement" [level=2, ref]
-- link "Permalink: Statement" [ref]
+- generic
+  - heading "Statement" [level=2, ref]
+  - link "Permalink: Statement" [ref]
 - paragraph
   - StaticText "The converter shall convert an "
   - code
@@ -17,14 +20,16 @@
   - code
     - StaticText "<stationRoot>"
   - StaticText "."
-- heading "Rationale" [level=2, ref]
-- link "Permalink: Rationale" [ref]
+- generic
+  - heading "Rationale" [level=2, ref]
+  - link "Permalink: Rationale" [ref]
 - paragraph
   - StaticText "A reviewer sees each ecosystem repository's requirements status and API confidence level in DIAdem. The levels are computed by one builder in the ecosystem's CI and only shown here ("
   - link "ADR-0018" [ref]
   - StaticText ")."
-- heading "Acceptance Criteria" [level=2, ref]
-- link "Permalink: Acceptance Criteria" [ref]
+- generic
+  - heading "Acceptance Criteria" [level=2, ref]
+  - link "Permalink: Acceptance Criteria" [ref]
 - list
   - listitem [level=1]
     - ListMarker "1. "
@@ -55,22 +60,26 @@
     - code
       - StaticText "<stationRoot>"
     - StaticText " and reads nothing but the snapshot file."
-- heading "Verification" [level=2, ref]
-- link "Permalink: Verification" [ref]
+- generic
+  - heading "Verification" [level=2, ref]
+  - link "Permalink: Verification" [ref]
 - paragraph
   - StaticText "Test ("
   - link "T-020" [ref]
   - StaticText ")."
-- heading "TestID" [level=2, ref]
-- link "Permalink: TestID" [ref]
+- generic
+  - heading "TestID" [level=2, ref]
+  - link "Permalink: TestID" [ref]
 - paragraph
   - link "T-020" [ref]
-- heading "CodeRef" [level=2, ref]
-- link "Permalink: CodeRef" [ref]
+- generic
+  - heading "CodeRef" [level=2, ref]
+  - link "Permalink: CodeRef" [ref]
 - paragraph
   - StaticText "bin/drs-requirements.mjs; src/requirements.mjs; src/requirements-schema.mjs; vendor/ecosystem-requirements/; test/requirements*.test.mjs; test/fixtures/requirements/; docs/architecture/adr/ADR-0018-ecosystem-requirements-review.md"
-- heading "RTM Status" [level=2, ref]
-- link "Permalink: RTM Status" [ref]
+- generic
+  - heading "RTM Status" [level=2, ref]
+  - link "Permalink: RTM Status" [ref]
 - paragraph
   - StaticText "Planned"
 - paragraph
