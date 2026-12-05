@@ -72,7 +72,11 @@ baselines and to what may leave that laptop.
    Render in the immutable Playwright container image named in the digest,
    with its Chrome for Testing 145.0.7632.6 and fonts. The script verifies
    browser and font fingerprints; changing renderer requires a reviewed
-   replacement digest. Comparison is exact and renderer changes or platform
+   replacement digest. For a renderer-only update, after changing the pinned
+   image and fingerprints, run `node tools/web-approval.mjs --refresh-pixels`
+   locally in that image. Review the resulting PNG, received text and digest,
+   then promote the pair; this explicit capture is prohibited in CI.
+   Comparison is exact and renderer changes or platform
    drift can produce false differences; establish stability on CI before
    relying on it.
 5. **Review and data boundary.** A PR changing an output changes its baseline

@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'nod
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalName } from '../test/helpers/approvals.mjs';
+import { validatePixelReference } from './web-pixel-reference.mjs';
 
 const directory = join(dirname(fileURLToPath(import.meta.url)), '..', 'test', 'approvals');
 const received = (existsSync(directory) ? readdirSync(directory, { withFileTypes: true }) : [])
@@ -22,7 +23,7 @@ if (names.length === 0) {
       if (!received.includes(pixels)) throw new Error('W1 requires a received pixel digest alongside its text');
       const digest = JSON.parse(readFileSync(join(directory, pixels), 'utf8'));
       const hash = createHash('sha256').update(readFileSync(join(directory, matches[0]))).digest('hex');
-      if (digest.textSha256 !== hash) throw new Error('W1 pixel digest does not match the received text');
+      validatePixelReference(digest, hash);
       matches.push(pixels);
     }
     if (name === 'web-drs-req-020-pixels') throw new Error('promote W1 pixels together with web-drs-req-020');

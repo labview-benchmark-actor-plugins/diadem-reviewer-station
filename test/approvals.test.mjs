@@ -110,7 +110,7 @@ test('approval command promotes JSON and text only in an isolated directory', ()
     mkdirSync(directory, { recursive: true });
     mkdirSync(join(sandbox, 'test', 'helpers'), { recursive: true });
     mkdirSync(join(sandbox, 'tools'), { recursive: true });
-    for (const file of ['tools/approve.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
+    for (const file of ['tools/approve.mjs', 'tools/web-pixel-reference.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
       copyFileSync(join(root, file), join(sandbox, file));
     }
     const files = {
@@ -152,7 +152,7 @@ test('W1 promotion requires the text and matching pixel digest together', () => 
   const sandbox = mkdtempSync(join(tmpdir(), 'drs-web-promotion-'));
   try {
     for (const dir of ['tools', 'test/helpers', 'test/approvals']) mkdirSync(join(sandbox, dir), { recursive: true });
-    for (const file of ['tools/approve.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
+    for (const file of ['tools/approve.mjs', 'tools/web-pixel-reference.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
       copyFileSync(join(root, file), join(sandbox, file));
     }
     const directory = join(sandbox, 'test/approvals');
@@ -169,7 +169,8 @@ test('W1 promotion requires the text and matching pixel digest together', () => 
     writeFileSync(pixelPath, JSON.stringify({ textSha256: 'wrong' }));
     assert.notEqual(approve('web-drs-req-020').status, 0);
     assert.notEqual(approve('web-drs-req-020-pixels').status, 0);
-    const digest = JSON.stringify({ textSha256: createHash('sha256').update(text).digest('hex') });
+    const reference = JSON.parse(readFileSync(join(approvals, 'web-drs-req-020-pixels.approved.json'), 'utf8'));
+    const digest = JSON.stringify({ ...reference, textSha256: createHash('sha256').update(text).digest('hex') });
     writeFileSync(pixelPath, digest);
     assert.equal(approve('web-drs-req-020').status, 0);
     assert.equal(readFileSync(join(directory, 'web-drs-req-020.approved.txt'), 'utf8'), text);

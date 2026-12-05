@@ -13,7 +13,7 @@ async function setup(t) {
   const sandbox = mkdtempSync(join(tmpdir(), 'drs-web-approval-'));
   t.after(() => rmSync(sandbox, { recursive: true, force: true }));
   for (const dir of ['tools', 'test/helpers', 'test/approvals']) mkdirSync(join(sandbox, dir), { recursive: true });
-  for (const file of ['tools/web-approval.mjs', 'tools/web-pixels.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs',
+  for (const file of ['tools/web-approval.mjs', 'tools/web-pixels.mjs', 'tools/web-pixel-reference.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs',
     'test/approvals/web-drs-req-020.approved.txt']) copyFileSync(join(root, file), join(sandbox, file));
   symlinkSync(join(root, 'node_modules'), join(sandbox, 'node_modules'), 'dir');
   const directory = join(sandbox, 'test', 'approvals');
@@ -90,7 +90,7 @@ test('web approval closes the browser when snapshot fails', async (t) => {
 });
 
 test('capture and digest errors leave no screenshot or promotable digest', async (t) => {
-  const { checkWebApproval, prefix, baseline, directory, fixture } = await setup(t);
+  const { checkWebApproval, prefix, baseline, directory } = await setup(t);
   for (const fail of ['capture', 'digest']) {
     const calls = [];
     assert.throws(() => checkWebApproval((args) => {
@@ -109,4 +109,30 @@ test('capture and digest errors leave no screenshot or promotable digest', async
   }
   rmSync(join(directory, 'web-drs-req-020-pixels.approved.json'));
   assert.throws(() => checkWebApproval(() => ''), /ENOENT/);
+});
+
+test('local renderer refresh captures a reviewable pair without a text mismatch', async (t) => {
+  const { checkWebApproval, prefix, baseline, directory, fixture } = await setup(t);
+  rmSync(join(directory, 'web-drs-req-020-pixels.approved.json'));
+  const calls = [];
+  const run = (args) => {
+    calls.push(args[0]);
+    if (args[0] === 'snapshot') return baseline;
+    if (args[0] === 'screenshot') copyFileSync(fixture, args[3]);
+    return '';
+  };
+  const ci = process.env.CI;
+  delete process.env.CI;
+  try {
+    checkWebApproval(run, { refreshPixels: true });
+    assert.deepEqual(calls, ['open', 'snapshot', 'screenshot', 'close']);
+    assert.equal(readFileSync(`${prefix}.txt`, 'utf8'), baseline);
+    assert.equal(existsSync(`${prefix}.png`), true);
+    assert.equal(existsSync(join(directory, 'web-drs-req-020-pixels.received.json')), true);
+    process.env.CI = 'true';
+    assert.throws(() => checkWebApproval(run, { refreshPixels: true }), /not allowed/);
+  } finally {
+    if (ci === undefined) delete process.env.CI;
+    else process.env.CI = ci;
+  }
 });

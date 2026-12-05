@@ -4,7 +4,8 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyApproval } from '../test/helpers/approvals.mjs';
-import { pixelDigest, renderer } from './web-pixels.mjs';
+import { pixelDigest } from './web-pixels.mjs';
+import { renderer, validatePixelReference } from './web-pixel-reference.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const name = 'web-drs-req-020';
@@ -16,22 +17,35 @@ const visual = join(root, 'test', 'approvals', `${name}-pixels`);
 function approvedDigest() {
   const approved = JSON.parse(readFileSync(`${visual}.approved.json`, 'utf8'));
   const textHash = createHash('sha256').update(readFileSync(join(root, 'test', 'approvals', `${name}.approved.txt`))).digest('hex');
-  if (approved.textSha256 !== textHash || approved.format !== 'rgba8-sha256'
-      || !Number.isSafeInteger(approved.width) || approved.width < 1
-      || !Number.isSafeInteger(approved.height) || approved.height < 1
-      || !/^[0-9a-f]{64}$/.test(approved.sha256)
-      || JSON.stringify(approved.renderer) !== JSON.stringify(renderer)) {
-    throw new Error('invalid or incompatible approved W1 pixel digest');
-  }
+  validatePixelReference(approved, textHash);
   return approved;
 }
 
-export function checkWebApproval(run) {
+export function checkWebApproval(run, { refreshPixels = false } = {}) {
+  if (refreshPixels && process.env.CI) throw new Error('refreshing W1 pixels in CI is not allowed');
   for (const path of [`${artifacts}.diff.txt`, `${artifacts}.png`, `${artifacts}.tmp.png`, `${visual}.received.json`]) rmSync(path, { force: true });
   try {
-    const approved = approvedDigest();
+    const approved = refreshPixels ? null : approvedDigest();
     run(['open', url]);
     const snapshot = run(['snapshot', '-s', scope]);
+    if (refreshPixels) {
+      try {
+        verifyApproval(null, name, snapshot, { kind: 'web-text' });
+        writeFileSync(`${artifacts}.txt`, readFileSync(join(root, 'test', 'approvals', `${name}.approved.txt`)));
+      } catch (error) {
+        if (error.code !== 'ERR_ASSERTION') throw error;
+      }
+      try {
+        run(['screenshot', '--if-changed', scope, `${artifacts}.tmp.png`]);
+        const digest = pixelDigest(`${artifacts}.tmp.png`);
+        const textSha256 = createHash('sha256').update(readFileSync(`${artifacts}.txt`)).digest('hex');
+        writeFileSync(`${visual}.received.json`, `${JSON.stringify({ ...digest, textSha256 }, null, 2)}\n`);
+        renameSync(`${artifacts}.tmp.png`, `${artifacts}.png`);
+      } finally {
+        rmSync(`${artifacts}.tmp.png`, { force: true });
+      }
+      return;
+    }
     try {
       verifyApproval(null, name, snapshot, { kind: 'web-text' });
     } catch (error) {
@@ -71,5 +85,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const run = (args) => execFileSync('agent-browser', [
     '--session', session, '--allowed-domains', 'github.com', ...args,
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
-  checkWebApproval(run);
+  if (process.argv.length > 3 || (process.argv[2] && process.argv[2] !== '--refresh-pixels')) {
+    throw new Error('usage: node tools/web-approval.mjs [--refresh-pixels]');
+  }
+  checkWebApproval(run, { refreshPixels: process.argv[2] === '--refresh-pixels' });
 }
