@@ -408,6 +408,8 @@ class DataBoundaryCheckTest(unittest.TestCase):
             "macro unset": {".gitattributes": b"[attr]raw filter=unset\n*.txt raw\n"},
             "macro unspecified": {".gitattributes": b"[attr]raw -text filter=unspecified\n*.txt raw\n"},
             "nested": {"docs/.gitattributes": b"*.txt filter=unset\n"},
+            "CR separator": {".gitattributes": b"*.txt\rfilter=unset\n"},
+            "CR separator in a macro": {".gitattributes": b"[attr]m\rfilter=unspecified\n*.txt m\n"},
         }
         for case, files in cases.items():
             with self.subTest(case=case):

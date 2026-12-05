@@ -58,8 +58,9 @@ SYMLINK_MODE = "120000"
 GITLINK_MODE = "160000"
 REGULAR_MODE = "100644"
 LFS_POINTER = b"version https://git-lfs.github.com/spec/"
-# check-attr prints values verbatim, so these driver names would read as "no filter"; matched in any token position.
-AMBIGUOUS_FILTER = re.compile(rb"(?<![^ \t])filter=(unset|unspecified)(?![^ \t\r\n])")
+# check-attr prints values verbatim, so these driver names would read as "no filter"; matched in any token position
+# of the raw blob (git separates attributes by space, tab and CR as well as LF), never on split lines.
+AMBIGUOUS_FILTER = re.compile(rb"(?<![^ \t\r\n])filter=(unset|unspecified)(?![^ \t\r\n])")
 LINE_END = re.compile(r"\r\n|\r|\n")
 # APPROVED.md must be printable ASCII, tab, CR or LF: no control, line separator or Unicode space can shape it.
 NOT_PRINTABLE_ASCII = re.compile("[^\x20-\x7e\t\r\n]")
