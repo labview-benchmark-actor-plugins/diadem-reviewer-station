@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -15,7 +15,7 @@ async function setup(t) {
   for (const dir of ['tools', 'test/helpers', 'test/approvals']) mkdirSync(join(sandbox, dir), { recursive: true });
   for (const file of ['tools/web-approval.mjs', 'tools/web-pixels.mjs', 'tools/web-pixel-reference.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs',
     'test/approvals/web-drs-req-020.approved.txt']) copyFileSync(join(root, file), join(sandbox, file));
-  symlinkSync(join(root, 'node_modules'), join(sandbox, 'node_modules'), 'dir');
+  cpSync(join(root, 'node_modules', 'pngjs'), join(sandbox, 'node_modules', 'pngjs'), { recursive: true });
   const directory = join(sandbox, 'test', 'approvals');
   const { pixelDigest } = await import(pathToFileURL(join(sandbox, 'tools/web-pixels.mjs')));
   const image = new PNG({ width: 2, height: 1 });
