@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +48,27 @@ test('missing approval writes received output and names its first differing line
   }
 });
 
+test('text approval reports mismatches and removes stale received output on a match', (t) => {
+  const name = 'harness-lifecycle';
+  const path = join(approvals, `${name}.received.txt`);
+  const approved = 'first\nsecond\n\nfourth\n';
+  try {
+    for (const [value, diagnostic] of [
+      ['first\nsecond\n\nchanged\n', 'first difference at line 4\napproved: fourth\nreceived: changed'],
+      ['first\nsecond\n', 'first difference at line 4\napproved: fourth\nreceived: <EOF>'],
+      ['first\nsecond\n\nfourth\n\nfifth\n', 'first difference at line 6\napproved: <EOF>\nreceived: fifth'],
+    ]) {
+      assert.throws(() => verifyApproval(t, name, value, { kind: 'text' }),
+        (error) => error.message === `${name}: ${diagnostic}`);
+      assert.equal(readFileSync(path, 'utf8'), value);
+    }
+    verifyApproval(t, name, approved, { kind: 'text' });
+    assert.equal(existsSync(path), false);
+  } finally {
+    rmSync(path, { force: true });
+  }
+});
+
 test('approval command lists without changing files and rejects invalid names', () => {
   const result = spawnSync(process.execPath, ['tools/approve.mjs', '../escape'], { cwd: root, encoding: 'utf8' });
   assert.notEqual(result.status, 0);
@@ -65,6 +87,44 @@ test('approval command lists without changing files and rejects invalid names', 
   });
   assert.notEqual(ci.status, 0);
   assert.match(ci.stderr, /approving baselines in CI is not allowed/);
+});
+
+test('approval command promotes JSON and text only in an isolated directory', () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'drs-approval-'));
+  try {
+    const directory = join(sandbox, 'test', 'approvals');
+    mkdirSync(directory, { recursive: true });
+    mkdirSync(join(sandbox, 'test', 'helpers'), { recursive: true });
+    mkdirSync(join(sandbox, 'tools'), { recursive: true });
+    for (const file of ['tools/approve.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
+      copyFileSync(join(root, file), join(sandbox, file));
+    }
+    const files = {
+      'selected-json.approved.json': '{"old":true}\n',
+      'selected-json.received.json': '{\n  "new": true\n}\n',
+      'selected-text.approved.txt': 'old text\n',
+      'selected-text.received.txt': 'new text\n',
+      'unselected.approved.txt': 'untouched approved\n',
+      'unselected.received.txt': 'untouched received\n',
+    };
+    for (const [file, contents] of Object.entries(files)) writeFileSync(join(directory, file), contents);
+    const env = { ...process.env };
+    delete env.CI;
+    const result = spawnSync(process.execPath, ['tools/approve.mjs', 'selected-json', 'selected-text'], {
+      cwd: sandbox, encoding: 'utf8', env,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    for (const [name, ext] of [['selected-json', 'json'], ['selected-text', 'txt']]) {
+      assert.deepEqual(readFileSync(join(directory, `${name}.approved.${ext}`)),
+        Buffer.from(files[`${name}.received.${ext}`]));
+      assert.equal(existsSync(join(directory, `${name}.received.${ext}`)), false);
+    }
+    for (const file of ['unselected.approved.txt', 'unselected.received.txt']) {
+      assert.deepEqual(readFileSync(join(directory, file)), Buffer.from(files[file]));
+    }
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
 });
 
 test('no received files are tracked', () => {
