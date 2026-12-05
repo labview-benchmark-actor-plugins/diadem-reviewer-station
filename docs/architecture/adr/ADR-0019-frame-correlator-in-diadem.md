@@ -31,7 +31,7 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
 | P4 | Adds a marker at the line with a label, lists the markers, steps through them with `[` and `]`, and removes one with Undo (lines 286-593; LBA-REQ-114, LBA-REQ-115). | Shows LBA's markers in area 6 and the channel table, and steps to the previous or next marker. It adds a station marker at the cursor, with a label of at most 80 characters, and removes it (ADR-0008). The run folder stays unchanged (DRS-REQ-014). |
 | P5 | Gives a marker its own frame, admitted within 200 ms (line 221; `src/captureMarkers.ts:16`). | Shows, in the text box beside the causal frame, the nearest frame and its distance (ADR-0007, decision 3). |
 | P6 | Opens on a chosen frame, such as the peak-write frame at STOP (`labview-benchmark-actor@3101cbb:src/extension.ts:1855-1865,1938-1950`). | Takes an optional start instant or marker id in the entry command, which puts the cursor there. |
-| P7 | Exports a clip between two markers (`labview-benchmark-actor@3101cbb:src/captureClip.ts:185-251,320-377`; LBA-REQ-105). | Makes a REPORT with one page per written frame between two markers, saved under the station's run folder. |
+| P7 | Exports a clip between two markers (`labview-benchmark-actor@3101cbb:src/captureClip.ts:185-271,320-374`; LBA-REQ-105). | Makes a REPORT with one page per written frame between two markers, saved under the station's run folder. |
 
 2. **Extensions.** The layout also offers:
 
@@ -45,21 +45,34 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
 | E6 | **Speed.** Records the median and maximum delay from a cursor step to the new picture over 100 steps, with E1 shown. The operator sets the limit after the first real measurement. | DRS-REQ-015, criterion 3 |
 
 3. **Correlation channels.** The converter adds these channels to `Frames`.
-   Rows are 1-based, as DIAdem counts them.
+   Rows are 1-based, as DIAdem counts them. Every comparison here, including
+   ties, windows and `ShownRow`, uses the exact integer nanoseconds behind each
+   group's `Time` channel, not `Time_s`. Frames have millisecond instants and
+   traces have microsecond instants (`src/convert.mjs:240-248`).
 
 | Channel | Type | Value |
 | --- | --- | --- |
-| `ShownRow` | int32 | The last written row whose `Time_s` is at most this row's `Time_s`, or 0 when there is none. This is the same tie rule as `DrsFrameRows` in `diadem/review.vbs`, which keeps the last packet on a tie (`b74ccb6:diadem/review.vbs:187-207`). |
-| `PrevWrittenRow` | int32 | The last written row before `ShownRow`, or 0. |
-| `NextWrittenRow` | int32 | The first written row after this row, or 0. |
-| `Gap` | int32 | 1 when the row is unwritten, or when it is written and its `Interval_s` is above twice the group property `interval_median_s`; otherwise 0. |
-| `DettCount`, `VisaCount`, `MarkerCount` | int32 | On a written row, the number of rows of `DettEvents`, `VisaCalls` and `Markers` whose `Time_s` is at or after this row's `Time_s` and before the next written row's `Time_s`. The last written row's window ends at the run's last instant, inclusive. On an unwritten row the value is -1, and an absent input gives 0. |
-| `FirstDettRow`, `FirstVisaRow`, `FirstMarkerRow` | int32 | The first row of that window in its group, or 0 when the window is empty or the row is unwritten. |
+| `ShownRow` | int32 | The last written row whose instant is at most this row's instant, or 0 when there is none. This is the same tie rule as `DrsFrameRows` in `diadem/review.vbs`, which keeps the last packet on a tie (`b74ccb6:diadem/review.vbs:187-207`). |
+| `PrevWrittenRow` | int32 | The last written row whose instant is strictly before `ShownRow`'s instant, or 0 when there is none or `ShownRow` is 0. |
+| `NextWrittenRow` | int32 | Of the written rows whose instant is strictly after this row's instant, the last at the earliest such instant, or 0 when there is none. |
+| `Gap` | int32 | 1 when the row is unwritten, or when it is written and its `Interval_s` is above twice the group property `interval_median_s`; otherwise 0. On a written row it is 0 when `Interval_s` or the median is NaN. |
+| `DettCount`, `VisaCount`, `MarkerCount` | int32 | On a written row, the number of rows of `DettEvents`, `VisaCalls` and `Markers` in its window. On an unwritten row the value is -1 regardless of inputs; on a written row an absent input gives 0. |
+| `FirstDettRow`, `FirstVisaRow`, `FirstMarkerRow` | int32 | On a written row, the first row of that window in its group, or 0 when the window is empty or the input is absent. On an unwritten row the value is 0 regardless of inputs. |
 
-   The float64 `Frames` group property `interval_median_s` is the median
-   `Interval_s` of the written rows, or NaN when there are fewer than two.
-   The first written row's interval is NaN
-   (`src/convert.mjs:319-324`).
+   A written row's window starts at its instant and ends just before its
+   `NextWrittenRow`'s instant. When `NextWrittenRow` is 0, the window has no
+   end and includes every later row. Rows before the first written frame are
+   in no window.
+
+   Setting the cursor to `PrevWrittenRow`'s `Time_s` or `NextWrittenRow`'s
+   `Time_s`, when the value is nonzero, makes `DrsFrameRows` show that row.
+   The Node test checks this property.
+
+   The float64 `Frames` group property `interval_median_s` is the median of
+   the finite `Interval_s` values of the written rows. For an even count it is
+   the mean of the two middle values. It is NaN when there are no finite
+   values, including when there are fewer than two written rows. The first
+   written row's interval is NaN (`src/convert.mjs:319-324`).
 
    These channels are additive. The root keeps `drs_schema` =
    `diadem-reviewer-station/run@1`, because a reader that ignores unknown
@@ -67,15 +80,21 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
 
 4. **Cursor command.** The command finds the packet row with the binary
    search used in PR #29 (`b74ccb6:diadem/review.vbs:187-195`), then reads
-   `ShownRow`, the counts and the first rows from that row. It does no
-   backward scan and no scan of the trace groups, so a cursor step costs
-   O(log n) plus one PNG load.
+   `ShownRow` from the packet row, then the counts and the first rows from row
+   `ShownRow`. When `ShownRow` is 0, there is no picture and no E1 list. It
+   does no backward scan and no scan of the trace groups, so a cursor step
+   costs O(log n) plus one PNG load.
+
+   After P4 adds or removes a station marker, the layout re-runs conversion of
+   that run and reloads it, keeping the cursor instant.
 
 ## Consequences
 
-- Correlation is computed once, in Node, and tested without DIAdem.
+- Correlation is computed in Node and tested without DIAdem.
 - DIAdem only looks values up.
 - E4 and E5 use DIAdem's own synchronization and REPORT (ADR-0009).
+- Each station marker edit costs one conversion and one reload.
+- A change to decision 3 changes approval check A3's baseline in the same PR, and the PR names it.
 
 ## Alternatives
 
