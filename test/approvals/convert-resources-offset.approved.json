@@ -5,6 +5,7 @@
         "CallChainID": {
           "length": 8,
           "properties": {},
+          "propertyTypes": {},
           "type": "int64",
           "values": [
             "90000",
@@ -22,6 +23,9 @@
           "properties": {
             "description": "the CPU of the event; -1 = unknown, when the trace does not give it"
           },
+          "propertyTypes": {
+            "description": "string"
+          },
           "type": "int32",
           "values": [
             -1,
@@ -37,6 +41,7 @@
         "Details": {
           "length": 8,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "",
@@ -52,6 +57,7 @@
         "Event": {
           "length": 8,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "",
@@ -67,6 +73,7 @@
         "EventType": {
           "length": 8,
           "properties": {},
+          "propertyTypes": {},
           "type": "int32",
           "values": [
             25,
@@ -82,6 +89,7 @@
         "EvtSubType": {
           "length": 8,
           "properties": {},
+          "propertyTypes": {},
           "type": "int32",
           "values": [
             0,
@@ -97,6 +105,7 @@
         "Index": {
           "length": 8,
           "properties": {},
+          "propertyTypes": {},
           "type": "int32",
           "values": [
             0,
@@ -112,6 +121,7 @@
         "ThreadID": {
           "length": 8,
           "properties": {},
+          "propertyTypes": {},
           "type": "int64",
           "values": [
             "7001",
@@ -128,6 +138,9 @@
           "length": 8,
           "properties": {
             "description": "the same instant in UTC"
+          },
+          "propertyTypes": {
+            "description": "string"
           },
           "type": "timestamp",
           "values": [
@@ -147,6 +160,10 @@
             "description": "seconds after t0_utc (ADR-0004)",
             "unit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             -0.5,
@@ -162,6 +179,7 @@
         "VI": {
           "length": 8,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "",
@@ -183,6 +201,15 @@
         "span_first_s": -0.5,
         "span_last_s": 1.750001,
         "startIndex": 0
+      },
+      "propertyTypes": {
+        "event_count": "int32",
+        "isOverflowed": "bool",
+        "late_start": "bool",
+        "messageCount": "int32",
+        "span_first_s": "float64",
+        "span_last_s": "float64",
+        "startIndex": "int32"
       }
     },
     "Frames": {
@@ -190,6 +217,7 @@
         "ArrivalTimed": {
           "length": 24,
           "properties": {},
+          "propertyTypes": {},
           "type": "float64",
           "values": [
             0,
@@ -221,6 +249,7 @@
         "FrameIndex": {
           "length": 24,
           "properties": {},
+          "propertyTypes": {},
           "type": "int32",
           "values": [
             1,
@@ -252,6 +281,7 @@
         "Image": {
           "length": 24,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "frame-00001.png",
@@ -285,6 +315,9 @@
           "properties": {
             "unit_string": "s"
           },
+          "propertyTypes": {
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -316,6 +349,7 @@
         "Stream": {
           "length": 24,
           "properties": {},
+          "propertyTypes": {},
           "type": "int32",
           "values": [
             0,
@@ -348,6 +382,9 @@
           "length": 24,
           "properties": {
             "description": "the same instant in UTC"
+          },
+          "propertyTypes": {
+            "description": "string"
           },
           "type": "timestamp",
           "values": [
@@ -383,6 +420,10 @@
             "description": "seconds after t0_utc (ADR-0004)",
             "unit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             0,
@@ -414,6 +455,7 @@
         "Written": {
           "length": 24,
           "properties": {},
+          "propertyTypes": {},
           "type": "int32",
           "values": [
             1,
@@ -452,6 +494,16 @@
         "stream_1_format": "8x6, bit depth 8, colour type 2, interlace 0",
         "stream_count": 2,
         "written_count": 23
+      },
+      "propertyTypes": {
+        "frame_count": "int32",
+        "partial_lines": "int32",
+        "span_first_s": "float64",
+        "span_last_s": "float64",
+        "stream_0_format": "string",
+        "stream_1_format": "string",
+        "stream_count": "int32",
+        "written_count": "int32"
       }
     },
     "Gpu": {
@@ -462,6 +514,11 @@
             "gpu_index": 0,
             "gpu_name": "Invented GPU Alpha",
             "unit_string": "MiB"
+          },
+          "propertyTypes": {
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "unit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -499,6 +556,11 @@
             "gpu_name": "Invented GPU Alpha",
             "unit_string": "MiB"
           },
+          "propertyTypes": {
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             1000,
@@ -534,6 +596,11 @@
             "gpu_index": 0,
             "gpu_name": "Invented GPU Alpha",
             "unit_string": "W"
+          },
+          "propertyTypes": {
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "unit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -571,6 +638,11 @@
             "gpu_name": "Invented GPU Alpha",
             "unit_string": "°C"
           },
+          "propertyTypes": {
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             40,
@@ -606,6 +678,11 @@
             "gpu_index": 0,
             "gpu_name": "Invented GPU Alpha",
             "unit_string": "%"
+          },
+          "propertyTypes": {
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "unit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -643,6 +720,11 @@
             "gpu_name": "Invented GPU Beta",
             "unit_string": "MiB"
           },
+          "propertyTypes": {
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             8192,
@@ -678,6 +760,11 @@
             "gpu_index": 1,
             "gpu_name": "Invented GPU Beta",
             "unit_string": "MiB"
+          },
+          "propertyTypes": {
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "unit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -715,6 +802,11 @@
             "gpu_name": "Invented GPU Beta",
             "unit_string": "W"
           },
+          "propertyTypes": {
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -750,6 +842,11 @@
             "gpu_index": 1,
             "gpu_name": "Invented GPU Beta",
             "unit_string": "°C"
+          },
+          "propertyTypes": {
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "unit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -787,6 +884,11 @@
             "gpu_name": "Invented GPU Beta",
             "unit_string": "%"
           },
+          "propertyTypes": {
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             1,
@@ -820,6 +922,9 @@
           "length": 25,
           "properties": {
             "description": "the same instant in UTC"
+          },
+          "propertyTypes": {
+            "description": "string"
           },
           "type": "timestamp",
           "values": [
@@ -855,6 +960,10 @@
           "properties": {
             "description": "seconds after t0_utc (ADR-0004)",
             "unit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "unit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -895,6 +1004,16 @@
         "utilization_lag_max_s": 0.45,
         "utilization_lag_min_s": 0.45,
         "utilization_lag_s": 0.45
+      },
+      "propertyTypes": {
+        "gpu_available": "bool",
+        "partial_lines": "int32",
+        "sample_count": "int32",
+        "span_first_s": "float64",
+        "span_last_s": "float64",
+        "utilization_lag_max_s": "float64",
+        "utilization_lag_min_s": "float64",
+        "utilization_lag_s": "float64"
       }
     },
     "Markers": {
@@ -902,6 +1021,7 @@
         "FrameIndex": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "float64",
           "values": [
             6,
@@ -912,6 +1032,7 @@
         "GrabAdmitted": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "float64",
           "values": [
             1,
@@ -924,6 +1045,9 @@
           "properties": {
             "unit_string": "ms"
           },
+          "propertyTypes": {
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             -3.5,
@@ -934,6 +1058,7 @@
         "Id": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "cue-500-2",
@@ -944,6 +1069,7 @@
         "Kind": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "agent-cue",
@@ -954,6 +1080,7 @@
         "Label": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "invented agent cue",
@@ -964,6 +1091,7 @@
         "SourceKind": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "",
@@ -976,6 +1104,9 @@
           "properties": {
             "unit_string": "ms"
           },
+          "propertyTypes": {
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -987,6 +1118,9 @@
           "length": 3,
           "properties": {
             "description": "the same instant in UTC"
+          },
+          "propertyTypes": {
+            "description": "string"
           },
           "type": "timestamp",
           "values": [
@@ -1001,6 +1135,10 @@
             "description": "seconds after t0_utc (ADR-0004)",
             "unit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             0.5,
@@ -1013,6 +1151,11 @@
         "marker_count": 3,
         "span_first_s": 0.5,
         "span_last_s": 1.2345
+      },
+      "propertyTypes": {
+        "marker_count": "int32",
+        "span_first_s": "float64",
+        "span_last_s": "float64"
       }
     },
     "Resources": {
@@ -1021,6 +1164,9 @@
           "length": 30,
           "properties": {
             "counter_key": "handles"
+          },
+          "propertyTypes": {
+            "counter_key": "string"
           },
           "type": "float64",
           "values": [
@@ -1061,6 +1207,9 @@
           "properties": {
             "counter_key": "threads"
           },
+          "propertyTypes": {
+            "counter_key": "string"
+          },
           "type": "float64",
           "values": [
             0,
@@ -1099,6 +1248,9 @@
           "length": 30,
           "properties": {
             "unit_string": "%"
+          },
+          "propertyTypes": {
+            "unit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -1140,6 +1292,10 @@
             "disk_name": "Invented Disk 0",
             "unit_string": "MB/s"
           },
+          "propertyTypes": {
+            "disk_name": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             1,
@@ -1179,6 +1335,10 @@
           "properties": {
             "disk_name": "Invented Disk 0",
             "unit_string": "MB/s"
+          },
+          "propertyTypes": {
+            "disk_name": "string",
+            "unit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -1220,6 +1380,10 @@
             "disk_name": "Invented Disk 1",
             "unit_string": "MB/s"
           },
+          "propertyTypes": {
+            "disk_name": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             0,
@@ -1260,6 +1424,10 @@
             "disk_name": "Invented Disk 1",
             "unit_string": "MB/s"
           },
+          "propertyTypes": {
+            "disk_name": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             0,
@@ -1298,6 +1466,9 @@
           "length": 30,
           "properties": {
             "unit_string": "%"
+          },
+          "propertyTypes": {
+            "unit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -1338,6 +1509,9 @@
           "properties": {
             "unit_string": "MB"
           },
+          "propertyTypes": {
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             8000,
@@ -1376,6 +1550,9 @@
           "length": 30,
           "properties": {
             "description": "the same instant in UTC"
+          },
+          "propertyTypes": {
+            "description": "string"
           },
           "type": "timestamp",
           "values": [
@@ -1417,6 +1594,10 @@
             "description": "seconds after t0_utc (ADR-0004)",
             "unit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             0.0995,
@@ -1457,6 +1638,12 @@
         "sample_count": 30,
         "span_first_s": 0.0995,
         "span_last_s": 2.9995
+      },
+      "propertyTypes": {
+        "partial_lines": "int32",
+        "sample_count": "int32",
+        "span_first_s": "float64",
+        "span_last_s": "float64"
       }
     },
     "Uniform": {
@@ -1475,6 +1662,19 @@
             "wf_start_time": "1931246812500500000",
             "wf_xname": "Time",
             "wf_xunit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -1529,6 +1729,18 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "int32",
           "values": {
             "first": [
@@ -1569,6 +1781,19 @@
             "wf_start_time": "1931246812500500000",
             "wf_xname": "Time",
             "wf_xunit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "dett_event_type": "int32",
+            "drs_t0_offset_s": "float64",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
           },
           "type": "int32",
           "values": {
@@ -1611,6 +1836,19 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "dett_event_type": "int32",
+            "drs_t0_offset_s": "float64",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "int32",
           "values": {
             "first": [
@@ -1651,6 +1889,19 @@
             "wf_start_time": "1931246812500500000",
             "wf_xname": "Time",
             "wf_xunit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "dett_event_type": "int32",
+            "drs_t0_offset_s": "float64",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
           },
           "type": "int32",
           "values": {
@@ -1693,6 +1944,19 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "dett_event_type": "int32",
+            "drs_t0_offset_s": "float64",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "int32",
           "values": {
             "first": [
@@ -1734,6 +1998,20 @@
             "wf_start_time": "1931246812500500000",
             "wf_xname": "Time",
             "wf_xunit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "disk_name": "string",
+            "drs_t0_offset_s": "float64",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -1790,6 +2068,20 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "disk_name": "string",
+            "drs_t0_offset_s": "float64",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -1844,6 +2136,20 @@
             "wf_start_time": "1931246812500500000",
             "wf_xname": "Time",
             "wf_xunit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "disk_name": "string",
+            "drs_t0_offset_s": "float64",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -1900,6 +2206,20 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "disk_name": "string",
+            "drs_t0_offset_s": "float64",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -1953,6 +2273,19 @@
             "wf_start_time": "1931246812500500000",
             "wf_xname": "Time",
             "wf_xunit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -2010,6 +2343,21 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -2065,6 +2413,21 @@
             "wf_start_time": "1931246812500500000",
             "wf_xname": "Time",
             "wf_xunit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -2122,6 +2485,21 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -2177,6 +2555,21 @@
             "wf_start_time": "1931246812500500000",
             "wf_xname": "Time",
             "wf_xunit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -2234,6 +2627,21 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -2289,6 +2697,21 @@
             "wf_start_time": "1931246812500500000",
             "wf_xname": "Time",
             "wf_xunit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -2346,6 +2769,21 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -2401,6 +2839,21 @@
             "wf_start_time": "1931246812500500000",
             "wf_xname": "Time",
             "wf_xunit_string": "s"
+          },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
           },
           "type": "float64",
           "values": [
@@ -2458,6 +2911,21 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -2514,6 +2982,21 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "gpu_index": "int32",
+            "gpu_name": "string",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -2568,6 +3051,19 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "source_channel": "string",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "float64",
           "values": [
             "NaN",
@@ -2621,6 +3117,18 @@
             "wf_xname": "Time",
             "wf_xunit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "drs_t0_offset_s": "float64",
+            "source_group": "string",
+            "unit_string": "string",
+            "wf_increment": "float64",
+            "wf_samples": "int32",
+            "wf_start_offset": "float64",
+            "wf_start_time": "timestamp",
+            "wf_xname": "string",
+            "wf_xunit_string": "string"
+          },
           "type": "int32",
           "values": {
             "first": [
@@ -2654,6 +3162,13 @@
         "drs_t0_offset_s": -0.5,
         "gap_limit_s": 0.5,
         "grid_points": 35
+      },
+      "propertyTypes": {
+        "bin_increment_s": "float64",
+        "curve_increment_s": "float64",
+        "drs_t0_offset_s": "float64",
+        "gap_limit_s": "float64",
+        "grid_points": "int32"
       }
     },
     "VisaCalls": {
@@ -2661,6 +3176,7 @@
         "Call": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "viOpen (INVENTED::INSTR0)",
@@ -2673,6 +3189,9 @@
           "properties": {
             "unit_string": "s"
           },
+          "propertyTypes": {
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             0.0005,
@@ -2683,6 +3202,7 @@
         "ProcessId": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "int64",
           "values": [
             "4242",
@@ -2693,6 +3213,7 @@
         "StatusCode": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "int64",
           "values": [
             "0",
@@ -2703,6 +3224,7 @@
         "StatusName": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "VI_SUCCESS",
@@ -2713,6 +3235,7 @@
         "ThreadId": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "int64",
           "values": [
             "5150",
@@ -2724,6 +3247,9 @@
           "length": 3,
           "properties": {
             "description": "the same instant in UTC"
+          },
+          "propertyTypes": {
+            "description": "string"
           },
           "type": "timestamp",
           "values": [
@@ -2738,6 +3264,10 @@
             "description": "seconds after t0_utc (ADR-0004)",
             "unit_string": "s"
           },
+          "propertyTypes": {
+            "description": "string",
+            "unit_string": "string"
+          },
           "type": "float64",
           "values": [
             -0.1,
@@ -2748,6 +3278,7 @@
         "Type": {
           "length": 3,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "VISA",
@@ -2763,6 +3294,14 @@
         "late_start": false,
         "span_first_s": -0.1,
         "span_last_s": 1.5
+      },
+      "propertyTypes": {
+        "call_count": "int32",
+        "clock_assumed": "string",
+        "export_format": "string",
+        "late_start": "bool",
+        "span_first_s": "float64",
+        "span_last_s": "float64"
       }
     }
   },
@@ -2786,6 +3325,27 @@
     "utc_offset_source": "none",
     "visa_call_count": 3,
     "workload": "labview-launch"
+  },
+  "propertyTypes": {
+    "absent_inputs": "string",
+    "dett_event_count": "int32",
+    "drs_schema": "string",
+    "duration_s": "float64",
+    "frame_clock": "string",
+    "frame_count": "int32",
+    "lba_run": "string",
+    "lba_run_dir": "string",
+    "marker_count": "int32",
+    "name": "string",
+    "plane": "string",
+    "reference_clock": "string",
+    "source": "string",
+    "t0_unix_ms": "float64",
+    "t0_utc": "timestamp",
+    "utc_offset_minutes": "float64",
+    "utc_offset_source": "string",
+    "visa_call_count": "int32",
+    "workload": "string"
   },
   "segments": 1,
   "toc": 14,

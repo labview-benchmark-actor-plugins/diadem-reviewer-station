@@ -5,6 +5,7 @@
         "ApiID": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "API-0"
@@ -13,6 +14,7 @@
         "Kind": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "library"
@@ -21,6 +23,7 @@
         "Label": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "heuristic"
@@ -29,6 +32,7 @@
         "Level": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "L0"
@@ -37,6 +41,7 @@
         "Name": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "zero"
@@ -45,6 +50,7 @@
         "Normalized": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "verified"
@@ -53,6 +59,7 @@
         "ReqID": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "DRS-REQ-001"
@@ -61,6 +68,7 @@
         "Status": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "Ready"
@@ -69,6 +77,7 @@
         "TestIDs": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "T-001"
@@ -92,6 +101,24 @@
         "state": "read",
         "state_reason": "",
         "visibility": "public"
+      },
+      "propertyTypes": {
+        "alw_conclusion": "string",
+        "ci_check_runs": "float64",
+        "ci_state": "string",
+        "commit": "string",
+        "count_L0": "float64",
+        "count_L1": "float64",
+        "count_L2": "float64",
+        "count_L3": "float64",
+        "count_L4": "float64",
+        "label": "string",
+        "level": "string",
+        "level_reason": "string",
+        "repository": "string",
+        "state": "string",
+        "state_reason": "string",
+        "visibility": "string"
       }
     },
     "owner/repo-l1": {
@@ -99,6 +126,7 @@
         "ApiID": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "API-1"
@@ -107,6 +135,7 @@
         "Kind": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "cli"
@@ -115,6 +144,7 @@
         "Label": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "heuristic"
@@ -123,6 +153,7 @@
         "Level": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "L1"
@@ -131,6 +162,7 @@
         "Name": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "one"
@@ -139,6 +171,7 @@
         "Normalized": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "partial"
@@ -147,6 +180,7 @@
         "ReqID": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "DRS-REQ-002"
@@ -155,6 +189,7 @@
         "Status": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "Working"
@@ -163,6 +198,7 @@
         "TestIDs": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             ""
@@ -186,6 +222,24 @@
         "state": "read",
         "state_reason": "",
         "visibility": "public"
+      },
+      "propertyTypes": {
+        "alw_conclusion": "string",
+        "ci_check_runs": "float64",
+        "ci_state": "string",
+        "commit": "string",
+        "count_L0": "float64",
+        "count_L1": "float64",
+        "count_L2": "float64",
+        "count_L3": "float64",
+        "count_L4": "float64",
+        "label": "string",
+        "level": "string",
+        "level_reason": "string",
+        "repository": "string",
+        "state": "string",
+        "state_reason": "string",
+        "visibility": "string"
       }
     },
     "owner/repo-l2": {
@@ -193,6 +247,7 @@
         "ApiID": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "API-2"
@@ -201,6 +256,7 @@
         "Kind": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "setting"
@@ -209,6 +265,7 @@
         "Label": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "heuristic"
@@ -217,6 +274,7 @@
         "Level": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "L2"
@@ -225,6 +283,7 @@
         "Name": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "two"
@@ -233,6 +292,7 @@
         "Normalized": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "specified"
@@ -241,6 +301,7 @@
         "ReqID": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "DRS-REQ-003"
@@ -249,6 +310,7 @@
         "Status": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "Designed"
@@ -257,6 +319,7 @@
         "TestIDs": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "T-003"
@@ -280,6 +343,24 @@
         "state": "read",
         "state_reason": "",
         "visibility": "public"
+      },
+      "propertyTypes": {
+        "alw_conclusion": "string",
+        "ci_check_runs": "float64",
+        "ci_state": "string",
+        "commit": "string",
+        "count_L0": "float64",
+        "count_L1": "float64",
+        "count_L2": "float64",
+        "count_L3": "float64",
+        "count_L4": "float64",
+        "label": "string",
+        "level": "string",
+        "level_reason": "string",
+        "repository": "string",
+        "state": "string",
+        "state_reason": "string",
+        "visibility": "string"
       }
     },
     "owner/repo-l3": {
@@ -287,6 +368,7 @@
         "ApiID": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "API-3"
@@ -295,6 +377,7 @@
         "Kind": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "http"
@@ -303,6 +386,7 @@
         "Label": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "heuristic"
@@ -311,6 +395,7 @@
         "Level": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "L3"
@@ -319,6 +404,7 @@
         "Name": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "three"
@@ -327,6 +413,7 @@
         "Normalized": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "other"
@@ -335,6 +422,7 @@
         "ReqID": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "DRS-REQ-004"
@@ -343,6 +431,7 @@
         "Status": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "Deferred"
@@ -351,6 +440,7 @@
         "TestIDs": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "T-004;T-005"
@@ -374,6 +464,24 @@
         "state": "read",
         "state_reason": "",
         "visibility": "public"
+      },
+      "propertyTypes": {
+        "alw_conclusion": "string",
+        "ci_check_runs": "float64",
+        "ci_state": "string",
+        "commit": "string",
+        "count_L0": "float64",
+        "count_L1": "float64",
+        "count_L2": "float64",
+        "count_L3": "float64",
+        "count_L4": "float64",
+        "label": "string",
+        "level": "string",
+        "level_reason": "string",
+        "repository": "string",
+        "state": "string",
+        "state_reason": "string",
+        "visibility": "string"
       }
     },
     "owner/repo-l4": {
@@ -381,6 +489,7 @@
         "ApiID": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "API-4"
@@ -389,6 +498,7 @@
         "Kind": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "command"
@@ -397,6 +507,7 @@
         "Label": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "audited"
@@ -405,6 +516,7 @@
         "Level": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "L4"
@@ -413,6 +525,7 @@
         "Name": {
           "length": 1,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": [
             "four"
@@ -421,24 +534,28 @@
         "Normalized": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "ReqID": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "Status": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "TestIDs": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         }
@@ -460,6 +577,24 @@
         "state": "read",
         "state_reason": "",
         "visibility": "public"
+      },
+      "propertyTypes": {
+        "alw_conclusion": "string",
+        "ci_check_runs": "float64",
+        "ci_state": "string",
+        "commit": "string",
+        "count_L0": "float64",
+        "count_L1": "float64",
+        "count_L2": "float64",
+        "count_L3": "float64",
+        "count_L4": "float64",
+        "label": "string",
+        "level": "string",
+        "level_reason": "string",
+        "repository": "string",
+        "state": "string",
+        "state_reason": "string",
+        "visibility": "string"
       }
     },
     "owner/repo-unknown": {
@@ -467,54 +602,63 @@
         "ApiID": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "Kind": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "Label": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "Level": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "Name": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "Normalized": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "ReqID": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "Status": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         },
         "TestIDs": {
           "length": 0,
           "properties": {},
+          "propertyTypes": {},
           "type": "string",
           "values": []
         }
@@ -536,6 +680,24 @@
         "state": "read",
         "state_reason": "",
         "visibility": "public"
+      },
+      "propertyTypes": {
+        "alw_conclusion": "string",
+        "ci_check_runs": "float64",
+        "ci_state": "string",
+        "commit": "string",
+        "count_L0": "float64",
+        "count_L1": "float64",
+        "count_L2": "float64",
+        "count_L3": "float64",
+        "count_L4": "float64",
+        "label": "string",
+        "level": "string",
+        "level_reason": "string",
+        "repository": "string",
+        "state": "string",
+        "state_reason": "string",
+        "visibility": "string"
       }
     }
   },
@@ -546,6 +708,14 @@
     "schema": "ecosystem-requirements@1",
     "scope": "public",
     "snapshot_sha256": "fa90415eab3f06e8f4b2dc2b26340aa9a213eb0e35f8016c1258023c32f30792"
+  },
+  "propertyTypes": {
+    "builder_commit": "string",
+    "builder_repository": "string",
+    "built_at": "string",
+    "schema": "string",
+    "scope": "string",
+    "snapshot_sha256": "string"
   },
   "segments": 1,
   "toc": 14,

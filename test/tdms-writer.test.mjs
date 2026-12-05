@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { encodeTdms, encodeTimestamp, objectPath, TdmsWriteError, unixMsToNs } from '../src/tdms-writer.mjs';
+import { encodeJson } from './helpers/approvals.mjs';
 import { readTdms, tdmsTimeToUnixNs } from './helpers/tdms-read.mjs';
 
 const NS = 1_000_000_000n;
@@ -60,6 +61,46 @@ test('every channel and property type round-trips', () => {
   assert.deepEqual(values('S'), ['', 'a', 'ünï ✓', '', 'line\nbreak']);
   assert.equal(group.channels.get('S').properties.unit_string, 's');
   assert.deepEqual([...group.channels.keys()], ['F', 'I32', 'U32', 'I64', 'T', 'S']);
+});
+
+test('property types distinguish equal values on the file, group and channel', () => {
+  const read = (type) => readTdms(encodeTdms({
+    properties: { value: { type, value: 1 } },
+    groups: [{
+      name: 'G',
+      properties: { value: { type, value: 1 } },
+      channels: [{ name: 'C', type: 'int32', values: [1], properties: { value: { type, value: 1 } } }],
+    }],
+  }));
+  const integer = read('int32');
+  const floating = read('float64');
+  for (const [a, b] of [
+    [integer, floating],
+    [integer.groups.get('G'), floating.groups.get('G')],
+    [integer.groups.get('G').channels.get('C'), floating.groups.get('G').channels.get('C')],
+  ]) {
+    assert.deepEqual(a.properties, b.properties);
+    assert.deepEqual(a.propertyTypes, { value: 'int32' });
+    assert.deepEqual(b.propertyTypes, { value: 'float64' });
+    assert.notEqual(encodeJson(a), encodeJson(b));
+  }
+});
+
+test('property values and types are both updated across segments', () => {
+  const segment = (type, value, extra = {}) => encodeTdms({
+    properties: { value: { type, value }, ...extra },
+    groups: [{
+      name: 'G',
+      properties: { value: { type, value }, ...extra },
+      channels: [{ name: 'C', type: 'int32', values: [], properties: { value: { type, value }, ...extra } }],
+    }],
+  });
+  const read = readTdms(Buffer.concat([segment('int32', 1, { retained: 'yes' }), segment('float64', 1)]));
+  assert.equal(read.segments, 2);
+  for (const object of [read, read.groups.get('G'), read.groups.get('G').channels.get('C')]) {
+    assert.deepEqual(object.properties, { value: 1, retained: 'yes' });
+    assert.deepEqual(object.propertyTypes, { value: 'float64', retained: 'string' });
+  }
 });
 
 test('a timestamp is i64 seconds since 1904-01-01 UTC and u64 fractions of 2^-64 s', () => {
