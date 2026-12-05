@@ -371,6 +371,35 @@ class DataBoundaryCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("FAIL: docs/lost.md: cannot be read\n", result.stdout)
 
+    def test_git_lfs_content_or_a_filter_attribute_is_a_finding(self) -> None:
+        pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 4096\n"
+
+        def stage_blob(repo: Path, path: str, data: bytes) -> None:
+            sha = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=data,
+                                 capture_output=True, check=True).stdout.decode().strip()
+            git(repo, "update-index", "--add", "--cacheinfo", f"100644,{sha},{path}")
+            git(repo, "commit", "--quiet", "-m", "stage")
+
+        with self.subTest(case="an LFS pointer for a *.txt filter=lfs path"):
+            repo = self.make_repo({".gitattributes": b"*.txt filter=lfs diff=lfs merge=lfs -text\n"})
+            stage_blob(repo, "docs/runs.txt", pointer)
+            result = run_check(repo)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("FAIL: docs/runs.txt: refused: Git LFS content cannot be checked", result.stdout)
+            self.assertIn("FAIL: docs/runs.txt: refused: its filter attribute is set (filter=lfs)", result.stdout)
+        with self.subTest(case="a filter attribute on plain content"):
+            repo = self.make_repo({".gitattributes": b"*.txt filter=lfs -text\n"})
+            stage_blob(repo, "docs/notes.txt", b"clean\n")
+            self.assert_fails_naming(repo, "docs/notes.txt")
+        with self.subTest(case="an LFS pointer without an attribute"):
+            repo = self.make_repo({})
+            stage_blob(repo, "docs/notes.md", pointer)
+            self.assert_fails_naming(repo, "docs/notes.md")
+        with self.subTest(case="an unset filter attribute is no finding"):
+            repo = self.make_repo({".gitattributes": b"*.txt -filter\n"})
+            stage_blob(repo, "docs/notes.txt", b"clean\n")
+            self.assert_passes(repo)
+
     def test_a_symlink_target_in_the_index_is_scanned(self) -> None:
         repo = self.make_repo({})
         cases = {

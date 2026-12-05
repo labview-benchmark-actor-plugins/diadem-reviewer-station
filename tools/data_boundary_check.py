@@ -13,7 +13,9 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   UTF-16 or UTF-32 text at any alignment hides a run folder name.
   The check reads what git will commit: every index entry's blob, through git cat-file
   --batch, not the working tree. A blob that cannot be read and a submodule (gitlink)
-  are findings. A tracked symbolic link is never followed: its target text is scanned.
+  are findings, and so are Git LFS content (a blob that is an LFS pointer) and a path with any
+  filter attribute (read from the index's .gitattributes by one git check-attr call), since
+  the committed bytes then are not the content. A tracked symbolic link is never followed: its target text is scanned.
   test/fixtures/APPROVED.md itself must be tracked as a regular file (mode 100644),
   with no ancestor that is a symbolic link, hold only printable ASCII, tab, CR and LF,
   and no "<" (so no raw HTML), backslash, "&", "[" or "]", no list, no block quote and no
@@ -52,6 +54,7 @@ INVALID_FENCE = re.compile(r" {0,3}`{3,}(?!`)[^`]*`")
 SYMLINK_MODE = "120000"
 GITLINK_MODE = "160000"
 REGULAR_MODE = "100644"
+LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 LINE_END = re.compile(r"\r\n|\r|\n")
 # APPROVED.md must be printable ASCII, tab, CR or LF: no control, line separator or Unicode space can shape it.
 NOT_PRINTABLE_ASCII = re.compile("[^\x20-\x7e\t\r\n]")
@@ -80,8 +83,11 @@ def git(root: Path, *args: str) -> bytes:
 class Index:
     """What git will commit: each tracked path's index entries, as (mode, blob contents or None if unreadable)."""
 
-    def __init__(self, entries: dict[str, list[tuple[str, bytes | None]]] | None = None) -> None:
+    def __init__(self, entries: dict[str, list[tuple[str, bytes | None]]] | None = None,
+                 filters: dict[str, str] | None = None, attr_error: str | None = None) -> None:
         self.entries = entries or {}
+        self.filters = filters or {}  # path -> its filter attribute, for paths where it is set
+        self.attr_error = attr_error  # why the filter attributes could not be read, if they could not
 
     @property
     def paths(self) -> list[str]:
@@ -103,10 +109,36 @@ def read_index(root: Path) -> Index:
         listed.setdefault(raw_path.decode("utf-8", "surrogateescape"), []).append((mode, oid))
     oids = sorted({oid for stages in listed.values() for mode, oid in stages if mode != GITLINK_MODE})
     blobs = read_blobs(root, oids)
+    try:
+        filters, attr_error = read_filters(root, list(listed)), None
+    except (OSError, RuntimeError, ValueError) as error:
+        filters, attr_error = {}, str(error) or "git check-attr failed"
     return Index({
         path: [(mode, None if mode == GITLINK_MODE else blobs.get(oid)) for mode, oid in stages]
         for path, stages in listed.items()
-    })
+    }, filters, attr_error)
+
+
+def read_filters(root: Path, paths: list[str]) -> dict[str, str]:
+    """Return {path: filter} for the paths whose filter attribute is set, from the index's .gitattributes."""
+    if not paths:
+        return {}
+    result = subprocess.run(
+        ["git", "-C", str(root), "check-attr", "--cached", "-z", "--stdin", "filter"],
+        input=b"".join(path.encode("utf-8", "surrogateescape") + b"\0" for path in paths),
+        capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.decode("utf-8", "replace").strip() or "git check-attr failed")
+    fields = result.stdout.split(b"\0")
+    if fields[-1] != b"" or len(fields) - 1 != 3 * len(paths):
+        raise RuntimeError("git check-attr gave unexpected output")
+    filters: dict[str, str] = {}
+    for at in range(0, len(fields) - 1, 3):
+        path, info = fields[at].decode("utf-8", "surrogateescape"), fields[at + 2].decode("utf-8", "replace")
+        if info not in ("unspecified", "unset"):
+            filters[path] = info
+    return filters
 
 
 def read_blobs(root: Path, oids: list[str]) -> dict[str, bytes | None]:
@@ -160,6 +192,10 @@ def approval_list_problem(root: Path, index: Index) -> str | None:
         return f"it is not tracked as a regular file (mode {REGULAR_MODE})"
     if stages[0][1] is None:
         return "it cannot be read"
+    if APPROVED_PATH in index.filters or index.attr_error is not None:
+        return "its filter attribute is set or cannot be read"
+    if stages[0][1].startswith(LFS_POINTER):
+        return "Git LFS content cannot be checked"
     if (root / APPROVED_PATH).is_symlink():
         return "it is a symbolic link"
     return None
@@ -317,6 +353,8 @@ def path_findings(root: Path, path: str, index: Index, masks: dict[int, str]) ->
             found.append(f"{path}: refused: a submodule (gitlink) cannot be scanned")
         elif data is None:
             found.append(f"{path}: cannot be read")
+        elif data.startswith(LFS_POINTER):
+            found.append(f"{path}: refused: Git LFS content cannot be checked (its blob is an LFS pointer)")
         elif mode == SYMLINK_MODE:
             found.extend(link_findings(path, data))
         else:
@@ -327,6 +365,8 @@ def path_findings(root: Path, path: str, index: Index, masks: dict[int, str]) ->
 def check(root: Path, paths: list[str], index: Index) -> tuple[list[str], int]:
     """Return (unwaived findings, number of waived findings) for paths, scanning their index blobs."""
     findings: list[str] = []
+    if index.attr_error is not None:
+        findings.append(f"git check-attr: refused: the filter attributes cannot be read ({index.attr_error})")
     problem = approval_list_problem(root, index)
     if problem is None:
         approved, unlinked, rows = read_approvals(index.entries[APPROVED_PATH][0][1] or b"")
@@ -348,6 +388,9 @@ def check(root: Path, paths: list[str], index: Index) -> tuple[list[str], int]:
         if RUN_UUID.search(path):
             found.append(f"{path}: path holds a run folder name with a UUID")
         if path != APPROVED_PATH or problem is None:  # a refused approval list is never read
+            if path in index.filters:
+                found.append(f"{path}: refused: its filter attribute is set (filter={index.filters[path]}); "
+                             "its committed content cannot be checked")
             found.extend(path_findings(root, path, index, masks if path == APPROVED_PATH else {}))
         if path in approved:
             waived += len(found)
