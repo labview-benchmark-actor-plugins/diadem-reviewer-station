@@ -75,7 +75,10 @@ module (S1, H):
 1. **Install / Update Module.** Type the module name in the SCRIPT settings and
    click *Install / Update Module*. DIAdem runs pip in the current Python
    environment, in a command window.
-2. **From a script.** Run pip as a subprocess: `subprocess.run(["pip", "install", …])`.
+2. **From a script.** Run pip as a subprocess. S1's example calls a bare
+   `pip`, which Windows finds through `PATH`. That may be a different Python
+   from the one DIAdem selected, for example when DIAdem uses a venv. Run the
+   selected environment's own `python.exe -m pip install …` instead.
 3. **By hand.** Open an administrator command prompt in the `Scripts` folder of
    that Python and run pip there.
 
@@ -196,9 +199,13 @@ These use the Windows Script Host `WScript.Shell` object.
 - **`Run`** (S3) starts a program and returns at once. Pass `true` as the third
   argument to wait for it, for example `Run "x", 1, true`.
 - **`Exec`** (S5) also starts a program and gives access to its output.
-  - Poll `Status` (0 while running, 1 when done), then read
+  - S5's example polls `Status` (0 while running, 1 when done), then reads
     `StdOut.ReadAll`.
   - Built-in shell commands need `cmd /c`.
+  - Caution (not from S5): that pattern suits small output only. A child that
+    fills its stdout or stderr pipe blocks until someone reads it, so `Status`
+    never reaches 1. For verbose commands, read the streams while the process
+    runs, or redirect both streams to files and use `Run` with wait.
 
 ## 8. When Python does not start
 
@@ -241,10 +248,12 @@ These are findings for station decisions, not decisions themselves.
   - record `ApplicationPythonInstallPath` with its outputs;
   - reload changed station modules with `importlib.reload`, because Python
     state survives between runs.
-- **Frame pictures at the cursor (ADR-0007).** A Python Graphic area can show
-  the frame for the cursor time. It only receives the cursor values, though;
-  it cannot read the run's loaded channels. The frame lookup must therefore
-  work from the cursor time and files on disk.
+- **Frame pictures at the cursor (ADR-0007).** ADR-0007 chose a plain Graphic
+  area. Its `FileName` is set by a user command on `OnCursorChanged`, which
+  runs in the main DIAdem instance and can use the loaded frame channels. The
+  worker limits above apply only if a later decision switches to a Python
+  Graphic area. That area receives the cursor values only, so its frame lookup
+  would have to work from the cursor time and files on disk.
 - **No station SUD in Python yet.** Python SUD dialogs are a preview in
   DIAdem 2026, so station dialogs stay classic (VBS) SUDs until NI releases
   them.
