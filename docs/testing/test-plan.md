@@ -24,3 +24,57 @@
 | T-014 | DRS-REQ-014 | Unit | Make a synthetic run folder read-only, record each file's name, size and SHA-256, convert it with a `markers.station.json`, and assert the conversion succeeds, writes only under `<stationRoot>` and leaves the listing unchanged; assert that a `<stationRoot>` inside `captures\run-*` is refused, and that one equal to or inside any LBA run folder (a folder holding a run marker such as `capture.json`, wherever it is) is refused while one holding earlier `run-<uuid>\run.tdms` outputs is accepted (T-014.4); assert that a station run folder swapped for a link into the run while a station marker is added (during the lock wait, just after the lock is taken, just before the staging open, during the staging write) is refused `root-in-run` with the run folder unchanged and no staging file left in it; and that a station root swapped for a link into a run after `run.tdms` is staged is refused before the rename. |
 | T-015 | DRS-REQ-015 | Laptop, manual | On the operator's laptop, run the layout script on a converted synthetic run and on one real run; step the cursor through the positions of criterion 2 and compare the picture and text box with the expected frames; time 100 cursor steps. Record pass or fail and the median and maximum times on the pull request, with no run data. |
 | T-016 | DRS-REQ-016 | Repository | Run the data-boundary check against test commits holding each refused file kind and a run folder name with a UUID; assert that each fails, and passes once listed in `test/fixtures/APPROVED.md` with a link; assert that the check runs on pull requests and pushes to `develop`. |
+
+### T-015 operator trial
+
+1. From the repository root in a laptop PowerShell, run `.\tools\open-review.ps1`
+   in a fresh session. If DIAdem is already open, use `-UseOpenDIAdem` only when
+   you intend to switch to the review sheet and there are no loaded channels
+   (NI's `EXAMPLE` data shown at DIAdem start counts). Proceed only when it prints
+   `DRS Review opened`; any other ending, or a DIAdem error dialog, is a launch
+   failure, and no review is open. To measure launch time, use
+   `Measure-Command { .\tools\open-review.ps1 }`
+   (with the same switch if appropriate). This is synthetic conversion and VIEW
+   setup time, **not** a Benchmark Actor capture time.
+2. If the default synthetic sheet is already open, **do not relaunch**. In
+   DIAdem **SCRIPT**, open `diadem/check-synthetic.vbs` from the worktree and
+   run it once. It positions the cursor, checks the selected PNG name and
+   caption, and asks you to inspect the visible result at each of the five
+   positions below. **No** leaves a mismatch on screen; **Cancel** stops
+   without a verdict. Only five explicit confirmations start the timing in
+   step 3. It does not open a capture, save data, or send evidence anywhere.
+
+   For the manual equivalent, in **DRS Review**, move the free crosshair in any populated plot. The resource,
+   disk, GPU, DETT, VISA and marker plots share seconds from the run start. Use
+   `Call DrsZoomAll(-0.1, 1)` in SCRIPT to zoom all six together. Compare the
+   graphic, caption and event table. The default synthetic fixture gives:
+
+   | Cursor (s) | Expected graphic and caption |
+   | --- | --- |
+   | -0.1 | No picture; frame 1 is still ahead. |
+   | 0 | Frame 1 at 0 s; zero distance, not arrival-timed. |
+   | 0.08 | Frame 1 remains; frame 2 is nearer but is in the future. |
+   | 0.5 | Frame 6 remains; packet 7 is nearest but unwritten. |
+   | 2 | Frame 24 remains; caption reports how far past it the cursor is. |
+
+3. For the manual route, in SCRIPT run `Call DrsTimeCursorSteps()`; the guided
+   route already calls it. It alternates between two
+   distinct written frames 100 times, measures from setting X through the
+   callback and `View.Refresh()` (DIAdem stopwatch 49), and reports the median
+   and maximum in ms in the DIAdem logfile. This is not a monitor scan-out
+   measurement. Missing callbacks or missing PNGs are failures, not samples.
+   Offline, `cscript //nologo test\review-cursor.wsf` checks the **same** cursor
+   row selection but does not verify rendering or performance.
+4. Only after the synthetic trial passes: the operator chooses a finished
+   Benchmark Actor capture on the laptop, converts it with `drs-convert`, and
+   opens its `run.tdms` with `-Tdms`. Repeat the five positions using that
+   capture's frame times. For the round trip, start a separate elapsed timer
+   at the Actor run start and stop when the first correct picture appears.
+   Do not substitute synthetic launch time or cursor latency for that measurement.
+5. Record only verdict and aggregate timings for the run; never export paths,
+   screenshots, logs, capture IDs, traces or hardware names. Keep free-text
+   feedback local until sanitized. For each of **launch**, **SCRIPT**, **VIEW**,
+   and **Actor to VIEW**, record *unassisted / needed help / blocked* plus one
+   improvement. Link it to the relevant draft in
+   [ecosystem #74](https://github.com/svelderrainruiz/ecosystem/issues/74);
+   retest the changed step before promoting the draft to a release requirement.

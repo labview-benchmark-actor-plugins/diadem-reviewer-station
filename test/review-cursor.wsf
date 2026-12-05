@@ -1,0 +1,67 @@
+<?xml version="1.0"?>
+<job id="ReviewCursor">
+  <script language="VBScript" src="../diadem/review.vbs"/>
+  <script language="VBScript"><![CDATA[
+Class TestChannel
+  Private entries
+  Public Sub Fill(items)
+    entries = items
+  End Sub
+  Public Property Get Size()
+    Size = UBound(entries) + 1
+  End Property
+  Public Property Get Values(row)
+    Values = entries(row - 1)
+  End Property
+End Class
+
+Sub CheckRows(times, written, x, expected, closest)
+  Dim shown, nearest
+  Call DrsFrameRows(times, written, x, shown, nearest)
+  If shown <> expected Or nearest <> closest Then
+    Err.Raise 1515, "T-015", "At " & x & ": expected rows " & expected & "/" & closest & "; got " & shown & "/" & nearest
+  End If
+End Sub
+
+Dim times, written
+Set times = New TestChannel
+Set written = New TestChannel
+Call times.Fill(Array(0, 1, 1, 2, 4, 5))
+Call written.Fill(Array(1, 1, 1, 0, 1, 0))
+Call CheckRows(times, written, -1, 0, 1)
+Call CheckRows(times, written, 0, 1, 1)
+Call CheckRows(times, written, 1, 3, 3)
+Call CheckRows(times, written, 1.5, 3, 3)
+Call CheckRows(times, written, 1.75, 3, 4)
+Call CheckRows(times, written, 2, 3, 4)
+Call CheckRows(times, written, 3.5, 3, 5)
+Call CheckRows(times, written, 6, 5, 6)
+Call written.Fill(Array(0, 0, 0, 0, 0, 0))
+Call CheckRows(times, written, 6, 0, 6)
+Call times.Fill(Array())
+Call written.Fill(Array())
+Call CheckRows(times, written, 0, 0, 0)
+WScript.Echo "T-015: causal and nearest rows match for 10 cursor cases (no DIAdem)."
+
+If WScript.Arguments.Named.Exists("stdin") Then
+  Dim fields, input, n, packetTimes(), packetWritten()
+  Set input = WScript.StdIn
+  n = 0
+  Do Until input.AtEndOfStream
+    fields = Split(input.ReadLine, vbTab)
+    ReDim Preserve packetTimes(n), packetWritten(n)
+    packetTimes(n) = CDbl(fields(0)) / 1000000000
+    packetWritten(n) = CInt(fields(1))
+    n = n + 1
+  Loop
+  Call times.Fill(packetTimes)
+  Call written.Fill(packetWritten)
+  Call CheckRows(times, written, -0.1, 0, 1)
+  Call CheckRows(times, written, 0, 1, 1)
+  Call CheckRows(times, written, 0.08, 1, 2)
+  Call CheckRows(times, written, 0.5, 6, 7)
+  Call CheckRows(times, written, 2, 24, 24)
+  WScript.Echo "T-015: all 5 operator positions match the supplied synthetic TDMS channels."
+End If
+  ]]></script>
+</job>

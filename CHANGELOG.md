@@ -8,6 +8,9 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- A Windows operator launcher for the DIAdem review sheet, a synthetic trial and
+  a manual cursor-latency check (#15); live laptop acceptance is pending. The
+  launcher reports success only when DIAdem confirms the sheet opened.
 - A DIAdem and Python reference page (`docs/architecture/diadem-python-integration.md`): NI's canonical guidance on Python
   in DIAdem, followed through every Additional Resources link, with sources and the station findings it implies.
 - The ecosystem repository standard (#2, ADR-0001): gitflow with `develop` as the default branch, the
