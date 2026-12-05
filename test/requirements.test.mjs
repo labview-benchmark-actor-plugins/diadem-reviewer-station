@@ -169,6 +169,48 @@ test('preserves astral characters and large counts in TDMS', async () => {
   assert.deepEqual(readFileSync(snapshotPath), bytes);
 });
 
+for (const [label, token] of [
+  ...['9007199254740993', '9007199254740993.0', '90071992547409930e-1', '1e-400', '1e-1000000000'].map((token) => [token, token]),
+  ['long fractional tail', `1.${'0'.repeat(100_000)}1`],
+]) {
+  test(`refuses inexact JSON integer token ${label}`, async () => {
+    const original = readFileSync(fixture('public.json'), 'utf8');
+    const source = original.replace('"L0": 1,', `"L0": ${token},`);
+    assert.notEqual(source, original);
+    const snapshotPath = join(work.dir, `inexact-${label}.json`);
+    const stationRoot = join(work.dir, `inexact-${label}-station`);
+    writeFileSync(snapshotPath, source);
+    await assert.rejects(convertRequirements({ snapshotPath, stationRoot }),
+      (error) => error instanceof ConvertRefusal
+        && error.code === 'invalid-snapshot'
+        && error.message === `$.members[0].distribution.L0: ${token} is not exactly representable`);
+    assert.equal(readFileSync(snapshotPath, 'utf8'), source);
+    assert.equal(existsSync(stationRoot), false);
+  });
+}
+
+for (const [token, expected] of [
+  ['9007199254740992', 9007199254740992],
+  ['1e20', 1e20],
+  ['100000000000000000000', 1e20],
+  ['0e-5', 0],
+]) {
+  test(`preserves exact JSON integer token ${token}`, async () => {
+    const original = readFileSync(fixture('public.json'), 'utf8');
+    const source = original.replace('"L0": 1,', `"L0": ${token},`);
+    assert.notEqual(source, original);
+    const snapshotPath = join(work.dir, `exact-${token}.json`);
+    const stationRoot = join(work.dir, `exact-${token}-station`);
+    writeFileSync(snapshotPath, source);
+    const result = await convertRequirements({ snapshotPath, stationRoot });
+    const tdms = readTdms(readFileSync(result.tdmsPath));
+    const snapshot = JSON.parse(source);
+    assert.equal(tdms.groups.get(snapshot.members[0].repository).properties.count_L0, expected);
+    assertSnapshotReadBack(snapshot, tdms, Buffer.from(source));
+    assert.equal(readFileSync(snapshotPath, 'utf8'), source);
+  });
+}
+
 test('refuses an unrepresentable JSON integer with a named code', async () => {
   const source = readFileSync(fixture('public.json'), 'utf8').replace('"L0": 1,', '"L0": 1e400,');
   const snapshotPath = join(work.dir, 'unrepresentable-integer.json');

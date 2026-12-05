@@ -65,10 +65,30 @@ function requirementsTdms(snapshot, sha256) {
   });
 }
 
-function checkUnicode(snapshot) {
+function isExactIntegerToken(token, value) {
+  const [, sign, integer, fraction = '', exponent = '0'] =
+    /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(token);
+  const digits = (integer + fraction).replace(/^0+/, '');
+  if (digits === '') return value === 0;
+  if (value === 0) return false;
+  let end = digits.length;
+  while (digits[end - 1] === '0') end -= 1;
+  const significant = digits.slice(0, end);
+  const expected = BigInt(value).toString();
+  const expectedDigits = expected.startsWith('-') ? expected.slice(1) : expected;
+  const expectedSignificant = expectedDigits.replace(/0+$/, '');
+  return (sign === '-') === (value < 0)
+    && significant === expectedSignificant
+    && digits.length - significant.length + Number(exponent) - fraction.length
+      === expectedDigits.length - expectedSignificant.length;
+}
+
+function checkSnapshotValues(snapshot, inexactNumbers) {
   const pending = [{ value: snapshot, path: '$' }];
   while (pending.length > 0) {
-    const { value, path } = pending.pop();
+    const { value, path, holder, key } = pending.pop();
+    const token = holder && inexactNumbers.get(holder)?.get(key);
+    if (token !== undefined) refuse('invalid-snapshot', `${path}: ${token} is not exactly representable`);
     if (typeof value === 'string') {
       if (!value.isWellFormed()) refuse('invalid-snapshot', `${path}: not well-formed Unicode`);
     } else if (value !== null && typeof value === 'object') {
@@ -77,7 +97,7 @@ function checkUnicode(snapshot) {
         const [key, child] = entries[i];
         const childPath = Array.isArray(value) ? `${path}[${key}]`
           : /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
-        pending.push({ value: child, path: childPath });
+        pending.push({ value: child, path: childPath, holder: value, key });
       }
     }
   }
@@ -102,8 +122,10 @@ export async function convertRequirements({
     throw new ConvertRefusal('snapshot-read', `cannot read snapshot: ${error.message}`);
   }
   let snapshot;
+  let text;
   try {
-    snapshot = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    snapshot = JSON.parse(text);
   } catch {
     refuse('bad-json', 'snapshot is not valid JSON');
   }
@@ -112,7 +134,16 @@ export async function convertRequirements({
   }
   const schemaError = validateRequirementsSnapshot(snapshot);
   if (schemaError !== null) refuse('invalid-snapshot', schemaError);
-  checkUnicode(snapshot);
+  // Revivers recurse, so only use one after validation has bounded the snapshot's shape.
+  const inexactNumbers = new WeakMap();
+  snapshot = JSON.parse(text, function (key, value, context) {
+    if (typeof value === 'number' && Number.isInteger(value) && !isExactIntegerToken(context.source, value)) {
+      if (!inexactNumbers.has(this)) inexactNumbers.set(this, new Map());
+      inexactNumbers.get(this).set(key, context.source);
+    }
+    return value;
+  });
+  checkSnapshotValues(snapshot, inexactNumbers);
 
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const directory = join(stationRoot, `requirements-${compactUtc(snapshot.builtAt)}-${sha256.slice(0, 8)}`);
