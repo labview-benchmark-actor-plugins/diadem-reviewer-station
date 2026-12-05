@@ -323,6 +323,26 @@ test('the XML parser reads S, line ends and attribute values as XML 1.0 does, an
   assert.ok(values(read(await convert(s, { utcOffset: 0 })), 'VisaCalls', 'Call').some((c) => c.includes('a\nb')));
 });
 
+test('duplicate XML call children are refused before a malformed call can retain them all', () => {
+  const module = JSON.stringify(new URL('../src/text-exports.mjs', import.meta.url).href);
+  const script = `
+    const { parseIoTraceXml } = await import(${module});
+    const duplicate = '<status code="0x0" name="s"/>';
+    const source = '<iotracelog><call type="t" description="d" process="0x1" thread="0x2">' +
+      duplicate.repeat(300_000) + '</call></iotracelog>';
+    try {
+      parseIoTraceXml(source, 'x.xml');
+      throw new Error('accepted duplicate status elements');
+    } catch (error) {
+      if (!/call 0 has 2 <status> elements; it needs one/.test(error.message)) throw error;
+      console.log(error.message);
+    }
+  `;
+  const child = spawnSync(process.execPath, ['--max-old-space-size=64', '--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /call 0 has 2 <status> elements; it needs one/);
+});
+
 test('a text export over the read limit is refused from its size with limit-input, naming it', async () => {
   const s = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: 0 } });
   const path = join(s.nitraces, 'invented-capture.csv');

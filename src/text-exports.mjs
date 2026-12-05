@@ -375,6 +375,9 @@ export function parseIoTraceXml(source, file) {
     const parent = stack.length > 0 ? stack[stack.length - 1].name : null;
     if (parent === null && rootSeen) fail(`a second root element <${name}>`, position);
     if (!rule.parents.includes(parent)) fail(`<${name}> ${parent === null ? 'as the root element' : `inside <${parent}>`}`, position);
+    if (parent === 'call' && stack[stack.length - 1].children.some((child) => child.name === name)) {
+      fail(`call ${calls.length} has 2 <${name}> elements; it needs one`, position);
+    }
     for (const attribute of rule.attributes) if (!Object.hasOwn(attributes, attribute)) fail(`<${name}> without its ${attribute} attribute`, position);
     if (name === 'iotracelog') rootSeen = true;
     const keepsText = name === 'parameter' && parent === 'input';
