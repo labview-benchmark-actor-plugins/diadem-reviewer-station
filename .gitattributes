@@ -18,3 +18,7 @@ git-hooks/** text=auto eol=lf
 .wiki-generator.json text eol=lf
 *.py text=auto eol=lf
 # End of the repo-standards-review consumer-kit rules.
+# The vendored DETT reader keeps the tag's exact bytes (vendor/lba-dett/VENDORED.md).
+vendor/lba-dett/*.mjs -text
+# The CLI starts with a #! line, so it checks out with LF on every platform.
+bin/** text eol=lf
