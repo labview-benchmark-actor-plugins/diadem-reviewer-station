@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-05
-- Traces to: DRS-REQ-018, DRS-REQ-019
+- Traces to: DRS-REQ-018, DRS-REQ-019, DRS-REQ-022
 
 ## Context
 
