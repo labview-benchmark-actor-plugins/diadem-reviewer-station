@@ -50,6 +50,18 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    group's `Time` channel, not `Time_s`. Frames have millisecond instants and
    traces have microsecond instants (`src/convert.mjs:240-248`).
 
+   From FC-INDEX on, the converter computes every group's `Time_s` as
+   `Number(instantNs - t0Ns) / 1e9`, where `instantNs` is the row's integer
+   instant and `t0Ns` is `unixMsToNs(startMs)`. This covers frames, resources,
+   GPU, markers, DETT events and I/O Trace calls, replacing the formulas at
+   `src/convert.mjs:240-242` and `:539`. Equal instants have bit-identical
+   `Time_s`, and a later instant never has a smaller `Time_s`. For a run shorter
+   than 24 hours, comparing `Time_s` gives the same order as comparing
+   instants, ties included: at 86,400 s float64 spacing is about 1.5e-11 s,
+   far below 1 ns. Cursor search and correlation channels therefore agree.
+   `Time_s` values move by at most 0.5 ns plus float rounding;
+   DRS-REQ-007's tolerances of 1e-7 s, 1e-9 s and 1 µs still hold.
+
 | Channel | Type | Value |
 | --- | --- | --- |
 | `ShownRow` | int32 | The last written row whose instant is at most this row's instant, or 0 when there is none. This is the same tie rule as `DrsFrameRows` in `diadem/review.vbs`, which keeps the last packet on a tie (`b74ccb6:diadem/review.vbs:187-207`). |
@@ -79,11 +91,14 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    channels is unaffected.
 
 4. **Cursor command.** The command finds the packet row with the binary
-   search used in PR #29 (`b74ccb6:diadem/review.vbs:187-195`), then reads
-   `ShownRow` from the packet row, then the counts and the first rows from row
-   `ShownRow`. When `ShownRow` is 0, there is no picture and no E1 list. It
-   does no backward scan and no scan of the trace groups, so a cursor step
-   costs O(log n) plus one PNG load.
+   search used in PR #29 (`b74ccb6:diadem/review.vbs:187-195`). The search
+   compares `Time_s`, which by decision 3 orders rows exactly as their instants
+   do for runs shorter than 24 hours. For a cursor set to any row's `Time_s`,
+   it finds the last packet at or before that row's instant. It reads `ShownRow`
+   from the packet row, then the counts and the first rows from row `ShownRow`.
+   When `ShownRow` is 0, there is no picture and no E1 list. It does no
+   backward scan and no scan of the trace groups, so a cursor step costs
+   O(log n) plus one PNG load.
 
    After P4 adds or removes a station marker, the layout re-runs conversion of
    that run and reloads it, keeping the cursor instant.
@@ -95,6 +110,7 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
 - E4 and E5 use DIAdem's own synchronization and REPORT (ADR-0009).
 - Each station marker edit costs one conversion and one reload.
 - A change to decision 3 changes approval check A3's baseline in the same PR, and the PR names it.
+- From FC-INDEX on, the `Time_s` of frames, resources, GPU and markers can move by up to about 0.5 ns. Approval baselines A1 and A3 record the new values, and the FC-INDEX PR names them.
 
 ## Alternatives
 
