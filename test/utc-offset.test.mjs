@@ -7,12 +7,12 @@ process.env.TZ = 'Pacific/Honolulu';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { convertRun, ConvertRefusal, injectedDettSource } from '../src/convert.mjs';
-import { dettTextExport, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
+import { dettTextExport, ioTraceCsvExport, ioTraceXmlExport, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { parseUtcOffset } from '../src/text-exports.mjs';
 import { readTdms, tdmsTimeToUnixNs } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -114,6 +114,12 @@ test('T-008.6: a pair offset in (+12:00, +14:00] is ambiguous with one a day les
   }
 });
 
+test('T-008.6: a pair recorded at exactly +12:00 is outside the ambiguous band and stores 720 from the pair', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 720 } });
+  const tdms = read(await convert(s));
+  assert.deepEqual([tdms.properties.utc_offset_minutes, tdms.properties.utc_offset_source], [720, 'dett-pair']);
+});
+
 test('T-008.4: a --utc-offset agreeing with the pair modulo 24 hours is stored as the operator\'s; one that does not is refused', async () => {
   const s = await syntheticRun({ dettText: { offsetMinutes: -600 }, iotrace: { format: 'csv', offsetMinutes: -600 } });
   for (const given of [-600, 840]) {
@@ -141,9 +147,41 @@ test('T-008.5: text exports whose times span more than 12 hours are refused', as
   await refusal(convertRun({ runDir: io.run.runDir, stationRoot: io.station, utcOffset: 0 }), 'time-span', /invented-capture\.xml: its times span more than 12 hours/);
   const dett = await syntheticRun({ dett: { offsetsUs: [0, 12 * HOUR_US + 1] }, dettText: { offsetMinutes: 0 } });
   await refusal(convert(dett), 'time-span', /invented-trace\.txt: its times span more than 12 hours/);
-  const within = await syntheticRun({ dett: false, visa: { offsetsUs: [-6 * HOUR_US, 6 * HOUR_US] }, iotrace: { format: 'xml', offsetMinutes: 0 } });
+  const within = await syntheticRun({ dett: false, visa: { offsetsUs: [-6 * HOUR_US, 6 * HOUR_US - 1_000_000] }, iotrace: { format: 'xml', offsetMinutes: 0 } });
   const tdms = read(await convertRun({ runDir: within.run.runDir, stationRoot: within.station, utcOffset: 0 }));
-  assert.deepEqual(visaTimesUs(tdms), within.run.visaCalls.map((c) => c.epochUs), 'times 6 hours either side of T0, 12 hours apart, are converted');
+  assert.deepEqual(visaTimesUs(tdms), within.run.visaCalls.map((c) => c.epochUs), 'calls within 12 hours, their ends included, are converted');
+});
+
+test('T-008.5: a DETT export whose first row is at 00:00:00 is refused as possibly relative unless --utc-offset confirms the pair', async () => {
+  // The first event at 12:00:00 UTC: an export in relative time, written as a clock, joins at +12:00 with no residual.
+  const startMs = Date.UTC(2031, 2, 14, 12, 0, 0);
+  const s = await syntheticRun({ startMs, dett: { offsetsUs: [0, 1, 125_000, 1_000_000] }, dettText: { offsetMinutes: 0 } });
+  const first = s.run.dettTrace.events[0].epochUs;
+  const clock = (rows) => rows.map((f, k) => [f[0], timeOfDayText((s.run.dettTrace.events[k].epochUs - first) * 1000n, 0, 7), ...f.slice(2)]);
+  await writeFile(join(s.run.runDir, 'NITraces', 'invented-trace.txt'), dettTextExport(s.run.dettTrace, { rows: clock }));
+  await refusal(convert(s), 'dett-text-relative-ambiguous', /first row of invented-trace\.txt is at 00:00:00.*\(\+12:00\).*absolute time format.*--utc-offset/);
+  const tdms = read(await convert(s, { utcOffset: 720 }));
+  assert.deepEqual([tdms.properties.utc_offset_minutes, tdms.properties.utc_offset_source], [720, 'operator']);
+  await refusal(convert(s, { utcOffset: 60 }), 'utc-offset-mismatch', /--utc-offset \+01:00 does not agree with the DETT pair, which gives \+12:00/);
+});
+
+test('T-008.5: a call\'s end counts in the 12-hour span in the XML and the CSV: one call from 06:00 to 19:00 around T0 12:00 is refused', async () => {
+  const startMs = Date.UTC(2031, 2, 14, 12, 0, 0);
+  const s = await syntheticRun({ startMs, dett: false, visa: { offsetsUs: [-6 * HOUR_US] }, iotrace: { format: 'xml', offsetMinutes: 0 } });
+  const long = [{ ...s.run.visaCalls[0], durationS: 13 * 3600 }];
+  const nitraces = join(s.run.runDir, 'NITraces');
+  await writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(long));
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 }), 'time-span', /invented-capture\.xml: its times span more than 12 hours \(from 06:00:00\.0000 to 19:00:00\.0000/);
+  await unlink(join(nitraces, 'invented-capture.xml'));
+  await writeFile(join(nitraces, 'invented-capture.csv'), ioTraceCsvExport(long));
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 }), 'time-span', /invented-capture\.csv: its times span more than 12 hours \(from 06:00:00\.0000 to 06:00:00\.0000 \+ 13:00:00\.0000/);
+  // A call from 06:00 to exactly 18:00 spans 12 hours and is converted in both formats.
+  const twelve = [{ ...s.run.visaCalls[0], durationS: 12 * 3600 }];
+  await writeFile(join(nitraces, 'invented-capture.csv'), ioTraceCsvExport(twelve));
+  assert.equal(read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 })).groups.get('VisaCalls').channels.get('Time').values.length, 1);
+  await unlink(join(nitraces, 'invented-capture.csv'));
+  await writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(twelve));
+  assert.equal(read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 })).groups.get('VisaCalls').channels.get('Time').values.length, 1);
 });
 
 test('T-008.5: a DETT export in relative time is refused', async () => {

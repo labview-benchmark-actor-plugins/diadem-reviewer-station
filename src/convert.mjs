@@ -588,10 +588,18 @@ async function renameReplacing(from, to, renameFile = rename, check = async () =
 /**
  * The run's UTC offset (ADR-0005, decisions 1 and 3): the operator's when given, which must agree with the DETT
  * pair's modulo 24 hours; else the pair's, refused when it is ambiguous (in (+12:00, +14:00], one day from an offset
- * in (-12:00, -10:00]); else none.
+ * in (-12:00, -10:00]) or when the export's first row is at 00:00:00, as a relative export's is; else none.
  */
-function utcOffsetOf(pairOffset, utcOffset) {
+function utcOffsetOf(pairOffset, utcOffset, pair) {
   if (pairOffset !== null) {
+    if (utcOffset === undefined && pair.firstAtMidnight) {
+      refuse(
+        'dett-text-relative-ambiguous',
+        `the first row of ${pair.txtFile} is at 00:00:00, as an export in relative time is, so the DETT pair's offset ` +
+          `(${formatUtcOffset(pairOffset)}) may be only the time of the first event; export it again with DETT's absolute time format, ` +
+          'or confirm the run\'s offset with --utc-offset (ADR-0005)',
+      );
+    }
     if (utcOffset !== undefined) {
       if ((((utcOffset - pairOffset) % 1440) + 1440) % 1440 !== 0) {
         refuse('utc-offset-mismatch', `--utc-offset ${formatUtcOffset(utcOffset)} does not agree with the DETT pair, which gives ${formatUtcOffset(pairOffset)} (ADR-0005)`);
@@ -671,6 +679,7 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   if (dettSource === null) absent.add('dett-det');
   const txtFile = nitraceFiles.find((name) => kindOf(name) === '.txt');
   let pairOffset = null;
+  let pair = null;
   if (txtFile === undefined) {
     absent.add('dett-txt');
   } else {
@@ -678,8 +687,9 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
     const joined = joinDettText(dettSource.trace, await readDettText(nitracesDir, txtFile), { detFile: dettSource.file, txtFile });
     dettSource = { ...dettSource, trace: { ...dettSource.trace, events: joined.events } };
     pairOffset = joined.offsetMinutes;
+    pair = { txtFile, firstAtMidnight: joined.firstAtMidnight };
   }
-  const offset = utcOffsetOf(pairOffset, utcOffset);
+  const offset = utcOffsetOf(pairOffset, utcOffset, pair);
   let visaSource = await visa(context);
   if (visaSource === null) absent.add('iotrace-export');
   else if (visaSource.timesOfDay === true) {

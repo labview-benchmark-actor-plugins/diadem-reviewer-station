@@ -112,6 +112,8 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
   5. A text export whose times span more than 12 hours, and a DETT export in relative time, are refused.
   6. The pair's offset is wrapped into (-12:00, +14:00]: a pair recorded at -05:00 gives `utc_offset_minutes` -300. A pair offset in (+12:00, +14:00] is a whole day from one in (-12:00, -10:00], so without `--utc-offset` it is refused, naming both offsets and `--utc-offset`.
   7. An I/O Trace time of day takes the date nearest `T0` in local time: with `T0` just after local midnight, calls just before midnight take the day before.
+  8. A pair whose first row is within 1 µs of 00:00:00, as a relative export's is, is refused without `--utc-offset`; with an agreeing `--utc-offset` it is converted.
+  9. The 12-hour span includes each I/O Trace call's end (the XML's output time; the CSV's start time plus its duration): one call from 06:00 to 19:00 around `T0` at 12:00 is refused in both formats.
 - Verification: Test (T-008).
 
 ### DRS-REQ-009: Trace files and the DETT pair

@@ -153,7 +153,8 @@ function offsetMinutesOf(localNs, utcNs) {
  * Join a DETT text export to its .det, row by row (DRS-REQ-008, DRS-REQ-009): every row's number must be its
  * position, every row must give the same UTC offset, and its time, after the offset, must be within 1 µs of its
  * event's; the counts must match and the events must span at most 12 hours. Refusals name the first bad row.
- * Returns the .det's events with the row's VI, event, details and CPU ID, and the offset in minutes (null when empty).
+ * Returns the .det's events with the row's VI, event, details and CPU ID, the offset in minutes (null when empty), and
+ * firstAtMidnight: whether the first row is within 1 µs of 00:00:00, as a relative export's is.
  */
 export function joinDettText(trace, rows, { detFile, txtFile }) {
   const events = Array.isArray(trace?.events) ? trace.events : [];
@@ -205,7 +206,9 @@ export function joinDettText(trace, rows, { detFile, txtFile }) {
     const row = rows[k];
     return { ...e, vi: row.vi, event: row.event, details: row.details, ...(row.cpuId === null ? {} : { cpuId: row.cpuId }) };
   });
-  return { events: joined, offsetMinutes };
+  // A relative export starts at 00:00:00, so a first row there could be one that the 1 µs check passes (ADR-0005).
+  const firstAtMidnight = n > 0 && abs(wrapHalfDay(rows[0].timeOfDayNs)) <= JOIN_TOLERANCE_NS;
+  return { events: joined, offsetMinutes, firstAtMidnight };
 }
 
 // ---- NI I/O Trace's XML export ----
@@ -225,6 +228,9 @@ const XML_NAME = /[A-Za-z_][-\w.]*/y;
 const XML_ATTRIBUTE = /\s+([A-Za-z_][-\w.:]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
 const XML_TAG_END = /\s*(\/?)>/y;
 const XML_CLOSE_END = /\s*>/y;
+// The Char production of XML 1.0 (section 2.2): what a document and its character references may hold.
+const isXmlChar = (c) => c === 0x9 || c === 0xa || c === 0xd || (c >= 0x20 && c <= 0xd7ff) || (c >= 0xe000 && c <= 0xfffd) || (c >= 0x10000 && c <= 0x10ffff);
+const XML_NOT_CHAR = /[^\t\n\r\x20-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
 const XML_ENTITY = /&(?:(lt|gt|amp|quot|apos)|#(\d{1,7})|#x([0-9A-Fa-f]{1,6}));/y;
 const XML_NAMED = Object.freeze({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" });
 
@@ -248,8 +254,8 @@ function parseStatusCode(text) {
 }
 
 /**
- * Parse NI I/O Trace's XML export. Returns its calls in file order, each { timeOfDayNs, time, durationS, statusCode,
- * processId, threadId, call, type, statusName }. The Call text is the description and the input parameters' values;
+ * Parse NI I/O Trace's XML export. Returns its calls in file order, each { timeOfDayNs, time, endTimeOfDayNs, endTime,
+ * durationS, statusCode, processId, threadId, call, type, statusName }; the end is the output time. The Call text is the description and the input parameters' values;
  * buffers are left out, as they may hold instrument data. A DTD, an unknown element, text where no text belongs or a
  * missing attribute is refused (ADR-0014, decision 4).
  */
@@ -261,6 +267,8 @@ export function parseIoTraceXml(text, file) {
     return line;
   };
   const fail = (message, position = i) => refuse('bad-export', `${file} line ${lineAt(position)}: ${message} (ADR-0014)`);
+  const notChar = XML_NOT_CHAR.exec(text);
+  if (notChar !== null) fail(`a character U+${notChar[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} that XML 1.0 does not allow`, notChar.index);
   const unescape = (raw, position) => {
     if (!raw.includes('&')) return raw;
     let out = '';
@@ -272,7 +280,7 @@ export function parseIoTraceXml(text, file) {
       XML_ENTITY.lastIndex = amp;
       const m = XML_ENTITY.exec(raw);
       const code = m === null || m[1] ? null : Number.parseInt(m[2] ?? m[3], m[2] ? 10 : 16);
-      if (m === null || (code !== null && (code === 0 || code > 0x10ffff))) fail(`an entity the converter does not know at ${JSON.stringify(raw.slice(amp, amp + 12))}`, position);
+      if (m === null || (code !== null && !isXmlChar(code))) fail(`an entity the converter does not know, or a reference to a character XML 1.0 does not allow, at ${JSON.stringify(raw.slice(amp, amp + 12))}`, position);
       out += m[1] ? XML_NAMED[m[1]] : String.fromCodePoint(code);
       from = XML_ENTITY.lastIndex;
     }
@@ -384,6 +392,8 @@ function xmlCall(element, k, fail) {
   return {
     timeOfDayNs: start,
     time: input.attributes.time,
+    endTimeOfDayNs: end,
+    endTime: output.attributes.time,
     durationS: Number(mod(end - start, DAY_NS)) / 1e9,
     statusCode,
     processId,
@@ -480,6 +490,8 @@ export function parseIoTraceCsv(text, file) {
     return {
       timeOfDayNs: start,
       time: timeMatch[1],
+      endTimeOfDayNs: mod(start + duration, DAY_NS),
+      endTime: `${timeMatch[1]} + ${timeMatch[2]}`,
       durationS: Number(duration) / 1e9,
       statusCode,
       processId,
@@ -492,9 +504,10 @@ export function parseIoTraceCsv(text, file) {
 }
 
 /**
- * Date the calls' local times of day (ADR-0005, decision 4): each takes the date that puts it within 12 hours of T0
- * in local time, and becomes UTC with `offsetMinutes`. Calls spanning more than 12 hours are refused.
- * Returns the calls with epochUs (BigInt Unix microseconds) in place of timeOfDayNs.
+ * Date the calls' local times of day (ADR-0005, decision 4): each start takes the date that puts it within 12 hours of
+ * T0 in local time, and its end follows its start; both become UTC with `offsetMinutes`. Calls whose starts and ends
+ * span more than 12 hours are refused.
+ * Returns the calls with epochUs (BigInt Unix microseconds) in place of timeOfDayNs and the end.
  */
 export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
   const offsetNs = BigInt(offsetMinutes) * NS_PER_MIN;
@@ -502,10 +515,11 @@ export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
   const t0TimeOfDay = mod(t0Local, DAY_NS);
   let first = null;
   let last = null;
-  const dated = calls.map(({ timeOfDayNs, ...call }) => {
+  const dated = calls.map(({ timeOfDayNs, endTimeOfDayNs, endTime, ...call }) => {
     const local = t0Local + wrapHalfDay(timeOfDayNs - t0TimeOfDay);
+    const end = endTimeOfDayNs === undefined ? local : local + mod(endTimeOfDayNs - timeOfDayNs, DAY_NS);
     if (first === null || local < first.local) first = { local, time: call.time };
-    if (last === null || local > last.local) last = { local, time: call.time };
+    if (last === null || end > last.local) last = { local: end, time: endTime ?? call.time };
     const utcNs = local - offsetNs;
     return { ...call, epochUs: (utcNs - mod(utcNs, 1000n)) / 1000n };
   });

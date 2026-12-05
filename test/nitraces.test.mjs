@@ -147,6 +147,23 @@ test('the XML parser refuses an element it does not know, a DTD, stray text and 
   await convert(s, { utcOffset: 0 });
 });
 
+test('the XML parser refuses character references and literal characters outside XML 1.0\'s Char production', async () => {
+  const s = await syntheticRun({ dett: false, iotrace: { format: 'xml', offsetMinutes: 0 } });
+  const good = ioTraceXmlExport(s.run.visaCalls);
+  const inParameter = (text) => good.replace('<parameter name="&amp;param0">', `<parameter name="&amp;param0">${text}`);
+  for (const reference of ['&#xD800;', '&#xDFFF;', '&#xFFFE;', '&#xFFFF;', '&#1;', '&#x1F;', '&#x110000;']) {
+    await writeFile(join(s.nitraces, 'invented-capture.xml'), inParameter(reference));
+    await refusal(convert(s, { utcOffset: 0 }), 'bad-export', /line 6: an entity the converter does not know, or a reference to a character XML 1\.0 does not allow/);
+  }
+  for (const [literal, code] of [['\u0001', 'U+0001'], ['\uffff', 'U+FFFF'], ['\u001f', 'U+001F']]) {
+    await writeFile(join(s.nitraces, 'invented-capture.xml'), inParameter(literal));
+    await refusal(convert(s, { utcOffset: 0 }), 'bad-export', new RegExp(`line 6: a character ${code.replace('+', '\\+')} that XML 1\\.0 does not allow`));
+  }
+  await writeFile(join(s.nitraces, 'invented-capture.xml'), inParameter('&#x9;&#xA;&#xD;&#x20;&#xD7FF;&#xE000;&#xFFFD;&#x10000;&#x10FFFF;\t\u{10FFFF}'));
+  const tdms = readTdms(readFileSync((await convert(s, { utcOffset: 0 })).tdmsPath));
+  assert.ok(tdms.groups.get('VisaCalls').channels.get('Call').values[0].includes('\t\n\r \ud7ff\ue000\ufffd\u{10000}\u{10ffff}\t\u{10ffff}'));
+});
+
 test('a text export over the read limit is refused from its size with limit-input, naming it', async () => {
   const s = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: 0 } });
   const path = join(s.nitraces, 'invented-capture.csv');

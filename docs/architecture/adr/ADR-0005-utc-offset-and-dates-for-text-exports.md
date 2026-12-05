@@ -53,7 +53,7 @@ export was made, row by row.
 5. **Relative DETT times.** A DETT export in relative time is refused for
    timing. ADR-0014 names the absolute format as the convention.
 
-## Amendment 1 (2026-12-05): the ambiguous offset band
+## Amendment 1 (2026-12-05): the ambiguous offset band, relative exports and call ends
 
 Raised by the review of #21 (#12). The interval (-12 h, +14 h] of decision 1
 is 26 hours long, so a time-of-day difference in (+12 h, +14 h] fits two
@@ -74,6 +74,16 @@ The operator decided to fail closed:
    (only Baker and Howland islands), while +12:00 covers New Zealand standard
    time and Fiji, so refusing it would refuse real runs; a run recorded at
    -12:00 needs `--utc-offset -12:00`.
+4. **A first row at midnight.** A DETT export in relative time, written as a
+   clock, starts at 00:00:00; if the first event is at a whole offset from
+   midnight UTC, such as 12:00 UTC, every row joins with no residual and the
+   export passes as absolute. So when the first joined row is within the 1 µs
+   residual of 00:00:00.000000, the pair is refused with the code
+   `dett-text-relative-ambiguous` unless `--utc-offset` is given; when it is,
+   decision 2 of this amendment confirms the pair.
+5. **Call ends in the span.** Decision 4's 12-hour span includes each NI I/O
+   Trace call's end as well as its start: the XML's output time, and the
+   CSV's start time plus its call duration. The end is dated from its start.
 
 ## Consequences
 

@@ -85,9 +85,11 @@ All notable changes to this repository are recorded here. The format follows
   <+hh:mm>` gives it when there is no pair, and when given with a pair it must agree modulo 24 hours and is stored as
   the operator's. The converter refuses two files of one kind in `NITraces`, a `.txt` without its `.det`, a pair that
   does not match, an offset that changes, a `--utc-offset` that does not agree with the pair (`utc-offset-mismatch`),
-  a pair offset in (+12:00, +14:00] without `--utc-offset` (`utc-offset-ambiguous`, ADR-0005 amendment 1), I/O Trace
-  times with no offset, times spanning more than 12 hours, a DETT export in relative time, an XML element it does
-  not know, and a text export over 256 MiB, read with the `.det`'s bounded read (`src/bounded-read.mjs`).
+  a pair offset in (+12:00, +14:00] without `--utc-offset` (`utc-offset-ambiguous`, ADR-0005 amendment 1), a pair
+  whose first row is at 00:00:00, as a relative export's is, without `--utc-offset` (`dett-text-relative-ambiguous`),
+  I/O Trace times with no offset, times spanning more than 12 hours (each I/O Trace call's end included), a DETT
+  export in relative time, an XML element it does not know, an XML character or character reference outside XML
+  1.0's Char production, and a text export over 256 MiB, read with the `.det`'s bounded read (`src/bounded-read.mjs`).
 - T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
 - The converter checks the station root again right before each rename of `run.tdms` into place, after the staging
   write and after any retry wait (#12, DRS-REQ-014); T-014.1 swaps the root for a link into the run during the write.
