@@ -14,17 +14,24 @@ Function DrsCurve(chart, group, yName)
                                     group.Channels(yName).GetReference(eRefTypeNameName))
 End Function
 
-Sub DrsEvents(chart, group, yName, labelName)
+Sub DrsEvents(chart, group, yName, labelName, isTrace)
   Dim curve
   If group.Channels("Time_s").Size = 0 Then Exit Sub
   Set curve = DrsCurve(chart, group, yName)
   curve.Type = "Spike"
-  curve.MarkerType = "square"
-  curve.MarkerFrequencyMode = "CalcNPoint"
-  curve.MarkerIntervalPoints = 1
   curve.LabelMode = eVIEWLabelModeChannel
   curve.LabelChannelName = group.Channels(labelName).GetReference(eRefTypeNameName)
-  curve.LabelRepetitionMode = eVIEWLabelRepetitionEveryPoint
+  If isTrace And group.Channels("Time_s").Size > 1000 Then
+    ' Keep every spike and table row; only limit the decoration on dense traces.
+    curve.MarkerType = "none"
+    curve.LabelRepetitionMode = eVIEWLabelRepetitionMaxNPoints
+    curve.LabelIntervalPoints = 25
+  Else
+    curve.MarkerType = "square"
+    curve.MarkerFrequencyMode = "CalcNPoint"
+    curve.MarkerIntervalPoints = 1
+    curve.LabelRepetitionMode = eVIEWLabelRepetitionEveryPoint
+  End If
 End Sub
 
 ' Read the run's root properties from its header so a refused run never reaches the Data Portal.
@@ -137,15 +144,15 @@ Sub DrsBuildReview(tdms)
   For Each channel In group.Channels
     If Left(channel.Name, 3) = "Gpu" Then Call DrsCurve(gpuChart, group, channel.Name)
   Next
-  Call DrsEvents(DrsChart(dett), groups("DettEvents"), "EventType", "VI")
-  Call DrsEvents(DrsChart(visa), groups("VisaCalls"), "Duration_s", "Call")
+  Call DrsEvents(DrsChart(dett), groups("DettEvents"), "EventType", "VI", True)
+  Call DrsEvents(DrsChart(visa), groups("VisaCalls"), "Duration_s", "Call", True)
   Set group = groups("Markers")
   ' This display-only ordinate stays in the Data Portal; never write it back to the TDMS.
   Set level = group.Channels.Add("DRSMarkerLevel", DataTypeChnFloat64)
   For i = 1 To group.Channels("Time_s").Size
     level.Values(i) = 1
   Next
-  Call DrsEvents(DrsChart(markers), group, level.Name, "Label")
+  Call DrsEvents(DrsChart(markers), group, level.Name, "Label", False)
   For Each key In Array("DettEvents/Time_s", "DettEvents/VI", "DettEvents/Event", _
                         "VisaCalls/Time_s", "VisaCalls/Call", "Markers/Time_s", "Markers/Label")
     Call table.DisplayObj.Columns.Add(key)
