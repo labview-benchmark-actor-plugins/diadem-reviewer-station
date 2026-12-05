@@ -8,6 +8,7 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- Exact-build DIAdem support metadata and a non-starting 64-bit registration probe with host-free T-019 checks (#52).
 - Frame correlation channels and a shared nanosecond-derived time key for synthetic and converted runs (ADR-0019, #38).
 - ADR-0020 proposes approval checks against reviewed baselines, with A1 to A6 in the test plan (#39).
 - The proposed frame-correlator design and acceptance test (DRS-REQ-023, ADR-0019, T-023; #35).

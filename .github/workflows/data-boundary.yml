@@ -25,5 +25,8 @@ jobs:
           persist-credentials: false
       - name: Check the tracked files for capture data (ADR-0015)
         run: python3 -B tools/data_boundary_check.py
-      - name: Test the check (T-016)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+      - name: Test the data boundary (T-016) and release archive
         run: python3 -B -m unittest discover -s tests -v
