@@ -8,6 +8,9 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- The design of the station's part of the ecosystem's DIAdem adoption (grant G25): ADR-0017 runs the station on each
+  DIAdem license holder's machine, started from the LabVIEW Benchmark Actor 3.0.0, and ADR-0018 reviews the ecosystem's
+  requirements and API confidence levels in DIAdem; DRS-REQ-018 to DRS-REQ-021 and T-018 to T-021, all planned.
 - A DIAdem and Python reference page (`docs/architecture/diadem-python-integration.md`): NI's canonical guidance on Python
   in DIAdem, followed through every Additional Resources link, with sources and the station findings it implies.
 - The ecosystem repository standard (#2, ADR-0001): gitflow with `develop` as the default branch, the
