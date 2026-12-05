@@ -686,7 +686,7 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
  * @param {string} [options.createdAt] ISO 8601 (default now)
  * @param {string} [options.id] an optional id, kept as the marker's Id
  * @param {number} [options.lockTimeoutMs] how long to wait for another writer's lock (default 2000)
- * @param {object} [options.fs] replaces node:fs/promises' writeFile, rename and (for the lock) open in tests
+ * @param {object} [options.fs] replaces node:fs/promises' open (for the lock and the staging file) and rename in tests
  */
 export async function addStationMarker({ runDir, stationRoot, instantMs, label = '', createdAt = new Date().toISOString(), id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { writeFile, rename } }) {
   if (typeof runDir !== 'string' || runDir === '') refuse('bad-run-folder', 'give the LBA run folder the marker belongs to');
@@ -711,7 +711,7 @@ export async function addStationMarker({ runDir, stationRoot, instantMs, label =
     await recheck();
     const markers = [...((await readStationMarkers(stationRunDir)) ?? []), marker];
     const bytes = Buffer.from(`${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers }, null, 2)}\n`, 'utf8');
-    await writeStaged(path, bytes, fs, recheck);
+    await writeStagedOwned(path, bytes, fs.open ?? open, fs.rename ?? rename, recheck);
     return { path, marker, markers };
   } finally {
     await releaseLock(lock);
@@ -724,8 +724,8 @@ const LOCK_SUFFIX = '.lock';
 /**
  * Create `lockPath` exclusively, retrying while another writer holds it; refuse with `busy` after `timeoutMs`.
  * `check` runs before each attempt. The lock is created with an exclusive handle and its body written through it;
- * when that write fails, the lock is removed only while it is provably ours (isOurLock), and the error is rethrown,
- * so no empty lock of ours is left and a foreign one is never removed. `openFile` replaces node:fs/promises' open in tests.
+ * when that write or the close fails, the lock is removed only while it is provably ours (isOurLock), and the error
+ * is rethrown; a lock not provably ours, an empty one included, is left. `openFile` replaces node:fs/promises' open in tests.
  */
 async function acquireLock(lockPath, timeoutMs, check, openFile) {
   const token = randomBytes(16).toString('hex');
@@ -754,21 +754,26 @@ async function acquireLock(lockPath, timeoutMs, check, openFile) {
       await handle.close();
     } catch (error) {
       await handle.close().catch(() => {});
-      if (await isOurLock(lockPath, identity)) await rm(lockPath, { force: true });
+      if (await isOurLock(lockPath, identity, body)) await rm(lockPath, { force: true });
       throw error;
     }
     return { lockPath, body };
   }
 }
 
+/** Whether two bigint stats name the same file; an unknown identity (null, or an ino of 0) never does. */
+const sameFile = (a, b) => a !== null && b !== null && a.ino !== 0n && a.ino === b.ino && a.dev === b.dev;
+
 /**
- * Whether `lockPath` is still the lock this writer created: the same file (dev and ino) as its handle. When that
- * identity is unknown (no handle stat, or an ino of 0), nothing is proven ours, so the lock is left in place.
+ * Whether `lockPath` is still the lock this writer created: the same file (dev and ino) as its handle, AND a body
+ * that is a non-empty prefix of ours (which holds our random token). Dev and ino alone survive an in-place body
+ * replacement and inode reuse. When the identity is unknown, nothing is proven ours, so the lock is left in place.
  */
-async function isOurLock(lockPath, identity) {
+async function isOurLock(lockPath, identity, body) {
   if (identity === null || identity.ino === 0n) return false;
-  const now = await stat(lockPath, { bigint: true }).catch(() => null);
-  return now !== null && now.ino === identity.ino && now.dev === identity.dev;
+  if (!sameFile(identity, await lstat(lockPath, { bigint: true }).catch(() => null))) return false;
+  const text = await readText(lockPath).catch(() => null);
+  return typeof text === 'string' && text !== '' && body.startsWith(text);
 }
 
 /** Remove a lock only while it still holds what this writer wrote. */
@@ -789,6 +794,36 @@ async function writeStaged(path, bytes, fs, beforeRename) {
   } catch (error) {
     // EEXIST from the exclusive create means the file is someone else's; any later failure leaves ours behind.
     if (error?.code !== 'EEXIST') await rm(staging, { force: true });
+    throw error;
+  }
+}
+
+/**
+ * writeStaged for a station marker: `check` runs right before the staging file is created and again before the
+ * rename. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
+ * included, it is removed only while the path still names that same file, else it is left and the error names it.
+ * A swap between the check and the create is the known limit of ADR-0008 (DRS#22).
+ */
+async function writeStagedOwned(path, bytes, openFile, renameFile, check) {
+  const staging = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+  await check();
+  // EEXIST from the exclusive create means the file is someone else's: nothing of ours to remove.
+  const handle = await openFile(staging, 'wx');
+  let identity = null;
+  try {
+    identity = typeof handle.stat === 'function' ? await handle.stat({ bigint: true }) : null;
+    await handle.writeFile(bytes);
+    await handle.close();
+    await check();
+    await renameReplacing(staging, path, renameFile);
+  } catch (error) {
+    await handle.close().catch(() => {});
+    if (sameFile(identity, await lstat(staging, { bigint: true }).catch(() => null))) {
+      await rm(staging, { force: true });
+    } else if (error instanceof Error) {
+      error.message += `; the staging file ${staging} may be left: it cannot be proven to be this writer's, so delete it by hand once no writer is running`;
+      error.stagingLeft = staging;
+    }
     throw error;
   }
 }

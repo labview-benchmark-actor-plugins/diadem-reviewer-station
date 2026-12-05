@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { open, rename, writeFile as writeFileAsync } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -236,13 +236,21 @@ test('T-010.3: a staging write or rename of the sidecar that fails leaves the ea
   const failing = (code) => Object.assign(new Error(code), { code });
   const cases = {
     'a write that runs out of space partway': {
-      async writeFile(path, bytes, options) {
-        await writeFileAsync(path, bytes.subarray(0, 10), options);
-        throw failing('ENOSPC');
+      async open(path, flags) {
+        const handle = await open(path, flags);
+        if (!path.endsWith('.tmp')) return handle;
+        return {
+          stat: (options) => handle.stat(options),
+          async writeFile(bytes) {
+            await handle.writeFile(bytes.subarray(0, 10));
+            throw failing('ENOSPC');
+          },
+          close: () => handle.close(),
+        };
       },
       rename,
     },
-    'a rename that fails': { writeFile: writeFileAsync, rename: async () => { throw failing('EXDEV'); } },
+    'a rename that fails': { rename: async () => { throw failing('EXDEV'); } },
   };
   for (const [label, fs] of Object.entries(cases)) {
     await assert.rejects(addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'lost', createdAt: CREATED_AT, fs }), label);
@@ -391,12 +399,12 @@ test('T-014.1: a station run folder swapped for a link into the run just after t
   let linked = null;
   const writes = [];
   const fs = {
-    writeFile: async (path, ...rest) => {
-      writes.push(path);
-      return writeFileAsync(path, ...rest);
-    },
     rename,
     async open(path, flags) {
+      if (path.endsWith('.tmp')) {
+        writes.push(path);
+        return open(path, flags);
+      }
       const handle = await open(path, flags);
       // Swap once the lock is written and closed: Windows cannot move a folder holding an open file.
       return {
@@ -424,9 +432,41 @@ test('T-014.1: a station run folder swapped for a link into the run during the s
   const before = listing(run.runDir);
   let linked = null;
   const fs = {
-    async writeFile(path, ...rest) {
-      await writeFileAsync(path, ...rest);
-      linked = swapIntoRun(stationRunDir, run.runDir);
+    async open(path, flags) {
+      const handle = await open(path, flags);
+      if (!path.endsWith('.tmp')) return handle;
+      // Swap once the staging file is written and closed: Windows cannot move a folder holding an open file.
+      return {
+        stat: (options) => handle.stat(options),
+        writeFile: (...args) => handle.writeFile(...args),
+        async close() {
+          await handle.close();
+          if (linked === null) linked = swapIntoRun(stationRunDir, run.runDir);
+        },
+      };
+    },
+    rename,
+  };
+  const outcome = addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'swapped', createdAt: CREATED_AT, fs });
+  if (!(await outcome.then(() => linked, () => linked))) {
+    t.skip('junctions cannot be made here');
+    return;
+  }
+  await assertRootInRun(outcome);
+  assert.deepEqual(listing(run.runDir), before);
+});
+
+test('T-014.1: a station run folder swapped for a link into the run just before the staging open is refused, and no staging file is left in the run', async (t) => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  mkdirSync(stationRunDir, { recursive: true });
+  const before = listing(run.runDir);
+  let linked = null;
+  // The swap lands after the last root check and before the create (the known limit, DRS#22): the staging file is
+  // created through the link, in the run, and must be removed by its identity once the next check refuses.
+  const fs = {
+    async open(path, flags) {
+      if (path.endsWith('.tmp') && linked === null) linked = swapIntoRun(stationRunDir, run.runDir);
+      return open(path, flags);
     },
     rename,
   };
@@ -481,9 +521,9 @@ test('T-010.3: a lock whose body another writer replaced while this one wrote is
   const { run, station, stationRunDir } = await runWithUserEvents();
   const lockPath = join(stationRunDir, `${STATION_MARKERS_FILE}.lock`);
   const fs = {
-    async writeFile(path, ...rest) {
-      writeFileSync(lockPath, FOREIGN_LOCK);
-      return writeFileAsync(path, ...rest);
+    async open(path, flags) {
+      if (path.endsWith('.tmp')) writeFileSync(lockPath, FOREIGN_LOCK);
+      return open(path, flags);
     },
     rename,
   };
@@ -548,6 +588,47 @@ test('T-010.3: with no handle identity, an empty decoy lock in place of ours sur
   await assert.rejects(addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'lost', createdAt: CREATED_AT, fs }), { code: 'ENOSPC' });
   assert.equal(existsSync(lockPath), true, 'the empty decoy lock survives');
   assert.equal(readFileSync(lockPath, 'utf8'), '');
+});
+
+test('T-010.3: a lock body replaced in place (same file identity) before a write or close failure leaves the foreign lock', async () => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'kept', createdAt: CREATED_AT });
+  const lockPath = join(stationRunDir, `${STATION_MARKERS_FILE}.lock`);
+  const cases = {
+    'the write fails': (handle) => ({
+      async writeFile(body) {
+        await handle.writeFile(body);
+        writeFileSync(lockPath, FOREIGN_LOCK);
+        throw failing('EIO');
+      },
+      close: () => handle.close(),
+    }),
+    'the close fails': (handle) => ({
+      writeFile: (body) => handle.writeFile(body),
+      async close() {
+        await handle.close().catch(() => {});
+        writeFileSync(lockPath, FOREIGN_LOCK);
+        throw failing('EIO');
+      },
+    }),
+  };
+  for (const [label, wrap] of Object.entries(cases)) {
+    let identity = null;
+    const fs = {
+      rename,
+      async open(path, flags) {
+        const handle = await open(path, flags);
+        if (!path.endsWith('.lock')) return handle;
+        identity = await handle.stat({ bigint: true });
+        return { stat: (options) => handle.stat(options), ...wrap(handle) };
+      },
+    };
+    await assert.rejects(addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'lost', createdAt: CREATED_AT, fs }), { code: 'EIO' }, label);
+    const now = statSync(lockPath, { bigint: true });
+    assert.ok(now.ino === identity.ino && now.dev === identity.dev, `${label}: the replacement kept the file identity`);
+    assert.equal(readFileSync(lockPath, 'utf8'), FOREIGN_LOCK, `${label}: the foreign body is not ours, so the lock stays`);
+    rmSync(lockPath);
+  }
 });
 
 test('T-010.3: a lock another writer put in place while ours was being written is left alone when our write fails', async () => {

@@ -74,10 +74,14 @@ a list of start and end positions
   and its lock are path-based (DRS-REQ-014). A swap of the station run folder
   for a link into the run between the last root check and a path-based create
   can briefly put a lock or staging file inside the run folder. The write is
-  then refused with `root-in-run` and the file is removed, but a crash in that
-  window leaves it there. A strict fix needs handle-relative creation through a
-  native helper (`NtCreateFile` relative to a verified directory handle, or
-  `openat` with `O_NOFOLLOW`); a follow-up issue tracks it.
+  then refused with `root-in-run`, and the file is removed only while its path
+  still names the file this writer created (same dev and ino). The stray file
+  stays in the run if the writer crashes in that window, and also if the folder
+  is swapped back before the cleanup. Handle-relative creation through a native
+  helper (`NtCreateFile` relative to a verified directory handle, or `openat`
+  with `O_NOFOLLOW`) fixes both;
+  [DRS#22](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/22)
+  tracks it.
 
 ## Alternatives
 
