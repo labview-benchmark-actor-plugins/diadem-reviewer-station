@@ -8,8 +8,9 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   or a file named capture.json or ring.json;
 - a path, or a file's content, holding a full LBA run folder name:
   ``run-`` followed by a UUID (8-4-4-4-12 hex digits, any case). Content is read
-  as text by its byte order mark or as UTF-8; content with no mark is also
-  searched as raw bytes and as UTF-16 and UTF-32 text, so a NUL byte hides nothing.
+  as text by its byte order mark or as UTF-8; every file but APPROVED.md is also
+  searched as raw bytes and with every NUL byte removed, so neither a NUL byte nor
+  UTF-16 or UTF-32 text at any alignment hides a run folder name.
   test/fixtures/APPROVED.md itself must be UTF-8 text with no NUL byte.
 
 Exit 0 with a one-line summary when clean; exit 1 with one line per finding;
@@ -37,7 +38,6 @@ APPROVAL_LINK = re.compile(
 URL = re.compile(r"https?://[^\s<>()\[\]]+")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 RUN_UUID_BYTES = re.compile(RUN_UUID.pattern.encode("ascii"), re.IGNORECASE)
-UNMARKED_ENCODINGS = ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be")
 # UTF-32 comes first: the UTF-32 LE mark begins with the UTF-16 LE mark.
 BOMS = (
     (codecs.BOM_UTF32_LE, "utf-32-le"),
@@ -124,19 +124,20 @@ def plain_utf8(data: bytes) -> str | None:
         return None
 
 
-def decode_text(data: bytes) -> tuple[str, bool]:
-    """Decode by the byte order mark, else as UTF-8; return (text, whether a mark was found)."""
+def decode_text(data: bytes) -> str:
+    """Decode by the byte order mark, else as UTF-8."""
     for bom, encoding in BOMS:
         if data.startswith(bom):
-            return data[len(bom):].decode(encoding, "replace"), True
-    return data.decode("utf-8", "replace"), False
+            return data[len(bom):].decode(encoding, "replace")
+    return data.decode("utf-8", "replace")
 
 
 def hidden_run_name(data: bytes) -> bool:
-    """Search bytes with no byte order mark as raw bytes and as UTF-16 and UTF-32 text without a mark."""
-    if RUN_UUID_BYTES.search(data):
-        return True
-    return any(RUN_UUID.search(data.decode(encoding, "ignore")) for encoding in UNMARKED_ENCODINGS)
+    """Search the raw bytes, and the bytes with every NUL removed.
+
+    Removing the NULs exposes an ASCII run folder name in UTF-16 or UTF-32 text at any alignment and byte order.
+    """
+    return bool(RUN_UUID_BYTES.search(data) or RUN_UUID_BYTES.search(data.replace(b"\0", b"")))
 
 
 def content_findings(root: Path, path: str, masks: dict[int, str]) -> list[str]:
@@ -152,9 +153,8 @@ def content_findings(root: Path, path: str, masks: dict[int, str]) -> list[str]:
         text = plain_utf8(data)
         if text is None:
             return [f"{path}: refused: the approval list must be UTF-8 text with no NUL byte"]
-        marked = True  # plain UTF-8: the line scan below sees all of it
     else:
-        text, marked = decode_text(data)
+        text = decode_text(data)
     lines = [
         str(number)
         for number, line in enumerate(text.splitlines(), 1)
@@ -162,8 +162,9 @@ def content_findings(root: Path, path: str, masks: dict[int, str]) -> list[str]:
     ]
     if lines:
         return [f"{path}: text holds a run folder name with a UUID (line {', '.join(lines)})"]
-    if not marked and hidden_run_name(data):
-        return [f"{path}: content holds a run folder name with a UUID (raw bytes or UTF-16/UTF-32 text)"]
+    # APPROVED.md is plain UTF-8, fully seen by the line scan; a byte search would ignore its masks.
+    if path != APPROVED_PATH and hidden_run_name(data):
+        return [f"{path}: content holds a run folder name with a UUID (in its raw bytes or with its NUL bytes removed)"]
     return []
 
 

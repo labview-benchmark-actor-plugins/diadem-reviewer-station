@@ -175,6 +175,10 @@ class DataBoundaryCheckTest(unittest.TestCase):
             "exports/utf-16be-no-bom.txt": f"Captured in {RUN_NAME}.\n".encode("utf-16-be"),
             "exports/utf-32le-no-bom.txt": f"Captured in {RUN_NAME}.\n".encode("utf-32-le"),
             "exports/utf-32be-no-bom.txt": f"Captured in {RUN_NAME}.\n".encode("utf-32-be"),
+            "exports/bom16le-ascii.txt": codecs.BOM_UTF16_LE + f"Captured in {RUN_NAME}.\n".encode("ascii"),
+            "exports/bom16be-ascii.txt": codecs.BOM_UTF16_BE + f"Captured in {RUN_NAME}.\n".encode("ascii"),
+            "exports/bom32le-ascii.txt": codecs.BOM_UTF32_LE + f"Captured in {RUN_NAME}.\n".encode("ascii"),
+            "exports/offset-utf-16le.txt": b"\x01" + f"Captured in {RUN_NAME}.\n".encode("utf-16-le"),
         }
         for path, data in cases.items():
             with self.subTest(path=path):
