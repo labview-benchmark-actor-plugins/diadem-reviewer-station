@@ -300,6 +300,30 @@ class DataBoundaryCheckTest(unittest.TestCase):
                 self.assertIn(f"FAIL: {APPROVED}: refused: APPROVED.md must not contain {reason}", result.stdout)
                 self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
 
+    def test_fences_follow_github(self) -> None:
+        # Rendered with `gh api markdown -f mode=gfm`: only the last case shows the table outside a code block.
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        fence = "`" * 3
+        table = f"| Path | Approval link | Description |\n| --- | --- | --- |\n| `{path}` | {VALID_LINK} | x |\n"
+        head = "# Approved fixtures\n\n"
+        for name, text in {
+            "info string with a backtick, then a real fence": f"{head}{fence}text`\n{fence}\n\n{table}",
+            "inside a fence: a backtick run with a backtick later": f"{head}{fence}text\n{fence} `x`\n{fence}\n\n{table}",
+        }.items():
+            with self.subTest(case=name):
+                self.commit(repo, {APPROVED: text.encode()}, name)
+                result = run_check(repo)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"FAIL: {APPROVED}: refused: APPROVED.md has an invalid code fence", result.stdout)
+                self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
+        with self.subTest(case="closing-looking line with trailing text stays inside the fence"):
+            self.commit(repo, {APPROVED: f"{head}{fence}text\n{fence} x\n\n{table}{fence}\n".encode()}, "open")
+            self.assert_fails_naming(repo, path)
+        with self.subTest(case="closing-looking line with trailing text, then a real close"):
+            self.commit(repo, {APPROVED: f"{head}{fence}text\n{fence} x\n{fence}\n\n{table}".encode()}, "closed")
+            self.assert_passes(repo)
+
     def test_a_symlink_target_in_the_index_is_scanned(self) -> None:
         repo = self.make_repo({})
         cases = {
