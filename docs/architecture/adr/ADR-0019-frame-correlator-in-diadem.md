@@ -68,13 +68,20 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
 | `PrevWrittenRow` | int32 | The last written row whose instant is strictly before `ShownRow`'s instant, or 0 when there is none or `ShownRow` is 0. |
 | `NextWrittenRow` | int32 | Of the written rows whose instant is strictly after this row's instant, the last at the earliest such instant, or 0 when there is none. |
 | `Gap` | int32 | 1 when the row is unwritten, or when it is written and its `Interval_s` is above twice the group property `interval_median_s`; otherwise 0. On a written row it is 0 when `Interval_s` or the median is NaN. |
-| `DettCount`, `VisaCount`, `MarkerCount` | int32 | On a written row, the number of rows of `DettEvents`, `VisaCalls` and `Markers` in its window. On an unwritten row the value is -1 regardless of inputs; on a written row an absent input gives 0. |
+| `DettCount`, `VisaCount`, `MarkerCount` | int32 | On a written row, the number of rows of `DettEvents`, `VisaCalls` and `Markers` in its window, or 0 when the window is empty or the input is absent. On an unwritten row the value is -1 regardless of inputs. |
 | `FirstDettRow`, `FirstVisaRow`, `FirstMarkerRow` | int32 | On a written row, the first row of that window in its group, or 0 when the window is empty or the input is absent. On an unwritten row the value is 0 regardless of inputs. |
 
-   A written row's window starts at its instant and ends just before its
-   `NextWrittenRow`'s instant. When `NextWrittenRow` is 0, the window has no
-   end and includes every later row. Rows before the first written frame are
-   in no window.
+   Only the last written row at each instant owns a window; it is the row
+   `ShownRow` and `DrsFrameRows` pick on a tie. Its window starts at its
+   instant and ends just before its `NextWrittenRow`'s instant. When
+   `NextWrittenRow` is 0, the window has no end and includes every later row.
+   An earlier written row at that instant has an empty window, so its counts
+   and first rows are all 0, not -1 (which means unwritten). The cursor never
+   reads these rows because `ShownRow` never points at them. `PrevWrittenRow`
+   and `NextWrittenRow` retain their strictly earlier and strictly later
+   instant rules for stepping. Every `DettEvents`, `VisaCalls` and `Markers`
+   row at or after the first written instant is counted in exactly one window;
+   rows before the first written instant are in no window.
 
    Setting the cursor to `PrevWrittenRow`'s `Time_s` or `NextWrittenRow`'s
    `Time_s`, when the value is nonzero, makes `DrsFrameRows` show that row.
