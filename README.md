@@ -24,6 +24,10 @@ reads the 64-bit `DIAdem.ToCommand` registration, the registered executable's PE
 architecture and product version. It never creates an automation object, starts
 DIAdem or reads a license. Other platforms and absent or unsupported registrations
 return `available: false` with a fix hint; unreadable metadata rejects explicitly.
+The probe selects `RemoteSigned` for its child PowerShell process only. It changes
+no user or machine policy and does not unblock downloaded files or override Group
+Policy. A policy that prevents the probe remains an explicit refusal; see
+[Microsoft's execution-policy scope and precedence](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1#execution-policy-scope-and-precedence).
 The live launcher's use of this guard remains part of DRS-REQ-018.
 
 ## Converter

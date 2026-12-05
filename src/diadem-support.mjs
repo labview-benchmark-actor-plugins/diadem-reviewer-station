@@ -9,7 +9,9 @@ const execute = promisify(execFile);
 
 async function readWindowsRegistration() {
   const script = fileURLToPath(new URL('../tools/diadem-registration.ps1', import.meta.url));
-  const { stdout } = await execute('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', script], {
+  const { stdout } = await execute('powershell.exe', [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script,
+  ], {
     encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024,
   });
   return JSON.parse(stdout.replace(/^\uFEFF/, ''));

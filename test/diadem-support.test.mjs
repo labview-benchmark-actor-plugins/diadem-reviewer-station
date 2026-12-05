@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import manifest from '../diadem-support.json' with { type: 'json' };
 import { detectDIAdem, validateDIAdemSupport } from '../src/diadem-support.mjs';
 
 const registration = { productVersion: '26.8.0f10135', bitness: 64, executable: 'C:\\NI\\DIAdem.exe' };
+const execute = promisify(execFile);
+
+test('T-019: the bundled probe runs in a child of a Restricted session without requiring DIAdem', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  const env = { ...process.env, PSExecutionPolicyPreference: 'Restricted' };
+  const moduleUrl = new URL('../src/diadem-support.mjs', import.meta.url).href;
+  const code = `const { detectDIAdem } = await import(${JSON.stringify(moduleUrl)}); `
+    + 'const result = await detectDIAdem(); if (typeof result.available !== "boolean") throw new Error("Invalid detection result");';
+  await execute(process.execPath, ['--input-type=module', '--eval', code], {
+    env, windowsHide: true, timeout: 20_000,
+  });
+});
 
 test('T-019: a verified 64-bit product version is admitted using registration metadata only', async () => {
   let reads = 0;
