@@ -173,3 +173,40 @@ test('readDettFile reads a .det at exactly the limit', async () => {
   await readDettFile(det, { dettMaxMib: KIB_AS_MIB, reader: (bytes) => { seen = bytes.length; return {}; } });
   assert.equal(seen, 1024);
 });
+
+test('readDettFile reads the .det into one buffer of its size and decodes a view of it, with no second copy', async () => {
+  const det = workFile('one-buffer.det', 3000);
+  const targets = new Set();
+  const fs = {
+    stat,
+    open: async (...args) => {
+      const handle = await open(...args);
+      return {
+        read: (buffer, offset, length, position) => {
+          if (length > 1) targets.add(buffer);
+          return handle.read(buffer, offset, length, position);
+        },
+        close: () => handle.close(),
+      };
+    },
+  };
+  let seen = null;
+  await readDettFile(det, { reader: (bytes) => { seen = bytes; return {}; }, fs });
+  assert.equal(targets.size, 1, 'one read buffer');
+  const [target] = targets;
+  assert.equal(target.length, 3000, 'sized from stat');
+  assert.equal(seen.length, 3000);
+  assert.equal(seen.buffer, target.buffer, 'the reader gets a view of the read buffer');
+  assert.equal(seen.byteOffset, target.byteOffset);
+});
+
+test('readDettFile reads all of a .det that is longer than stat said but within the limit', async () => {
+  mkdirSync(WORK, { recursive: true });
+  const det = join(WORK, 'longer.det');
+  const content = Buffer.from(Array.from({ length: 3000 }, (_, k) => k % 251));
+  writeFileSync(det, content);
+  let seen = null;
+  const fs = { stat: async (path) => ({ ...(await stat(path)), size: 100 }), open };
+  await readDettFile(det, { reader: (bytes) => { seen = Buffer.from(bytes); return {}; }, fs });
+  assert.ok(seen.equals(content));
+});
