@@ -6,7 +6,9 @@ import hashlib
 import io
 import json
 import re
+import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -74,9 +76,25 @@ def package_release(root: Path, commit: str, out: Path) -> Path:
 
     metadata = json.loads(files["package.json"])
     version = metadata.get("version") if isinstance(metadata, dict) else None
-    if not isinstance(version, str) or version == "0.0.0" or not re.fullmatch(r"\d+\.\d+\.\d+", version, re.ASCII):
+    if (not isinstance(version, str) or version == "0.0.0"
+            or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version)):
         raise ValueError("Set package.json to the intended stable release version.")
     name = f"diadem-reviewer-station-v{version}.zip"
+
+    with tempfile.TemporaryDirectory(prefix="drs-release-validation-") as directory:
+        for path, data in files.items():
+            target = Path(directory) / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        validation = subprocess.run(
+            ["node", "--input-type=module", "--eval",
+             "import { validateDIAdemSupport } from './src/diadem-support.mjs'; "
+             "import support from './diadem-support.json' with { type: 'json' }; "
+             "validateDIAdemSupport(support);"],
+            cwd=directory, capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,
+        )
+        if validation.returncode:
+            raise ValueError(f"The release commit's support manifest failed runtime validation: {validation.stderr.strip()}")
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -110,7 +128,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         target = package_release(Path(__file__).resolve().parents[1], args.commit, args.out)
-    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         print(f"DRS release packaging refused: {' '.join(str(error).splitlines())}", file=sys.stderr)
         return 1
     print(f"DRS release candidate: {target.name} and SHA256SUMS")

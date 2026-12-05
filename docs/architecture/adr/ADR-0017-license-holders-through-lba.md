@@ -56,6 +56,8 @@
      ZIP entries are regular files at repository-relative paths, without an enclosing directory.
      `SHA256SUMS` has one LF-terminated line: lowercase SHA-256, two spaces, and the ZIP name.
      The builder reads an explicit runtime allowlist from the selected commit, never the working tree.
+     Python and the station's supported Node.js are required: before writing the archive, the builder runs
+     that commit's support-manifest validator against that commit's manifest and schema in a temporary directory.
      If a required entrypoint or dependency is not yet committed, packaging must wait for it.
    - LBA pins one release by version and SHA-256 (LBA ADR-0097).
    - A station release never waits on LBA, and no LBA release gate needs

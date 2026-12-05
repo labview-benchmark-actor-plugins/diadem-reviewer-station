@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 
 try {
     $classes = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
@@ -50,7 +52,7 @@ try {
         productVersion = $version.ProductVersion
         bitness = $bitness
     } | ConvertTo-Json -Compress
-} catch [IO.IOException], [UnauthorizedAccessException], [Security.SecurityException], [ArgumentException], [ComponentModel.Win32Exception] {
+} catch [IO.IOException], [IO.InvalidDataException], [UnauthorizedAccessException], [Security.SecurityException], [ArgumentException], [ComponentModel.Win32Exception] {
     $cause = $_.Exception.Message -replace '[\r\n]+', ' '
     [Console]::Error.WriteLine("Cannot read DIAdem registration metadata: $cause Repair the 64-bit DIAdem installation and retry.")
     exit 1
