@@ -33,7 +33,7 @@ export function checkWebApproval(run) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const session = `web-approval-${randomUUID()}`;
+  const session = process.env.WEB_APPROVAL_SESSION || `web-approval-${randomUUID()}`;
   const run = (args) => execFileSync('agent-browser', [
     '--session', session, '--allowed-domains', 'github.com', ...args,
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });

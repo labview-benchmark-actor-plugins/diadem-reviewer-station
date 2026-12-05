@@ -75,7 +75,10 @@ export function verifyApproval(t, name, value, { kind = 'json' } = {}) {
   const approved = join(APPROVALS, `${name}.approved.${ext}`);
   const received = join(APPROVALS, `${name}.received.${ext}`);
   let text = kind === 'json' ? encodeJson(value) : value.replace(/\r\n?/g, '\n').replace(/\n?$/, '\n');
-  if (kind === 'web-text') text = text.replace(/(\[|, )ref=e\d+(?=, |\])/g, '$1ref');
+  if (kind === 'web-text') {
+    text = text.replace(/\[[^\]\n]*\](?= hint=|$)/gm,
+      (attributes) => attributes.replace(/(\[|, )ref=e\d+(?=, |\])/g, '$1ref'));
+  }
   const expected = existsSync(approved) ? readFileSync(approved, 'utf8') : null;
   if (expected === text) {
     rmSync(received, { force: true });

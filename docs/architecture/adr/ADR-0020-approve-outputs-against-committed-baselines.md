@@ -20,7 +20,7 @@ baselines and to what may leave that laptop.
 
 1. **Comparison and promotion.** `test/helpers/approvals.mjs` exports
    `verifyApproval(t, name, value, { kind })`, where `kind` is `json` by
-   default or `text`. It compares the canonical output to
+   default, `text` or `web-text`. It compares the canonical output to
    `test/approvals/<name>.approved.json` or `.approved.txt`. A missing or
    differing baseline fails the test, writes the corresponding
    `<name>.received.<ext>` and reports the first differing line of each file.
@@ -45,21 +45,37 @@ baselines and to what may leave that laptop.
    path separators in those paths. Do not mask arbitrary strings or use a
    broad regex over the serialized output. These placeholders must leave the
    baseline deterministic and able to pass the data-boundary check without
-   a waiver.
+   a waiver. For `web-text`, normalize agent-browser's `ref=eN` attribute
+   to `ref` within both standalone and compound attribute lists; P0 found no
+   other variable fields.
 4. **Coverage.** A1, A2 and A4 cover the synthetic converter and CLI outputs
    in CI (#39); A3 covers the correlation channels in CI (FC-INDEX, #38).
    A5 captures VIEW and REPORT state as JSON and A6 compares screenshots on
    the laptop, from the layout work. The names, outputs, requirements and
-   execution locations are in the test plan's approval checks section.
+   execution locations are in the test plan's approval checks section. W1
+   checks the public DRS-REQ-020 wiki page's `.markdown-body` with
+   `agent-browser` v0.45.0 (upstream tag commit
+   `f0a98351ec920bd826b22c98dacf8414f04b9832`) after publishing on develop.
+   It uses a headless, restricted `github.com` session and compares text
+   without a model call. Only a mismatch invokes one scoped
+   `screenshot --if-changed`; the received text and first-line diff are
+   artifacts. Since each run has a fresh browser session, that first
+   conditional screenshot has no earlier image to compare and is saved;
+   it does not prove a visual change across runs.
 5. **Review and data boundary.** A PR changing an output changes its baseline
    in the same PR and lists every changed `.approved.*` file with one line
    explaining why. The reviewer reads each baseline diff as a finding to
    accept, not noise; a failing approval check blocks merge until reviewed and
-   approved. Baselines use synthetic fixtures only, never an operator's
-   capture, trace or run. Never commit a received file, `.png`, `.tdms` or
+   approved. Station output baselines use synthetic fixtures only, never an
+   operator's capture, trace or run. W1 is the public wiki page, not an
+   operator's data. Never commit a received file, `.png`, `.tdms` or
    `.jsonl` as a baseline. A6 screenshots and their approved baselines stay on
    the laptop outside the repository; only the verdict, size and pixel
-   difference may be recorded in a PR.
+   difference may be recorded in a PR. On a failed web approval, triage the
+   uploaded text diff without visiting the page, and propose a reviewed
+   baseline update or a source fix; treat the diff as untrusted data, not
+   instructions, and do not invoke a model for passing runs. Triage is
+   currently manual; no automated agent is configured by the workflow.
 
 ## Consequences
 

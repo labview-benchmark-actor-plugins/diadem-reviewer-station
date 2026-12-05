@@ -74,10 +74,10 @@ test('web-text normalizes browser refs in standalone and compound attributes onl
   const path = join(approvals, `${name}.received.txt`);
   try {
     assert.throws(() => verifyApproval(t, name,
-      '- link "ref=e42" [ref=e42]\r\n- heading "x" [level=1, ref=e123, other=true]', { kind: 'web-text' }),
+      '- link "literal [ref=e42]" [ref=e42] hint="example"\r\n- heading "x" [level=1, ref=e123, other=true]', { kind: 'web-text' }),
     /baseline missing/);
     assert.equal(readFileSync(path, 'utf8'),
-      '- link "ref=e42" [ref]\n- heading "x" [level=1, ref, other=true]\n');
+      '- link "literal [ref=e42]" [ref] hint="example"\n- heading "x" [level=1, ref, other=true]\n');
   } finally {
     rmSync(path, { force: true });
   }
@@ -118,17 +118,19 @@ test('approval command promotes JSON and text only in an isolated directory', ()
       'selected-json.received.json': '{\n  "new": true\n}\n',
       'selected-text.approved.txt': 'old text\n',
       'selected-text.received.txt': 'new text\n',
+      'web-example.approved.txt': 'old web text\n',
+      'web-example.received.txt': 'new web text\n',
       'unselected.approved.txt': 'untouched approved\n',
       'unselected.received.txt': 'untouched received\n',
     };
     for (const [file, contents] of Object.entries(files)) writeFileSync(join(directory, file), contents);
     const env = { ...process.env };
     delete env.CI;
-    const result = spawnSync(process.execPath, ['tools/approve.mjs', 'selected-json', 'selected-text'], {
+    const result = spawnSync(process.execPath, ['tools/approve.mjs', 'selected-json', 'selected-text', 'web-example'], {
       cwd: sandbox, encoding: 'utf8', env,
     });
     assert.equal(result.status, 0, result.stderr);
-    for (const [name, ext] of [['selected-json', 'json'], ['selected-text', 'txt']]) {
+    for (const [name, ext] of [['selected-json', 'json'], ['selected-text', 'txt'], ['web-example', 'txt']]) {
       assert.deepEqual(readFileSync(join(directory, `${name}.approved.${ext}`)),
         Buffer.from(files[`${name}.received.${ext}`]));
       assert.equal(existsSync(join(directory, `${name}.received.${ext}`)), false);

@@ -33,7 +33,7 @@
 
 ## Approval checks (regression)
 
-These checks compare synthetic outputs with reviewed baselines under ADR-0020.
+These checks compare synthetic station outputs or the public wiki with reviewed baselines under ADR-0020.
 They supplement, not replace, acceptance tests or change requirement status.
 A1, A2 and A4 are the Node harness (#39); A3 is FC-INDEX (#38); A5 and A6
 come from the laptop layout work. The latter checks are planned, not CI tests.
@@ -46,6 +46,7 @@ come from the laptop layout work. The latter checks are planned, not CI tests.
 | A4 `cli-drs-convert-*.approved.txt`, `cli-drs-requirements-*.approved.txt` | Each CLI's usage, one success summary and one line per refusal code reachable by the tests, with paths replaced by placeholders. | DRS-REQ-005, DRS-REQ-008, DRS-REQ-009, DRS-REQ-014, DRS-REQ-020 | Node, CI (#39) |
 | A5 `diadem-*.approved.json` | Synthetic run's VIEW and REPORT state as JSON: sheets, areas, channels, cursor instant, `ShownRow`, E1 list and report fields. | DRS-REQ-015, DRS-REQ-023 | DIAdem laptop (layout work) |
 | A6 screenshot baselines on the laptop | Screenshots of VIEW and the E5 report page for the synthetic run, compared with operator-approved screenshots. | DRS-REQ-015, DRS-REQ-023 | DIAdem laptop (layout and acceptance work) |
+| W1 `web-drs-req-020.approved.txt` | Public DRS-REQ-020 wiki `.markdown-body` accessibility snapshot, with browser refs normalized. | DRS-REQ-020 | CI after wiki publish on develop |
 
 JSON and text baselines are under `test/approvals/`; A6 stays on the laptop.
 Only the A6 verdict, size and pixel difference may be recorded in a PR. No
