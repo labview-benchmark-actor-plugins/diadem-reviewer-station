@@ -5,3 +5,4 @@ node_modules/
 test/.work/
 # Scratch folders of the converter tests (synthetic runs, run.tdms); each is removed after its test file.
 test/.runs/
+test/approvals/*.received.*

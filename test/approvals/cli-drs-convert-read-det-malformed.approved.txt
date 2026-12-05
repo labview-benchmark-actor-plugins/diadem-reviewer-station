@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: bad-header at byte 9: format version 0.0, not 1.0

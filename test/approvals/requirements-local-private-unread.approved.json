@@ -1,0 +1,239 @@
+{
+  "groups": {
+    "owner/private": {
+      "channels": {
+        "ApiID": {
+          "length": 1,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": [
+            "PRIVATE-API"
+          ]
+        },
+        "Kind": {
+          "length": 1,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": [
+            "library"
+          ]
+        },
+        "Label": {
+          "length": 1,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": [
+            "heuristic"
+          ]
+        },
+        "Level": {
+          "length": 1,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": [
+            "L1"
+          ]
+        },
+        "Name": {
+          "length": 1,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": [
+            ""
+          ]
+        },
+        "Normalized": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "ReqID": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "Status": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "TestIDs": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        }
+      },
+      "properties": {
+        "alw_conclusion": "none",
+        "ci_check_runs": 0,
+        "ci_state": "none",
+        "commit": "2222222222222222222222222222222222222222222222222222222222222222",
+        "count_L0": 0,
+        "count_L1": 1,
+        "count_L2": 0,
+        "count_L3": 0,
+        "count_L4": 0,
+        "label": "heuristic",
+        "level": "L1",
+        "level_reason": "",
+        "repository": "owner/private",
+        "state": "read",
+        "state_reason": "",
+        "visibility": "private"
+      },
+      "propertyTypes": {
+        "alw_conclusion": "string",
+        "ci_check_runs": "float64",
+        "ci_state": "string",
+        "commit": "string",
+        "count_L0": "float64",
+        "count_L1": "float64",
+        "count_L2": "float64",
+        "count_L3": "float64",
+        "count_L4": "float64",
+        "label": "string",
+        "level": "string",
+        "level_reason": "string",
+        "repository": "string",
+        "state": "string",
+        "state_reason": "string",
+        "visibility": "string"
+      }
+    },
+    "owner/unread": {
+      "channels": {
+        "ApiID": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "Kind": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "Label": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "Level": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "Name": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "Normalized": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "ReqID": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "Status": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        },
+        "TestIDs": {
+          "length": 0,
+          "properties": {},
+          "propertyTypes": {},
+          "type": "string",
+          "values": []
+        }
+      },
+      "properties": {
+        "alw_conclusion": "unknown",
+        "ci_check_runs": 0,
+        "ci_state": "unknown",
+        "commit": "",
+        "count_L0": 0,
+        "count_L1": 0,
+        "count_L2": 0,
+        "count_L3": 0,
+        "count_L4": 0,
+        "label": "heuristic",
+        "level": "UNKNOWN",
+        "level_reason": "Repository could not be read",
+        "repository": "owner/unread",
+        "state": "unknown",
+        "state_reason": "Repository could not be read",
+        "visibility": "public"
+      },
+      "propertyTypes": {
+        "alw_conclusion": "string",
+        "ci_check_runs": "float64",
+        "ci_state": "string",
+        "commit": "string",
+        "count_L0": "float64",
+        "count_L1": "float64",
+        "count_L2": "float64",
+        "count_L3": "float64",
+        "count_L4": "float64",
+        "label": "string",
+        "level": "string",
+        "level_reason": "string",
+        "repository": "string",
+        "state": "string",
+        "state_reason": "string",
+        "visibility": "string"
+      }
+    }
+  },
+  "properties": {
+    "builder_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "builder_repository": "owner/ecosystem",
+    "built_at": "2026-12-05T13:00:00Z",
+    "schema": "ecosystem-requirements@1",
+    "scope": "local",
+    "snapshot_sha256": "30f03eceee267ee603b8f8d9ebef1a7026787d00b4a8d59e32019e5de484188f"
+  },
+  "propertyTypes": {
+    "builder_commit": "string",
+    "builder_repository": "string",
+    "built_at": "string",
+    "schema": "string",
+    "scope": "string",
+    "snapshot_sha256": "string"
+  },
+  "segments": 1,
+  "toc": 14,
+  "version": 4713
+}

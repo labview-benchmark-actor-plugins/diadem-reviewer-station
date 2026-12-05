@@ -24,3 +24,7 @@ vendor/lba-dett/*.mjs -text
 vendor/ecosystem-requirements/*.json -text
 # The CLI starts with a #! line, so it checks out with LF on every platform.
 bin/** text eol=lf
+# Approved output is compared byte-for-byte on every platform.
+test/approvals/*.approved.* text eol=lf
+# Requirements outputs include a digest of the fixture's exact bytes.
+test/fixtures/requirements/*.json text eol=lf

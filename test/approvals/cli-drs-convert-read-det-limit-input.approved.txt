@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: <work>/invented.det: the DETT reader refused the trace with limit-input (2048 bytes); the limit is 0.0009765625 MiB (1024 bytes). Either record the trace again with Maximum Events at most 1,000,000 (ADR-0014), or pass --dett-max-mib with a higher limit.

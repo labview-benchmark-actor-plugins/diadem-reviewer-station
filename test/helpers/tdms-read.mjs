@@ -3,9 +3,10 @@
 // It reads every segment of a little-endian, non-interleaved file whose segments each carry a new object list, which
 // is what the station writes, and refuses anything else.
 //
-// readTdms(bytes) gives { version, segments, properties, groups }, where groups is a Map of name to
-// { properties, channels: Map of name to { type, properties, values } }. A timestamp is { seconds, fraction } (i64
-// seconds since 1904-01-01 UTC, u64 fractions of 2^-64 s); tdmsTimeToUnixSeconds turns it into a number.
+// readTdms(bytes) gives { version, segments, properties, propertyTypes, groups }, where groups is a Map of name to
+// { properties, propertyTypes, channels: Map of name to { type, properties, propertyTypes, values } }.
+// propertyTypes maps property names to their TDMS type without changing the property values. A timestamp is
+// { seconds, fraction } (i64 seconds since 1904-01-01 UTC, u64 fractions of 2^-64 s).
 
 const TYPE_NAMES = {
   1: 'int8', 2: 'int16', 3: 'int32', 4: 'int64', 5: 'uint8', 6: 'uint16', 7: 'uint32', 8: 'uint64',
@@ -100,9 +101,9 @@ export function splitPath(path) {
 /** Read a whole TDMS file. */
 export function readTdms(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  const file = { version: null, toc: null, segments: 0, properties: {}, groups: new Map() };
+  const file = { version: null, toc: null, segments: 0, properties: {}, propertyTypes: {}, groups: new Map() };
   const group = (name) => {
-    if (!file.groups.has(name)) file.groups.set(name, { properties: {}, channels: new Map() });
+    if (!file.groups.has(name)) file.groups.set(name, { properties: {}, propertyTypes: {}, channels: new Map() });
     return file.groups.get(name);
   };
   let segmentStart = 0;
@@ -143,21 +144,24 @@ export function readTdms(input) {
         index = { type, values, totalBytes };
       }
       const properties = {};
+      const propertyTypes = {};
       const propertyCount = meta.u32();
       for (let p = 0; p < propertyCount; p += 1) {
         const name = meta.string();
         const type = typeName(meta.u32());
         properties[name] = meta.scalar(type);
+        propertyTypes[name] = type;
       }
       let target;
       if (names.length === 0) target = file;
       else if (names.length === 1) target = group(names[0]);
       else {
         const g = group(names[0]);
-        if (!g.channels.has(names[1])) g.channels.set(names[1], { type: null, properties: {}, values: [] });
+        if (!g.channels.has(names[1])) g.channels.set(names[1], { type: null, properties: {}, propertyTypes: {}, values: [] });
         target = g.channels.get(names[1]);
       }
       Object.assign(target.properties, properties);
+      Object.assign(target.propertyTypes, propertyTypes);
       if (index !== null) {
         if (names.length !== 2) throw new TdmsReadError(`${path}: raw data on a root or group`);
         if (target.type !== null && target.type !== index.type) throw new TdmsReadError(`${path}: type changes between segments`);

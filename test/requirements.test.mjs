@@ -8,6 +8,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { REQUIREMENTS_SNAPSHOT_MAX_BYTES, convertRequirements } from '../src/requirements.mjs';
 import { ConvertRefusal } from '../src/refusal.mjs';
+import { verifyApproval } from './helpers/approvals.mjs';
 import { readTdms } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -111,7 +112,7 @@ function assertSnapshotReadBack(snapshot, tdms, sourceBytes) {
 }
 
 for (const name of ['public.json', 'local-private-unread.json']) {
-  test(`T-020: ${name} converts and every TDMS property and channel reads back`, async () => {
+  test(`T-020: ${name} converts and every TDMS property and channel reads back`, async (t) => {
     const snapshotPath = fixture(name);
     const sourceBytes = readFileSync(snapshotPath);
     const snapshot = JSON.parse(sourceBytes);
@@ -122,7 +123,8 @@ for (const name of ['public.json', 'local-private-unread.json']) {
     assert.equal(result.tdmsPath, join(stationRoot, expectedDir, 'requirements.tdms'));
     assert.equal(result.bytes, readFileSync(result.tdmsPath).length);
     assert.equal(result.groups, snapshot.members.length);
-    assertSnapshotReadBack(snapshot, readTdms(readFileSync(result.tdmsPath)), sourceBytes);
+    const tdms = readTdms(readFileSync(result.tdmsPath));
+    assertSnapshotReadBack(snapshot, tdms, sourceBytes);
     assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
 
     const originalOutput = readFileSync(result.tdmsPath);
@@ -131,6 +133,7 @@ for (const name of ['public.json', 'local-private-unread.json']) {
     assert.equal(again.tdmsPath, result.tdmsPath);
     assert.deepEqual(readFileSync(again.tdmsPath), originalOutput);
     assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
+    await verifyApproval(t, `requirements-${name.slice(0, -'.json'.length)}`, tdms);
   });
 }
 
