@@ -496,7 +496,8 @@ test('T-010.3: a lock created whose body cannot be written is removed before the
   const { run, station, stationRunDir } = await runWithUserEvents();
   await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'kept', createdAt: CREATED_AT });
   const sidecar = readFileSync(join(stationRunDir, STATION_MARKERS_FILE));
-  // With the handle's identity known, and without it, after a part write (a prefix of the body).
+  // With the handle's identity known, the part-written lock is ours and is removed.
+  const lockPath = join(stationRunDir, `${STATION_MARKERS_FILE}.lock`);
   for (const withStat of [true, false]) {
     const fs = {
       writeFile: writeFileAsync,
@@ -514,9 +515,39 @@ test('T-010.3: a lock created whose body cannot be written is removed before the
       },
     };
     await assert.rejects(addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'lost', createdAt: CREATED_AT, fs }), { code: 'ENOSPC' });
-    assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], `no part-written lock is left (stat ${withStat})`);
+    if (withStat) {
+      assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], 'no part-written lock is left');
+    } else {
+      assert.equal(existsSync(lockPath), true, 'without the handle\'s identity nothing is proven ours, so the lock is left');
+      rmSync(lockPath);
+    }
     assert.deepEqual(readFileSync(join(stationRunDir, STATION_MARKERS_FILE)), sidecar);
   }
+});
+
+test('T-010.3: with no handle identity, an empty decoy lock in place of ours survives a failed lock write', async () => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'kept', createdAt: CREATED_AT });
+  const lockPath = join(stationRunDir, `${STATION_MARKERS_FILE}.lock`);
+  const fs = {
+    writeFile: writeFileAsync,
+    rename,
+    async open(path, flags) {
+      const handle = await open(path, flags);
+      return {
+        writeFile: async () => {
+          await handle.close();
+          rmSync(lockPath);
+          writeFileSync(lockPath, '');
+          throw failing('ENOSPC');
+        },
+        close: () => handle.close(),
+      };
+    },
+  };
+  await assert.rejects(addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'lost', createdAt: CREATED_AT, fs }), { code: 'ENOSPC' });
+  assert.equal(existsSync(lockPath), true, 'the empty decoy lock survives');
+  assert.equal(readFileSync(lockPath, 'utf8'), '');
 });
 
 test('T-010.3: a lock another writer put in place while ours was being written is left alone when our write fails', async () => {

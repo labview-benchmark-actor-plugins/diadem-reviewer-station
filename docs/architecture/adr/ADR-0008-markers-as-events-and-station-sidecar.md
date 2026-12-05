@@ -70,6 +70,14 @@ a list of start and end positions
 - A marker set in DIAdem is not seen by LBA's correlator. Bringing it back to
   LBA would be an LBA change (an import of `markers.station.json`), not a
   station write.
+- Known limit: the station root checks before writing `markers.station.json`
+  and its lock are path-based (DRS-REQ-014). A swap of the station run folder
+  for a link into the run between the last root check and a path-based create
+  can briefly put a lock or staging file inside the run folder. The write is
+  then refused with `root-in-run` and the file is removed, but a crash in that
+  window leaves it there. A strict fix needs handle-relative creation through a
+  native helper (`NtCreateFile` relative to a verified directory handle, or
+  `openat` with `O_NOFOLLOW`); a follow-up issue tracks it.
 
 ## Alternatives
 

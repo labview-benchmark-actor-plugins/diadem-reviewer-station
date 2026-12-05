@@ -46,11 +46,18 @@ later, as CI runs.
 - Station markers are written under an exclusive lock, `markers.station.json.lock` in the same folder, which holds
   the writer's pid, the time it was taken and a token. A writer that finds it waits about 2 s, then is refused with
   `busy`. The lock is removed when the write ends, also on failure, but a writer that was killed leaves it behind,
-  and no writer ever removes another's lock. The station root is checked again before each lock attempt, once the
+  and no writer ever removes another's lock. If the lock's body cannot be written, the lock is removed only when it
+  is provably the file this writer created (same file identity as its handle); otherwise it is left and must be
+  cleared by hand. The station root is checked again before each lock attempt, once the
   lock is held and before the rename, so a station run folder swapped for a link into a run during the wait is
   refused with `root-in-run`. To clear a stale lock, check that the pid it names is no longer
   running and that no other station is writing markers for that run, then delete
   `<dir>\run-<uuid>\markers.station.json.lock` by hand.
+- Known limit (residual race, ADR-0008): the checks are path-based, so a swap of the station run folder for a link
+  into the run between the last root check and a path-based create can briefly put a lock or staging file inside
+  the run folder. The write is then refused with `root-in-run` and the file is removed, but a crash in that window
+  leaves it there. A strict fix needs handle-relative creation through a native helper (`NtCreateFile` relative to
+  a verified directory handle, or `openat` with `O_NOFOLLOW`); a follow-up issue tracks it.
 - `src/tdms-writer.mjs`: a TDMS 2.0 writer in one segment, with no dependencies.
 - `src/synthetic-run.mjs`: the synthetic run generator of
   [ADR-0015](docs/architecture/adr/ADR-0015-fixtures-and-data-boundary.md): an LBA run folder with

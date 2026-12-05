@@ -724,8 +724,8 @@ const LOCK_SUFFIX = '.lock';
 /**
  * Create `lockPath` exclusively, retrying while another writer holds it; refuse with `busy` after `timeoutMs`.
  * `check` runs before each attempt. The lock is created with an exclusive handle and its body written through it;
- * when that write fails, the lock is removed only while it is still ours (isOurLock), and the error is rethrown, so
- * no empty lock is left and a foreign one is never removed. `openFile` replaces node:fs/promises' open in tests.
+ * when that write fails, the lock is removed only while it is provably ours (isOurLock), and the error is rethrown,
+ * so no empty lock of ours is left and a foreign one is never removed. `openFile` replaces node:fs/promises' open in tests.
  */
 async function acquireLock(lockPath, timeoutMs, check, openFile) {
   const token = randomBytes(16).toString('hex');
@@ -754,7 +754,7 @@ async function acquireLock(lockPath, timeoutMs, check, openFile) {
       await handle.close();
     } catch (error) {
       await handle.close().catch(() => {});
-      if (await isOurLock(lockPath, identity, body)) await rm(lockPath, { force: true });
+      if (await isOurLock(lockPath, identity)) await rm(lockPath, { force: true });
       throw error;
     }
     return { lockPath, body };
@@ -762,15 +762,13 @@ async function acquireLock(lockPath, timeoutMs, check, openFile) {
 }
 
 /**
- * Whether `lockPath` is still the lock this writer created: the same file as its handle when that is known, else a
- * body that is a prefix of ours (a part write). A lock another writer put in its place is not ours.
+ * Whether `lockPath` is still the lock this writer created: the same file (dev and ino) as its handle. When that
+ * identity is unknown (no handle stat, or an ino of 0), nothing is proven ours, so the lock is left in place.
  */
-async function isOurLock(lockPath, identity, body) {
+async function isOurLock(lockPath, identity) {
+  if (identity === null || identity.ino === 0n) return false;
   const now = await stat(lockPath, { bigint: true }).catch(() => null);
-  if (now === null) return false;
-  if (identity !== null && identity.ino !== 0n) return now.ino === identity.ino && now.dev === identity.dev;
-  const text = await readText(lockPath).catch(() => null);
-  return text !== null && body.startsWith(text);
+  return now !== null && now.ino === identity.ino && now.dev === identity.dev;
 }
 
 /** Remove a lock only while it still holds what this writer wrote. */
