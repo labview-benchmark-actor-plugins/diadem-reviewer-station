@@ -43,6 +43,7 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
 | E4 | **Compare runs.** Aligns two runs on an anchor and shows each run's frame at the aligned cursor, side by side. | ADR-0009, decision 2 |
 | E5 | **Report at the cursor.** Makes one REPORT page with the picture, every curve's value and the E1 list at the cursor's instant, saved under `<stationRoot>\run-<uuid>\reports\`. | ADR-0009, decision 3 |
 | E6 | **Speed.** Records the median and maximum delay from a cursor step to the new picture over 100 steps, with E1 shown. The operator sets the limit after the first real measurement. | DRS-REQ-015, criterion 3 |
+| E7 | **Local agent control.** A local agent drives the correlator from the same machine, without the GUI. One command surface (a CLI, plus the same commands as a local stdio MCP server, no network listener) opens a run at an instant or marker (P6); sets and steps the cursor by frame, marker, trace event, slow VISA call and gap (P2, E2, E3); reads the cursor state as JSON (instant, `ShownRow`, curve values, the E1 list); adds and removes a station marker (P4); and makes the P7 and E5 reports. Each command returns an exit code and one line of cause. By default, names that can carry customer content (VI names, VISA resources, marker labels, paths) are replaced by stable salted hashes; only the operator reveals them, per run. Every command is logged locally with its latency. | DRS-REQ-018 (DIAdem automation route), ADR-0008, ADR-0019 decisions 3-4, DRS-REQ-016 (#35) |
 
 3. **Correlation channels.** The converter adds these channels to `Frames`.
    Rows are 1-based, as DIAdem counts them. Every comparison here, including
@@ -110,6 +111,33 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    After P4 adds or removes a station marker, the layout re-runs conversion of
    that run and reloads it, keeping the cursor instant.
 
+5. **Agent control (#35).** One command surface is offered as a CLI and as a
+   local stdio MCP server with the same commands; it opens no network listener.
+   `open` takes a run folder, station root and optional instant or marker id.
+   `cursor.set` sets the cursor; `cursor.step` steps by frame, marker, DETT
+   event type or VI, VISA call slower than a duration, or gap. `state` returns
+   JSON with the instant, `ShownRow`, curve values with units and the E1 list.
+   `marker.add` and `marker.remove` edit a station marker. `report.cursor`
+   makes the E5 report and `report.clip` makes the P7 report (#35; ADR-0019,
+   decision 1, P7; ADR-0009, decision 3).
+
+   Each command returns an exit code and one line of cause, following
+   DRS-REQ-018, criterion 2. A driver interface separates this contract from
+   DIAdem: the DIAdem driver uses the automation route of DRS-REQ-018, and a
+   stub driver serves tests without DIAdem (#35).
+
+   Redaction is on by default. VI names, VISA resource strings, marker labels
+   and paths are replaced in command output and logs by `h:` plus the first 12
+   hexadecimal characters of HMAC-SHA-256, keyed by a per-station salt that
+   never leaves the station root. An operator-set reveal flag is stored under
+   the station root per run. Counts, rows, instants relative to `startMs`,
+   durations, units and curve values are never redacted (#35).
+
+   A local JSONL log records every command's arguments, exit code and latency
+   under `<stationRoot>\run-<uuid>\agent\`. It is never committed
+   (DRS-REQ-016). Copilot builds the contract and stub (FC-AGENT-API); the
+   laptop builds the DIAdem driver (FC-LAYOUT) (#35).
+
 ## Consequences
 
 - Correlation is computed in Node and tested without DIAdem.
@@ -118,6 +146,7 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
 - Each station marker edit costs one conversion and one reload.
 - A change to decision 3 changes approval check A3's baseline in the same PR, and the PR names it.
 - From FC-INDEX on, the `Time_s` of frames, resources, GPU and markers can move by up to about 0.5 ns. Approval baselines A1 and A3 record the new values, and the FC-INDEX PR names them.
+- Approval check A7 records the E7 transcript on the synthetic run (#35).
 
 ## Alternatives
 
