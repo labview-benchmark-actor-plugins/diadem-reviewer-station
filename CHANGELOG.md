@@ -102,7 +102,9 @@ All notable changes to this repository are recorded here. The format follows
   rest kept as Details, and a CSV record of more than 5 fields (the four and the empty one after the trailing comma)
   is refused with `bad-export` as soon as its sixth field starts; records with extra empty fields, accepted before,
   are refused. The CSV status pattern no longer backtracks quadratically on a long status field, and a text export
-  with two BOMs is refused: only one leading BOM is stripped.
+  with two BOMs is refused: only one leading BOM is stripped. A quoted CSV field's `""` and an XML text's references
+  are decoded in blocks rather than appended one at a time, so a 64 MiB field of either decodes within a 256 MiB heap;
+  the text of a status or buffer, which the converter discards, is checked but not kept.
 - T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
 
 ### Changed

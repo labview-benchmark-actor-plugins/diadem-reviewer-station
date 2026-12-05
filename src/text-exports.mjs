@@ -317,20 +317,35 @@ export function parseIoTraceXml(source, file) {
   const fail = (message, position = i) => refuse('bad-export', `${file} line ${lineAt(position)}: ${message} (ADR-0014)`);
   const notChar = XML_NOT_CHAR.exec(text);
   if (notChar !== null) fail(`a character U+${notChar[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} that XML 1.0 does not allow`, notChar.index);
-  const unescape = (raw, position) => {
+  // Decode references into pieces joined in blocks (appending one piece at a time builds a long chain of strings, and
+  // one array of every piece is large too); with `keep` false the references are only checked, for discarded text.
+  const unescape = (raw, position, keep = true) => {
     if (raw.includes(']]>')) fail('a literal ]]> outside a CDATA section', position + raw.indexOf(']]>'));
-    if (!raw.includes('&')) return raw;
-    let out = '';
+    if (!raw.includes('&')) return keep ? raw : '';
+    const blocks = [];
+    const pieces = [];
+    const add = (piece) => {
+      if (!keep || piece === '') return;
+      pieces.push(piece);
+      if (pieces.length === JOIN_BLOCK) {
+        blocks.push(pieces.join(''));
+        pieces.length = 0;
+      }
+    };
     let from = 0;
     for (;;) {
       const amp = raw.indexOf('&', from);
-      if (amp === -1) return out + raw.slice(from);
-      out += raw.slice(from, amp);
+      if (amp === -1) {
+        add(raw.slice(from));
+        blocks.push(pieces.join(''));
+        return blocks.join('');
+      }
+      add(raw.slice(from, amp));
       XML_ENTITY.lastIndex = amp;
       const m = XML_ENTITY.exec(raw);
       const code = m === null || m[1] ? null : Number.parseInt(m[2] ?? m[3], m[2] ? 10 : 16);
       if (m === null || (code !== null && !isXmlChar(code))) fail(`an entity the converter does not know, or a reference to a character XML 1.0 does not allow, at ${JSON.stringify(raw.slice(amp, amp + 12))}`, position);
-      out += m[1] ? XML_NAMED[m[1]] : String.fromCodePoint(code);
+      add(m[1] ? XML_NAMED[m[1]] : String.fromCodePoint(code));
       from = XML_ENTITY.lastIndex;
     }
   };
@@ -338,10 +353,13 @@ export function parseIoTraceXml(source, file) {
   const calls = [];
   let rootSeen = false;
 
+  // Only a parameter's text goes into a call; a status's or buffer's is checked and discarded.
+  const discardsText = (top) => top !== undefined && XML_ELEMENTS[top.name].text && top.name !== 'parameter';
   const addText = (value, position) => {
     const top = stack[stack.length - 1];
-    if (top !== undefined && XML_ELEMENTS[top.name].text) top.text += value;
-    else if (XML_NOT_S.test(value)) fail(top === undefined ? 'text outside <iotracelog>' : `text in <${top.name}>`, position);
+    if (top !== undefined && XML_ELEMENTS[top.name].text) {
+      if (!discardsText(top)) top.texts.push(value);
+    } else if (XML_NOT_S.test(value)) fail(top === undefined ? 'text outside <iotracelog>' : `text in <${top.name}>`, position);
   };
   const open = (name, attributes, position) => {
     const rule = Object.hasOwn(XML_ELEMENTS, name) ? XML_ELEMENTS[name] : null;
@@ -351,11 +369,12 @@ export function parseIoTraceXml(source, file) {
     if (!rule.parents.includes(parent)) fail(`<${name}> ${parent === null ? 'as the root element' : `inside <${parent}>`}`, position);
     for (const attribute of rule.attributes) if (!Object.hasOwn(attributes, attribute)) fail(`<${name}> without its ${attribute} attribute`, position);
     if (name === 'iotracelog') rootSeen = true;
-    stack.push({ name, attributes, text: '', children: [], position });
+    stack.push({ name, attributes, texts: [], children: [], position });
   };
   const close = (name, position) => {
     const top = stack.pop();
     if (top === undefined || top.name !== name) fail(`</${name}> does not close ${top === undefined ? 'an element' : `<${top.name}>`}`, position);
+    top.text = top.texts.join('');
     if (name === 'call') calls.push(xmlCall(top, calls.length, fail));
     else if (name !== 'iotracelog') stack[stack.length - 1].children.push(top);
   };
@@ -366,7 +385,7 @@ export function parseIoTraceXml(source, file) {
     if (end > i) {
       // Outside the root only S may stand, before any reference is decoded: &#32; there is not white space.
       if (stack.length === 0 && XML_NOT_S.test(text.slice(i, end))) fail('text outside <iotracelog>', i + text.slice(i, end).search(XML_NOT_S));
-      addText(unescape(text.slice(i, end), i), i);
+      addText(unescape(text.slice(i, end), i, !discardsText(stack[stack.length - 1])), i);
       i = end;
       continue;
     }
@@ -465,6 +484,27 @@ function xmlCall(element, k, fail) {
 
 // ---- NI I/O Trace's CSV export ----
 
+/** Pieces joined at a time, so a long decoded text is not built one piece at a time. */
+const JOIN_BLOCK = 1 << 12;
+
+/**
+ * A quoted CSV field's text between start and end, with each "" as ". Decoded in blocks that do not split a "", since
+ * one replace over a long field builds a long chain of strings (and splitting it whole, a long array).
+ */
+function unquoteCsv(text, start, end) {
+  const blocks = [];
+  for (let a = start; a < end;) {
+    let b = Math.min(end, a + (JOIN_BLOCK << 4));
+    // A run of quotes in the field starts at a or after another character, and holds whole "" pairs from its start.
+    let run = b;
+    while (run > a && text[run - 1] === '"') run -= 1;
+    if ((b - run) % 2 === 1) b += 1;
+    blocks.push(text.slice(a, b).split('""').join('"'));
+    a = b;
+  }
+  return blocks.join('');
+}
+
 /**
  * The records of a CSV text, yielded one at a time as { fields, line }: fields split on commas, a quoted field may
  * hold "" and line ends. A generator, so the caller can refuse a record before the rest are read. A record with more
@@ -480,20 +520,17 @@ function* csvRecords(text, file, { maxFields, layout }) {
     const startLine = line;
     for (;;) {
       if (text[i] === '"') {
-        let value = '';
+        // Find the closing quote (one not doubled), then decode the field once.
         let from = i + 1;
+        let quote;
         for (;;) {
-          const quote = text.indexOf('"', from);
+          quote = text.indexOf('"', from);
           if (quote === -1) fail('a quoted field that does not end');
-          value += text.slice(from, quote);
-          if (text[quote + 1] === '"') {
-            value += '"';
-            from = quote + 2;
-          } else {
-            i = quote + 1;
-            break;
-          }
+          if (text[quote + 1] !== '"') break;
+          from = quote + 2;
         }
+        const value = unquoteCsv(text, i + 1, quote);
+        i = quote + 1;
         for (let p = value.indexOf('\n'); p !== -1; p = value.indexOf('\n', p + 1)) line += 1;
         fields.push(value);
       } else {

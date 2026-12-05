@@ -2,6 +2,7 @@
 // synthetic runs. Criterion 5, the DETT reader limits, is in dett-limits.test.mjs.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -337,6 +338,23 @@ test('a CSV status of about 1 MB that would make the status pattern backtrack is
     const started = performance.now();
     await assert.rejects(ioTraceExportSource()({ nitracesDir: s.nitraces, nitraceFiles: ['invented-capture.csv'] }), (e) => e instanceof ConvertRefusal && e.code === 'bad-export' && /invented-capture\.csv line 1: call 0 is not in the layout/.test(e.message));
     assert.ok(performance.now() - started < 1000, `${status.slice(0, 12)}... took ${performance.now() - started} ms`);
+  }
+});
+
+test('a 64 MiB CSV field of "" and a 64 MiB XML parameter of references are each decoded within a 256 MiB heap', () => {
+  // Each in a child with a small heap: decoding them a piece at a time built a chain of strings that ran out of it.
+  const N = 64 * 2 ** 20;
+  const module = JSON.stringify(new URL('../src/text-exports.mjs', import.meta.url).href);
+  const xml = (reference) => `parseIoTraceXml('<iotracelog><call type="t" description="d" process="0x1" thread="0x2"><status code="0x0" name="s"/><input time="12:00:00.0000"><parameter name="p">' + '${reference}'.repeat(${Math.floor(N / reference.length)}) + '</parameter></input><output time="12:00:00.0001"/></call></iotracelog>', 'x.xml')`;
+  for (const [parse, length] of [
+    [`parseIoTraceCsv('"' + '""'.repeat(${N / 2}) + '",Process ID: 0x00000001 Thread ID: 0x00000002,Start Time: 12:00:00.0000 Call Duration 00:00:00.0001,Status: 0 (ok),\\r\\n', 'x.csv')`, N / 2],
+    [xml('&amp;'), Math.floor(N / 5) + 4],
+    [xml('&#65;'), Math.floor(N / 5) + 4],
+  ]) {
+    const script = `const { parseIoTraceCsv, parseIoTraceXml } = await import(${module}); console.log(${parse}[0].call.length);`;
+    const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8' });
+    assert.equal(child.status, 0, `${parse.slice(0, 40)}...: ${child.stderr.slice(0, 300)}`);
+    assert.equal(Number(child.stdout), length, parse.slice(0, 40));
   }
 });
 
