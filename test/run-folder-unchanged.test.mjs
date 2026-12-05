@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { rename as renameAsync, writeFile as writeFileAsync } from 'node:fs/promises';
+import { open as openAsync, rename as renameAsync } from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -83,6 +83,21 @@ function tryLink(target, path) {
   }
 }
 
+/** An `open` for convertRun's `fs` that calls `after(path)` once the staged file is written and closed. */
+function openThen(after) {
+  return async (path, flags) => {
+    const handle = await openAsync(path, flags);
+    return {
+      stat: (options) => handle.stat(options),
+      writeFile: (data) => handle.writeFile(data),
+      close: async () => {
+        await handle.close();
+        after(path);
+      },
+    };
+  };
+}
+
 test('T-014.1: a station root swapped for a link into the run while the inputs are read is refused before anything is created', async (t) => {
   const parent = join(work.dir, 'swapped-root');
   const run = await writeSyntheticRun(parent);
@@ -111,11 +126,10 @@ test('T-014.1: a station root swapped for a link into the run after run.tdms is 
   let linked = false;
   let renamed = false;
   const fs = {
-    writeFile: async (path, data, options) => {
-      await writeFileAsync(path, data, options);
+    open: openThen(() => {
       renameSync(station, join(parent, 'station-moved'));
       linked = tryLink(dirname(run.runDir), station);
-    },
+    }),
     rename: async (...args) => {
       renamed = true;
       return renameAsync(...args);
@@ -143,8 +157,7 @@ test('T-014.1: after a root swapped into a run is refused, nothing is removed th
   let linked = false;
   const decoys = [join(run.runDir, stagingName)];
   const fs = {
-    writeFile: async (path, data, options) => {
-      await writeFileAsync(path, data, options);
+    open: openThen((path) => {
       // Whatever name was used, a run file has it too.
       const decoy = join(run.runDir, basename(path));
       if (!existsSync(decoy)) {
@@ -153,7 +166,7 @@ test('T-014.1: after a root swapped into a run is refused, nothing is removed th
       }
       renameSync(station, moved);
       linked = tryLink(dirname(run.runDir), station);
-    },
+    }),
     rename: renameAsync,
   };
   const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs, stagingName }).catch((error) => error);
@@ -170,12 +183,64 @@ test('T-014.1: after a root swapped into a run is refused, nothing is removed th
   assert.ok(existsSync(join(moved, run.runName, stagingName)), 'the staged file is left in the moved station folder');
 });
 
+test('T-014.1: a station root swapped for a link into the run before run.tdms is staged leaves no staging file in the run', async (t) => {
+  const parent = join(work.dir, 'swapped-before-write');
+  const run = await writeSyntheticRun(parent);
+  const before = listing(run.runDir);
+  const station = join(parent, 'station');
+  let linked = false;
+  const fs = {
+    open: async (path, flags) => {
+      renameSync(station, join(parent, 'station-moved'));
+      linked = tryLink(dirname(run.runDir), station);
+      return openAsync(path, flags);
+    },
+    rename: renameAsync,
+  };
+  const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs }).catch((error) => error);
+  if (!linked) {
+    t.skip('links cannot be made here');
+    return;
+  }
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', String(outcome));
+  assert.equal(outcome.abandonedStaging, undefined, 'the staged file was found by its identity and removed');
+  assert.deepEqual(listing(run.runDir), before, 'no run.tdms or staging file is left in the run folder');
+});
+
+test('a staged file whose identity is unknown is never removed by its path; it is reported', async () => {
+  const parent = join(work.dir, 'staging-identity');
+  const run = await writeSyntheticRun(parent);
+  const station = join(parent, 'station');
+  const exdev = async () => {
+    throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+  };
+  const withStat = (stat) => async (path, flags) => {
+    const handle = await openAsync(path, flags);
+    return { stat: (options) => stat(handle, options), writeFile: (data) => handle.writeFile(data), close: () => handle.close() };
+  };
+  const cases = {
+    'a handle without stat': withStat(async () => {
+      throw Object.assign(new Error('ENOSYS'), { code: 'ENOSYS' });
+    }),
+    'a file system without inode numbers': withStat(async (handle, options) => Object.assign(await handle.stat(options), { ino: 0n })),
+  };
+  for (const [label, open] of Object.entries(cases)) {
+    const stagingName = `.run.tdms.${label.length.toString(16).padStart(16, '0')}.staging`;
+    const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs: { open, rename: exdev }, stagingName }).catch((error) => error);
+    const staged = join(station, run.runName, stagingName);
+    assert.ok(outcome instanceof Error, label);
+    assert.equal(outcome.abandonedStaging, staged, label);
+    assert.ok(outcome.message.includes(staged), label);
+    assert.ok(existsSync(staged), `${label}: the staged file is left`);
+  }
+});
+
 test('the staging file has an unguessable name, and an injected one must be a plain file name', async () => {
   const parent = join(work.dir, 'staging-name');
   const run = await writeSyntheticRun(parent);
   const station = join(parent, 'station');
   const names = [];
-  const fs = { writeFile: async (path, ...rest) => { names.push(basename(path)); return writeFileAsync(path, ...rest); }, rename: renameAsync };
+  const fs = { open: async (path, flags) => { names.push(basename(path)); return openAsync(path, flags); }, rename: renameAsync };
   await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs });
   await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs });
   assert.match(names[0], /^\.run\.tdms\.[0-9a-f]{16}\.staging$/);

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { rename, writeFile as writeFileAsync } from 'node:fs/promises';
+import { open, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -308,22 +308,30 @@ test('a staging write or rename that fails leaves no staging file; one that is n
   const failing = (code) => Object.assign(new Error(code), { code });
   const cases = {
     'a write that runs out of space partway': {
-      async writeFile(path, bytes, options) {
-        await writeFileAsync(path, bytes.subarray(0, 100), options);
-        throw failing('ENOSPC');
+      async open(path, flags) {
+        const handle = await open(path, flags);
+        return {
+          stat: (options) => handle.stat(options),
+          close: () => handle.close(),
+          async writeFile(bytes) {
+            await handle.writeFile(bytes.subarray(0, 100));
+            throw failing('ENOSPC');
+          },
+        };
       },
       rename,
     },
-    'a rename that fails': { writeFile: writeFileAsync, rename: async () => { throw failing('EXDEV'); } },
+    'a rename that fails': { open, rename: async () => { throw failing('EXDEV'); } },
   };
   for (const [label, fs] of Object.entries(cases)) {
     const error = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs }).catch((e) => e);
     assert.ok(error instanceof Error && error.code !== undefined, label);
+    assert.equal(error.abandonedStaging, undefined, label);
     assert.deepEqual(readdirSync(join(station, run.runName)), [], label);
   }
   let other;
   const collides = {
-    async writeFile(path) {
+    async open(path) {
       other = path;
       writeFileSync(path, 'not ours');
       throw failing('EEXIST');

@@ -584,10 +584,10 @@ async function renameReplacing(from, to, renameFile = rename, check = async () =
  * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
  * @param {Function} [options.visa] the NI I/O Trace source (default noVisaSource)
  * @param {number} [options.uniformMaxMib] the most channel data of the Uniform group, in MiB (default 512)
- * @param {object} [options.fs] replaces node:fs/promises' writeFile and rename for the output in tests
+ * @param {object} [options.fs] replaces node:fs/promises' open and rename for the output in tests
  * @param {string} [options.stagingName] the staging file's name in the station run folder, for tests (default random)
  */
-export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { writeFile, rename }, stagingName }) {
+export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { open, rename }, stagingName }) {
   if (!(typeof uniformMaxMib === 'number' && Number.isFinite(uniformMaxMib) && uniformMaxMib > 0)) {
     throw new RangeError('--uniform-max-mib must be a positive number of MiB');
   }
@@ -694,33 +694,41 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   // An unguessable name, so a file of a run folder is never taken for it if the root is redirected (defence in depth).
   const stagingBase = stagingName ?? `.${RUN_FILE}.${randomBytes(8).toString('hex')}.staging`;
   const staging = join(stationRunDir, stagingBase);
-  // A failed station-root check means `staging` may now name a file inside a run: nothing is removed through it.
-  let rootCheckFailed = false;
-  const checkRoot = async () => {
-    try {
-      await checkStationRoot(stationRoot, runDir);
-    } catch (error) {
-      rootCheckFailed = true;
-      throw error;
-    }
-  };
+  // The staging file is known by the identity of the file this call created (dev and ino from its handle), not by its
+  // path: a root swapped before the write puts it inside a run, and one swapped after makes the path name another file.
+  let created = false;
+  let identity = null;
   try {
-    await fs.writeFile(staging, bytes, { flag: 'wx' });
-    // The write is a wait too: check the station root again right before the rename, and after each retry's wait.
-    await renameReplacing(staging, tdmsPath, fs.rename, checkRoot);
-  } catch (error) {
-    // EEXIST from the exclusive create means the file is someone else's; any later failure leaves ours behind. Remove
-    // it only once the root checks out again, by the path it was written to.
-    if (error?.code !== 'EEXIST' && !rootCheckFailed) {
-      await checkRoot().then(() => rm(staging, { force: true }), () => {});
+    const handle = await fs.open(staging, 'wx');
+    created = true;
+    try {
+      const stats = await handle.stat({ bigint: true });
+      if (stats.ino !== 0n) identity = { dev: stats.dev, ino: stats.ino };
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close();
     }
-    if (rootCheckFailed) {
+    // The write is a wait too: check the station root again right before the rename, and after each retry's wait.
+    await renameReplacing(staging, tdmsPath, fs.rename, () => checkStationRoot(stationRoot, runDir));
+  } catch (error) {
+    // EEXIST from the exclusive create means the file is someone else's. Otherwise remove the staging file only if
+    // the path still names the very file this call created; else leave it and say where it may be.
+    if (created && !(await removeIfOurs(staging, identity))) {
       error.abandonedStaging = staging;
-      error.message += `. The staged file was written as ${staging} before the station root changed and is left as it is; remove it from the station folder it was written to`;
+      error.message += `. The staged run.tdms is left as it is: it was written as ${staging}, which may now resolve into the moved station folder or into an LBA run folder; find it there and remove it`;
     }
     throw error;
   }
   return { stationRunDir, tdmsPath, bytes: bytes.length, file };
+}
+
+/** Remove `path` if it is a regular file with this dev and ino; true only when it was removed. */
+async function removeIfOurs(path, identity) {
+  if (identity === null) return false;
+  const stats = await lstat(path, { bigint: true }).catch(() => null);
+  if (stats === null || !stats.isFile() || stats.ino === 0n || stats.dev !== identity.dev || stats.ino !== identity.ino) return false;
+  await rm(path, { force: true });
+  return true;
 }
 
 /**
