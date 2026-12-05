@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "diadem-reviewer-station/agent-command@1",
+  "title": "Local E7 command (CLI JSONL and stdio MCP tools)",
+  "oneOf": [
+    { "$ref": "#/$defs/openCommand" },
+    { "$ref": "#/$defs/setCommand" },
+    { "$ref": "#/$defs/stepCommand" },
+    { "$ref": "#/$defs/stateCommand" },
+    { "$ref": "#/$defs/addCommand" },
+    { "$ref": "#/$defs/removeCommand" },
+    { "$ref": "#/$defs/cursorReportCommand" },
+    { "$ref": "#/$defs/clipReportCommand" }
+  ],
+  "$defs": {
+    "instant": { "type": "number", "minimum": -86400, "maximum": 86400 },
+    "selector": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "open": {
+      "type": "object", "additionalProperties": false,
+      "required": ["runDir", "stationRoot"],
+      "properties": {
+        "runDir": { "type": "string", "minLength": 1, "maxLength": 32768 },
+        "stationRoot": { "type": "string", "minLength": 1, "maxLength": 32768 },
+        "instantS": { "$ref": "#/$defs/instant" },
+        "markerId": { "$ref": "#/$defs/selector" }
+      },
+      "allOf": [{ "if": { "required": ["instantS"] }, "then": { "properties": { "markerId": false } } }]
+    },
+    "cursor.set": {
+      "type": "object", "additionalProperties": false,
+      "properties": { "instantS": { "$ref": "#/$defs/instant" }, "markerId": { "$ref": "#/$defs/selector" } },
+      "oneOf": [{ "required": ["instantS"] }, { "required": ["markerId"] }]
+    },
+    "cursor.step": {
+      "type": "object", "additionalProperties": false,
+      "required": ["by", "direction"],
+      "properties": {
+        "by": { "enum": ["frame", "marker", "dett", "visa", "gap"] },
+        "direction": { "enum": ["previous", "next", "first", "last"] },
+        "eventType": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+        "vi": { "$ref": "#/$defs/selector" },
+        "minimumDurationS": { "type": "number", "minimum": 0 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "by": { "const": "dett" } } },
+          "then": { "anyOf": [{ "required": ["eventType"] }, { "required": ["vi"] }] },
+          "else": { "properties": { "eventType": false, "vi": false } }
+        },
+        {
+          "if": { "properties": { "by": { "const": "visa" } } },
+          "then": { "required": ["minimumDurationS"] },
+          "else": { "properties": { "minimumDurationS": false } }
+        },
+        {
+          "if": { "properties": { "by": { "enum": ["marker", "dett", "visa", "gap"] } } },
+          "then": { "properties": { "direction": { "enum": ["previous", "next"] } } }
+        }
+      ]
+    },
+    "state": { "type": "object", "additionalProperties": false, "properties": {} },
+    "marker.add": {
+      "type": "object", "additionalProperties": false, "required": ["label"],
+      "properties": { "label": { "type": "string", "maxLength": 80 } }
+    },
+    "marker.remove": {
+      "type": "object", "additionalProperties": false, "required": ["id"],
+      "properties": { "id": { "$ref": "#/$defs/selector" } }
+    },
+    "report.cursor": { "type": "object", "additionalProperties": false, "properties": {} },
+    "report.clip": {
+      "type": "object", "additionalProperties": false, "required": ["fromMarkerId", "toMarkerId"],
+      "properties": {
+        "fromMarkerId": { "$ref": "#/$defs/selector" },
+        "toMarkerId": { "$ref": "#/$defs/selector" }
+      }
+    },
+    "openCommand": {
+      "type": "object", "additionalProperties": false, "required": ["command", "arguments"],
+      "properties": { "command": { "const": "open" }, "arguments": { "$ref": "#/$defs/open" } }
+    },
+    "setCommand": {
+      "type": "object", "additionalProperties": false, "required": ["command", "arguments"],
+      "properties": { "command": { "const": "cursor.set" }, "arguments": { "$ref": "#/$defs/cursor.set" } }
+    },
+    "stepCommand": {
+      "type": "object", "additionalProperties": false, "required": ["command", "arguments"],
+      "properties": { "command": { "const": "cursor.step" }, "arguments": { "$ref": "#/$defs/cursor.step" } }
+    },
+    "stateCommand": {
+      "type": "object", "additionalProperties": false, "required": ["command", "arguments"],
+      "properties": { "command": { "const": "state" }, "arguments": { "$ref": "#/$defs/state" } }
+    },
+    "addCommand": {
+      "type": "object", "additionalProperties": false, "required": ["command", "arguments"],
+      "properties": { "command": { "const": "marker.add" }, "arguments": { "$ref": "#/$defs/marker.add" } }
+    },
+    "removeCommand": {
+      "type": "object", "additionalProperties": false, "required": ["command", "arguments"],
+      "properties": { "command": { "const": "marker.remove" }, "arguments": { "$ref": "#/$defs/marker.remove" } }
+    },
+    "cursorReportCommand": {
+      "type": "object", "additionalProperties": false, "required": ["command", "arguments"],
+      "properties": { "command": { "const": "report.cursor" }, "arguments": { "$ref": "#/$defs/report.cursor" } }
+    },
+    "clipReportCommand": {
+      "type": "object", "additionalProperties": false, "required": ["command", "arguments"],
+      "properties": { "command": { "const": "report.clip" }, "arguments": { "$ref": "#/$defs/report.clip" } }
+    },
+    "result": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "command", "exitCode", "cause", "evidence", "redacted", "logged", "data"],
+      "properties": {
+        "schema": { "const": "diadem-reviewer-station/agent-result@1" },
+        "command": { "enum": ["open", "cursor.set", "cursor.step", "state", "marker.add", "marker.remove", "report.cursor", "report.clip", null] },
+        "exitCode": { "enum": [0, 1, 2] },
+        "cause": { "type": "string", "pattern": "^[^\\r\\n]+$" },
+        "evidence": { "enum": ["stub", "diadem"] },
+        "redacted": { "type": "boolean" },
+        "logged": { "type": "boolean" },
+        "data": { "type": ["object", "null"] }
+      }
+    }
+  }
+}

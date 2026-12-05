@@ -6,3 +6,7 @@ test/.work/
 # Scratch folders of the converter tests (synthetic runs, run.tdms); each is removed after its test file.
 test/.runs/
 test/approvals/*.received.*
+# Local agent salt, operator reveal setting, audit logs and report evidence are never source.
+**/.drs-agent-salt
+**/run-*/agent/
+**/run-*/reports/

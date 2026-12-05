@@ -1,0 +1,183 @@
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, stat } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
+import { readBounded } from './bounded-read.mjs';
+import { checkStationRoot, isWithin, realpathOfExisting, RUN_DIRECTORY, sameFile } from './convert.mjs';
+import { AgentError } from './agent-contract.mjs';
+
+export const SALT_FILE = '.drs-agent-salt';
+export const REVEAL_FILE = 'reveal.json';
+export const LOG_FILE = 'commands.jsonl';
+
+const PUBLIC_KEYS = new Set(('runDir stationRoot instantS markerId fromMarkerId toMarkerId by direction eventType vi minimumDurationS label id '
+  + 'state ShownRow frame curves E1 marker markers row frameIndex image ageMs intervalS arrivalTimed group channel unit value '
+  + 'sampleInstantS availability fromS untilS dettCount visaCount markerCount dett visa durationS call type statusCode '
+  + 'event details kind selection path pageCount rendered acceptance schema evidence pages firstWrittenRow lastWrittenRow '
+  + 'removed code detail outcomeUnknown').split(' '));
+const PUBLIC_STRINGS = {
+  by: ['frame', 'marker', 'dett', 'visa', 'gap'],
+  direction: ['previous', 'next', 'first', 'last'],
+  group: ['Resources', 'Gpu'],
+  unit: ['', 's', 'ms', '%', 'MB', 'MiB', 'MB/s', 'W', '°C'],
+  availability: ['sampled', 'not-sampled'],
+  kind: ['cursor', 'clip', 'user-marker', 'agent-cue', 'dett-user-event', 'station-marker'],
+  evidence: ['stub', 'diadem'],
+  schema: ['diadem-reviewer-station/stub-report@1'],
+};
+const PUBLIC_CHANNEL = /^(?:CpuPct|RamMb|DiskPct|Disk\d+(?:Write|Read)MBs|Gpu\d+(?:UtilizationPct|MemoryUsedMb|MemoryTotalMb|PowerW|TemperatureC))$/;
+
+export class AgentStore {
+  constructor({ runDir, stationRoot }) {
+    this.runDir = resolve(runDir);
+    this.stationRoot = resolve(stationRoot);
+    this.stationRunDir = join(this.stationRoot, basename(this.runDir));
+    this.reveal = false;
+    this.issuedHashes = new Set();
+  }
+
+  async initialize() {
+    await checkStationRoot(this.stationRoot, this.runDir);
+    if (!RUN_DIRECTORY.test(basename(this.runDir)) || !(await stat(this.runDir)).isDirectory()) {
+      throw new AgentError('bad-run-folder');
+    }
+    await checkStationRoot(this.stationRoot, this.runDir);
+    this.rootReal = await realpathOfExisting(this.stationRoot);
+    await this.directory(this.stationRoot);
+    const path = join(this.stationRoot, SALT_FILE);
+    await this.guard(path);
+    let handle;
+    try {
+      handle = await open(path, 'wx', 0o600);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    if (handle) {
+      try {
+        await this.checkHandle(path, handle);
+        await handle.writeFile(randomBytes(32));
+      } finally {
+        await handle.close();
+      }
+    }
+    await this.guard(path);
+    const salt = await readBounded(path, 32, { tooLarge: () => new AgentError('salt-invalid') });
+    if (salt.length !== 32) throw new AgentError('salt-invalid');
+    this.salt = salt;
+    await this.directory(join(this.stationRunDir, 'agent'));
+    return this;
+  }
+
+  async guard(path) {
+    await checkStationRoot(this.stationRoot, this.runDir);
+    if (!isWithin(resolve(path), this.stationRoot)
+        || !isWithin(await realpathOfExisting(path), this.rootReal)) throw new AgentError('unsafe-path');
+    await checkStationRoot(path, this.runDir);
+    try {
+      const info = await lstat(path);
+      if (info.isSymbolicLink() || (info.isFile() && info.nlink !== 1)) throw new AgentError('unsafe-path');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+
+  async directory(path) {
+    await this.guard(path);
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    await this.guard(path);
+    if (!(await stat(path)).isDirectory()) throw new AgentError('unsafe-path');
+  }
+
+  async checkHandle(path, handle) {
+    await this.guard(path);
+    const info = await handle.stat({ bigint: true });
+    if (!info.isFile() || info.nlink !== 1n || !sameFile(info, await lstat(path, { bigint: true }))) {
+      throw new AgentError('unsafe-path');
+    }
+  }
+
+  async readReveal() {
+    this.reveal = false;
+    const path = join(this.stationRunDir, 'agent', REVEAL_FILE);
+    await this.guard(path);
+    let bytes;
+    try {
+      bytes = await readBounded(path, 4096, { tooLarge: () => new AgentError('reveal-invalid') });
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    let flag;
+    try {
+      flag = JSON.parse(bytes.toString('utf8'));
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      throw new AgentError('reveal-invalid');
+    }
+    if (!flag || Object.keys(flag).length !== 1 || typeof flag.revealNames !== 'boolean') throw new AgentError('reveal-invalid');
+    this.reveal = flag.revealNames;
+  }
+
+  hash(value) {
+    const hashed = `h:${createHmac('sha256', this.salt).update(value, 'utf8').digest('hex').slice(0, 12)}`;
+    this.issuedHashes.add(hashed);
+    return hashed;
+  }
+
+  matches(value, selector) {
+    return value === selector || this.hash(value) === selector;
+  }
+
+  protect(value, key = '', reveal = this.reveal) {
+    if (typeof value === 'string') {
+      if (['id', 'markerId', 'fromMarkerId', 'toMarkerId', 'vi'].includes(key) && this.issuedHashes.has(value)) return value;
+      if (reveal || value === '' || PUBLIC_STRINGS[key]?.includes(value)
+          || (key === 'channel' && PUBLIC_CHANNEL.test(value))) return value;
+      return this.hash(value);
+    }
+    if (Array.isArray(value)) return value.map((item) => this.protect(item, key, reveal));
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([name, item]) => [
+        reveal || PUBLIC_KEYS.has(name) ? name : this.hash(name), this.protect(item, name, reveal),
+      ]));
+    }
+    if (typeof value === 'number' && !Number.isFinite(value)) return null;
+    return value;
+  }
+
+  async startLog() {
+    const path = join(this.stationRunDir, 'agent', LOG_FILE);
+    await this.guard(path);
+    const handle = await open(path, 'a', 0o600);
+    try {
+      await this.checkHandle(path, handle);
+    } catch (error) {
+      await handle.close();
+      throw error;
+    }
+    return { path, handle };
+  }
+
+  async appendLog(log, entry) {
+    await this.checkHandle(log.path, log.handle);
+    await log.handle.writeFile(`${JSON.stringify(entry)}\n`, 'utf8');
+  }
+
+  async writeStubReport(kind, payload) {
+    const reports = join(this.stationRunDir, 'reports');
+    await this.directory(reports);
+    const path = join(reports, `stub-${kind}-${randomUUID()}.json`);
+    const document = this.protect({
+      schema: 'diadem-reviewer-station/stub-report@1', evidence: 'stub', rendered: false, acceptance: false,
+      kind, ...payload,
+    });
+    await this.guard(path);
+    const handle = await open(path, 'wx', 0o600);
+    try {
+      await this.checkHandle(path, handle);
+      await handle.writeFile(`${JSON.stringify(document, null, 2)}\n`, 'utf8');
+    } finally {
+      await handle.close();
+    }
+    return { path, kind, pageCount: payload.pages.length, rendered: false, acceptance: false };
+  }
+}

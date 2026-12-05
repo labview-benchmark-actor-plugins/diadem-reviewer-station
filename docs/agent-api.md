@@ -1,0 +1,189 @@
+# Local correlator agent API (E7)
+
+FC-AGENT-API (#44), ADR-0019 decision 5, DRS-REQ-023. This increment is **Node-only**.
+The default driver reads an already converted `run.tdms`; it does not launch DIAdem,
+open a picture, interact with applications, listen on a socket, or make a rendered NI REPORT.
+Successful commands say `evidence: "stub"` and explicitly deny DIAdem acceptance.
+The DIAdem driver, real-run acceptance and E6 display latency remain laptop work.
+
+## Transport and schema
+
+Node 24 or later; no runtime dependencies or build step.
+
+- `node bin\drs-agent.mjs`: newline-delimited JSON commands on stdin and one JSON result
+  per line on stdout. Keep one process for a session. EOF ends it; the process exit code is
+  the largest command exit code. For example, pipe a UTF-8 command file with
+  `Get-Content .\commands.local.txt | node bin\drs-agent.mjs`. Keep that file private.
+- `node bin\drs-agent.mjs --mcp`: MCP JSON-RPC 2.0 stdio, protocol `2025-06-18`
+  (also `2024-11-05`), with `initialize`, `notifications/initialized`, `ping`,
+  `tools/list` and `tools/call`. There is no network listener. Notifications have no response;
+  stdout contains only protocol messages. EOF terminates the server.
+- Both call the same `Agent.execute({command, arguments})` and validate the same
+  [JSON schema](../src/agent-command.schema.json); `$defs.result` describes the result envelope.
+  MCP advertises exactly the eight command names below, with their argument schemas.
+  Successful/execution-error tool results include identical JSON in `structuredContent` and
+  text `content`; nonzero command exit sets `isError`. Invalid names/arguments use JSON-RPC
+  `-32602`, with the common result in `error.data`. Malformed JSON uses `-32700`.
+  A tool failure does not terminate the server. Input lines are capped at 1 MiB and must be UTF-8.
+- `--help` is transport help, not a command. There is **no** reveal argument, tool, or environment switch.
+
+CLI request example (substitute an operator-approved run and a separate station root):
+
+```json
+{"command":"open","arguments":{"runDir":"C:\\captures\\run-<uuid>","stationRoot":"C:\\station","instantS":0.2}}
+{"command":"state","arguments":{}}
+{"command":"cursor.step","arguments":{"by":"visa","direction":"next","minimumDurationS":0.001}}
+```
+
+Every result has `schema: "diadem-reviewer-station/agent-result@1"`, `command`,
+`exitCode`, one-line `cause`, `evidence`, `redacted`, `logged`, and `data`.
+Exit codes: **0** completed, **1** refused/I/O/driver failure, **2** invalid command/arguments.
+An unknown command is returned as `command: null`, never echoed as text.
+Errors expose a fixed cause/fix hint, a code and a hashed detail, never a raw exception or stack.
+Failed opens preserve the previously opened session. Failed steps preserve the cursor.
+
+## Commands
+
+All arguments are objects; unknown properties are refused. Instants are finite seconds relative
+to `capture.json` `startMs`, within ±86,400 seconds; a converted input must span less than
+24 hours on either side of that origin. Rows are 1-based; `ShownRow: 0` means no causal picture.
+Selectors accept an exact raw id/VI or its station HMAC from a previous result. Ambiguous marker
+selectors are refused; labels are never selectors.
+
+| Command | Arguments | Data |
+| --- | --- | --- |
+| `open` | `runDir`, `stationRoot`, optionally **one** of `instantS` or `markerId` | `{state}`; default instant is 0 |
+| `cursor.set` | Exactly one of `instantS` or `markerId` | `{state}` |
+| `cursor.step` | `by`, `direction`, filters as below | `{selection: {by,row,instantS}, state}` |
+| `state` | `{}` | Cursor state below |
+| `marker.add` | `label` (at most 80 Unicode code points, empty allowed) | `{marker,state}`; generated station id at the cursor |
+| `marker.remove` | `id` | `{marker,state}`; exactly one **station** marker, never a capture/DETT marker |
+| `report.cursor` | `{}` | `{path,kind,pageCount,rendered,acceptance}` |
+| `report.clip` | `fromMarkerId`, `toMarkerId` | Same report metadata; closed, ordered interval; no frames is an error |
+
+Stepping:
+
+- `by: "frame"`: `direction` is `previous`, `next`, `first`, or `last`.
+  `previous` is the previous distinct written instant relative to the **shown frame**;
+  `next` is strictly after the current packet/cursor. Tied written packets resolve to the
+  last written packet, including first/last. No next/previous match returns `step-boundary`.
+- `by: "marker"` or `"gap"`: `previous`/`next`; gaps use FC-INDEX `Gap`.
+- `by: "dett"`: `previous`/`next`, with `eventType` (int32), `vi`, or both (AND).
+- `by: "visa"`: `previous`/`next`, with finite nonnegative `minimumDurationS`.
+  A match is **strictly greater** than the threshold.
+- Initially event stepping is strictly before/after the cursor. Repeated event steps with
+  the same filters visit tied rows in stable source order; reversing direction visits the
+  preceding tied row. Setting/opening the cursor or editing markers clears this row selection.
+
+State:
+
+- `instantS`, `ShownRow`, and `frame` (null or `row`, `frameIndex`, `instantS`, `image`,
+  `ageMs`, `intervalS`, `arrivalTimed`). Image is a reference only; the stub never reads a PNG.
+- `curves`: `{group,channel,unit,sampleInstantS,value,availability}` for the hardware channels
+  selected by the existing Uniform helper. The stub reports the **last source sample at or before
+  the cursor**, not an interpolated/UI-measured value. Before/after the sample span, or for a
+  nonfinite sample, `value` is null and `availability` is `not-sampled`; otherwise `sampled`.
+  An absent GPU/channel is not fabricated. Numeric values, units and sample instants remain clear.
+- `E1`: `fromS`, `untilS` (null for the final unbounded window), `dettCount`, `visaCount`,
+  `markerCount`, and the corresponding `dett`, `visa`, `markers` lists.
+  DETT entries have row, instant, numeric event type, VI, event and details.
+  VISA entries have row, instant, duration, call (including resource), type and status code.
+  Marker entries have row, instant, id, kind and label.
+- `markers`: all current marker selectors, including station markers.
+
+The stub checks FC-INDEX against the shared exact-nanosecond correlation helper on open,
+then uses binary packet lookup, `ShownRow`, counts and first rows for E1.
+Earlier written ties own no window; the shown row owns `[instant,nextWrittenInstant)`.
+Before the first written frame E1 is empty. No backward frame scan or whole-trace scan
+is performed to find the shown frame/E1 window; materializing returned lists has its own cost.
+
+## Station persistence and privacy
+
+The input run is read-only. The existing station-root checks run before input access/writes;
+agent/report outputs additionally reject escaping links, final symlinks and hard-linked files.
+As with the converter, directory checks are path-based: the residual directory-swap race
+of ADR-0008 / DRS#22 is not claimed fixed by this increment. Restrict station-root write access
+to the operator. No permission/ACL changes to other folders or station policies are made.
+
+The operator owns these files:
+
+| Path under station root | Purpose |
+| --- | --- |
+| `.drs-agent-salt` | 32 random bytes, exclusively created once (mode 0600 where supported); never returned or logged |
+| `run-<uuid>\agent\reveal.json` | Optional operator file, exactly `{"revealNames":true}` or `{"revealNames":false}` |
+| `run-<uuid>\agent\commands.jsonl` | Append-only local command arguments, exit code, cause, evidence kind, redaction flag and elapsed milliseconds |
+| `run-<uuid>\markers.station.json` | Existing station marker sidecar; add/remove share its existing lock and staged-write helpers |
+| `run-<uuid>\reports\stub-<kind>-<uuid>.json` | Explicit stub evidence, not rendered NI REPORT output |
+
+Default redaction replaces VI names, VISA call/resource strings, labels, ids, paths,
+free-text event/details fields and unknown string/key content with
+`h:` plus the first 12 lowercase hex digits of HMAC-SHA-256, keyed by that station's salt.
+Known protocol fields, curve names/units, counts, rows, relative instants, durations and values stay
+clear. Issued selector hashes remain usable without another layer of hashing.
+MCP request ids are protocol correlation identifiers, echoed unchanged; do not put private data in them.
+
+Only a **local operator**, outside either command surface, creates/edits the reveal file.
+It is checked before every valid command, defaults off, and invalid/unreadable content refuses
+the command. Reveal is per run, not inherited by another open. Remove the file or set false
+to revoke it; earlier explicitly revealed logs/reports are not retroactively scrubbed.
+Validation and execution failures remain redacted even when reveal is enabled.
+Never delete/replace a salt merely to make an error disappear: it changes all selectors.
+
+Logs are opened before driver execution. A write/close failure returns nonzero
+`log-failed` with `outcomeUnknown: true`: a side effect might already have completed.
+Before any safe station/run context exists, logging is impossible; the result explicitly
+says `logged: false` and why. A failed open with a usable destination is logged in that
+candidate run's agent directory, not in the previous run's revealed context. Later refusals
+can keep using that safe audit destination without claiming a driver is open. Malformed requests
+are logged as an opaque hash, not as untrusted property names or parser error text.
+Latency is command processing time up to the append, not E6 picture/display latency.
+
+Marker edits re-read the sidecar and re-correlate its merged markers at the preserved cursor.
+The stub **does not rewrite** the converted fixture or pretend to have reloaded DIAdem.
+The real driver must reconvert/reload as ADR-0019 decision 4 requires.
+Clip evidence contains one page record per written frame (including earlier written ties);
+each page's causal state still identifies the last written tie. Neither report type changes
+the cursor. Every document carries `evidence: "stub"`, `rendered: false`, `acceptance: false`.
+
+## FC-LAYOUT driver handoff
+
+Implement the interface in [src/agent-driver.mjs](../src/agent-driver.mjs):
+
+```js
+new Agent({ driverFactory: () => new DiademDriver() })
+```
+
+The factory creates a fresh driver for each attempted open. `evidence` must be `"diadem"`.
+Implement async `open(args, context)`, `cursorSet(args)`, `cursorStep(args)`, `state()`,
+`markerAdd(args)`, `markerRemove(args)`, `reportCursor()` and `reportClip(args)` with the
+data shapes above. `context` provides checked absolute `runDir`, `stationRoot`,
+`stationRunDir`, `matches(raw, selector)` and `writeStubReport(kind, payload)`.
+The latter is for stub JSON only; a DIAdem driver must perform and verify native report export,
+not use it as an acceptance substitute. Throw on failures (an `AgentError` code or I/O error);
+never print, return a success-shaped fallback, reveal names itself, or write to the input.
+
+Use `main(argv, {agent})` in [src/agent-stdio.mjs](../src/agent-stdio.mjs) for **both**
+transports. The shared agent owns schema validation, redaction, per-run reveal and auditing.
+A real driver must preserve the causal/tie, station-marker and cursor-preserving report
+semantics and use the approved DIAdem automation route. Laptop acceptance remains separate.
+
+## Host-free validation and baseline addition
+
+`test/agent.test.mjs` checks known answers, RFC 4231 HMAC output, privacy including errors,
+operator reveal/revoke, marker boundaries, station I/O failures and unchanged input bytes.
+`test/agent-stdio.test.mjs` checks real Node CLI/MCP subprocesses, protocol-only stdout,
+same-command parity, malformed/oversized input and transport failures.
+Only the existing synthetic generator is used; no operator/customer captures are read.
+
+**Exact A7 addition:** `test/approvals/agent-stub-transcript.approved.json`, produced by
+`test/agent-approvals.test.mjs`: all eight commands and all step kinds, known FC-INDEX ties,
+redacted state/arguments, station edits, non-rendered report metadata and one invalid command.
+The synthetic-only test salt/id generator is deterministic; production uses random values.
+Only the two open path fields and generated report path fields receive the ADR-0020
+`<work>`, `<station>` and `run-<uuid>` placeholders. No arbitrary strings/whole-output regex
+are masked. Latencies are asserted in tests, not normalized into an approval.
+
+Read the **entire** `.received.json` before deliberate local promotion:
+`npm run approve -- agent-stub-transcript`. Tests never update approved files.
+No A1–A6 baseline is changed, no received/capture/log/report file is committed, and
+an A7 match does not mark DRS-REQ-023 or laptop acceptance passed.

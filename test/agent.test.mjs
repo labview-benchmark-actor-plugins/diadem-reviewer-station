@@ -1,0 +1,364 @@
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { link, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { Agent } from '../src/agent.mjs';
+import { AgentStore, LOG_FILE, REVEAL_FILE, SALT_FILE } from '../src/agent-store.mjs';
+import { StubDriver } from '../src/agent-stub.mjs';
+import { commandSchema, inputSchema, validCommand, validResult } from '../src/agent-contract.mjs';
+import { validateSchema } from '../src/json-schema.mjs';
+import { encodeTdms } from '../src/tdms-writer.mjs';
+import { readStationMarkers } from '../src/convert.mjs';
+import { agentFixture, LABELS, request, TEST_SALT, treeDigest } from './helpers/agent-fixture.mjs';
+import { workDir } from './helpers/work-dir.mjs';
+
+let work;
+let counter = 0;
+before(() => { work = workDir('agent'); });
+after(() => work.remove());
+const fixture = () => agentFixture(join(work.dir, String(++counter)));
+const logPath = (f) => join(f.converted.stationRunDir, 'agent', LOG_FILE);
+const revealPath = (f) => join(f.converted.stationRunDir, 'agent', REVEAL_FILE);
+const hash = (value) => `h:${createHmac('sha256', TEST_SALT).update(value).digest('hex').slice(0, 12)}`;
+
+async function ok(agent, command, args = {}) {
+  const result = await agent.execute(request(command, args));
+  assert.equal(result.exitCode, 0, JSON.stringify(result));
+  assert.equal(result.evidence, 'stub');
+  assert.equal(result.logged, true);
+  assert.ok(validResult(result));
+  assert.match(result.cause, /stub evidence only; no DIAdem acceptance/);
+  return result.data;
+}
+
+test('T-023 E7: schema and shared dispatcher reject malformed commands without executing them', async () => {
+  const f = await fixture();
+  await ok(f.agent, 'open', f.args);
+  const before = await treeDigest(f.run.runDir);
+  const invalid = [
+    null, [], {}, request('invented secret command'), request('state', { 'Invented VI 1.vi': true }),
+    request('cursor.set', {}), request('cursor.set', { instantS: 0, markerId: 'fixture-start' }),
+    request('cursor.set', { instantS: NaN }), request('cursor.set', { instantS: Infinity }),
+    request('cursor.step', { by: 'dett', direction: 'next' }),
+    request('cursor.step', { by: 'frame', direction: 'next', vi: 'Invented VI 1.vi' }),
+    request('cursor.step', { by: 'visa', direction: 'next', minimumDurationS: -1 }),
+    request('cursor.step', { by: 'gap', direction: 'last' }),
+    request('marker.add', { label: '😀'.repeat(81) }),
+    request('marker.remove', {}), request('report.clip', { fromMarkerId: 'fixture-start' }),
+    request('open', { ...f.args, reveal: true }),
+    { command: 'state', arguments: {}, reveal: true },
+  ];
+  for (const value of invalid) {
+    assert.equal(validCommand(value), false);
+    const result = await f.agent.execute(value);
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.logged, true);
+    assert.equal(result.redacted, true);
+    assert.ok(validResult(result));
+  }
+  assert.deepEqual(await treeDigest(f.run.runDir), before);
+  assert.equal((await ok(f.agent, 'state')).instantS, 0);
+  for (const value of [
+    request('open', f.args), request('cursor.set', { instantS: -0.1 }),
+    request('cursor.step', { by: 'dett', direction: 'next', eventType: 26, vi: 'Invented VI 1.vi' }),
+    request('marker.add', { label: '😀'.repeat(80) }),
+  ]) {
+    assert.equal(validCommand(value), true);
+    assert.equal(validateSchema(value.arguments, inputSchema(value.command)), null, 'MCP uses the same argument schema');
+  }
+  assert.equal(validateSchema((await f.agent.execute(request('state'))), commandSchema.$defs.result, commandSchema), null);
+});
+
+test('T-023 E7: open, cursor.set, state and frame stepping preserve FC-INDEX causal/tie semantics', async () => {
+  const { agent, args } = await fixture();
+  let data = await ok(agent, 'open', args);
+  assert.equal(data.state.ShownRow, 0);
+  assert.equal(data.state.frame, null);
+  assert.deepEqual([data.state.E1.dettCount, data.state.E1.visaCount, data.state.E1.markerCount], [0, 0, 0]);
+  data = await ok(agent, 'cursor.set', { instantS: 0.2 });
+  const state = data.state;
+  assert.equal(state.ShownRow, 4, 'last written packet wins a tie');
+  assert.deepEqual([state.frame.row, state.frame.frameIndex, state.frame.instantS, state.frame.ageMs], [4, 3, 0.2, 0]);
+  assert.deepEqual([state.E1.fromS, state.E1.untilS], [0.2, 0.6]);
+  assert.deepEqual(state.E1.dett.map((event) => event.row), [4, 5]);
+  assert.deepEqual(state.E1.visa.map((call) => call.row), [3]);
+  assert.deepEqual(state.E1.markers.map((marker) => marker.row), [2]);
+  assert.deepEqual(state.curves.map((curve) => [curve.channel, curve.value, curve.unit]), [
+    ['CpuPct', 11, '%'], ['RamMb', 8001, 'MB'], ['DiskPct', 1, '%'],
+  ]);
+  assert.ok(state.curves.every((curve) => curve.sampleInstantS === 0.1995));
+  assert.equal(state.E1.dett[0].vi, hash('Invented VI 1.vi'));
+  assert.equal(state.E1.visa[0].call, hash('viRead (INVENTED::INSTR2)'));
+  data = await ok(agent, 'cursor.set', { markerId: state.markers[2].id });
+  assert.equal(data.state.instantS, 0.7, 'redacted marker ids are usable selectors');
+  assert.equal(data.state.ShownRow, 6);
+  assert.deepEqual(data.state.E1.visa.map((call) => call.row), [4, 5], 'last frame owns the unbounded final window');
+  assert.ok(data.state.curves.every((curve) => curve.value === null));
+  assert.equal((await ok(agent, 'open', { ...args, markerId: 'fixture-start' })).state.instantS, 0.1);
+  assert.equal((await ok(agent, 'open', { ...args, instantS: 0.25 })).state.ShownRow, 4, 'unwritten row holds the causal frame');
+  for (const [direction, row, instant] of [['previous', 2, 0.1], ['next', 4, 0.2], ['last', 6, 0.6], ['first', 2, 0.1]]) {
+    const stepped = await ok(agent, 'cursor.step', { by: 'frame', direction });
+    assert.deepEqual([stepped.state.ShownRow, stepped.state.instantS], [row, instant]);
+  }
+  const boundary = await agent.execute(request('cursor.step', { by: 'frame', direction: 'previous' }));
+  assert.equal(boundary.exitCode, 1);
+  assert.equal(boundary.data.code, 'step-boundary');
+  assert.equal((await ok(agent, 'state')).instantS, 0.1);
+  await ok(agent, 'cursor.set', { instantS: -1 });
+  assert.equal((await ok(agent, 'cursor.step', { by: 'frame', direction: 'next' })).state.ShownRow, 2);
+});
+
+test('T-023 E7: marker, DETT type/VI, strict slow VISA and gap steps have known answers including tied events', async () => {
+  const { agent, args } = await fixture();
+  await ok(agent, 'open', args);
+  assert.equal((await ok(agent, 'cursor.step', { by: 'marker', direction: 'next' })).state.instantS, 0.1);
+  assert.equal((await ok(agent, 'cursor.step', { by: 'marker', direction: 'next' })).state.instantS, 0.2);
+  assert.equal((await ok(agent, 'cursor.step', { by: 'marker', direction: 'previous' })).state.instantS, 0.1);
+  for (const filter of [{ eventType: 26 }, { vi: hash('Invented VI 1.vi') }, { eventType: 26, vi: 'Invented VI 1.vi' }]) {
+    await ok(agent, 'cursor.set', { instantS: 0.1 });
+    for (const [direction, row] of [['next', 4], ['next', 5], ['previous', 4]]) {
+      const { selection, state } = await ok(agent, 'cursor.step', { by: 'dett', direction, ...filter });
+      assert.deepEqual([selection.row, state.instantS, state.ShownRow], [row, 0.2, 4]);
+    }
+  }
+  await ok(agent, 'cursor.set', { instantS: -0.1 });
+  let data = await ok(agent, 'cursor.step', { by: 'visa', direction: 'next', minimumDurationS: 0.002 });
+  assert.deepEqual([data.selection.row, data.state.instantS, data.state.ShownRow], [5, 0.7, 6]);
+  data = await ok(agent, 'cursor.step', { by: 'visa', direction: 'previous', minimumDurationS: 0.001 });
+  assert.deepEqual([data.selection.row, data.state.instantS], [4, 0.6]);
+  await ok(agent, 'cursor.set', { instantS: -0.1 });
+  for (const [instant, row, shown] of [[0, 1, 0], [0.25, 5, 4], [0.6, 6, 6]]) {
+    const step = await ok(agent, 'cursor.step', { by: 'gap', direction: 'next' });
+    assert.deepEqual([step.state.instantS, step.selection.row, step.state.ShownRow], [instant, row, shown]);
+  }
+});
+
+test('T-023 E7: station-only marker add/remove refreshes E1 and leaves capture and converted TDMS bytes unchanged', async () => {
+  const f = await fixture();
+  const before = await treeDigest(f.run.runDir);
+  const tdms = await readFile(f.converted.tdmsPath);
+  await ok(f.agent, 'open', { ...f.args, instantS: 0.2 });
+  const added = await ok(f.agent, 'marker.add', { label: 'invented station label' });
+  assert.equal(added.marker.id, hash('invented-station-1'));
+  assert.equal(added.marker.label, hash('invented station label'));
+  assert.equal(added.state.instantS, 0.2);
+  assert.equal(added.state.E1.markerCount, 2);
+  assert.deepEqual(added.state.E1.markers.map((marker) => marker.kind), ['user-marker', 'station-marker']);
+  assert.equal((await readStationMarkers(f.converted.stationRunDir))[0].instantMs, 200);
+  const nonstation = await f.agent.execute(request('marker.remove', { id: 'fixture-middle' }));
+  assert.equal(nonstation.exitCode, 1);
+  assert.equal(nonstation.data.code, 'station-marker-not-found');
+  const removed = await ok(f.agent, 'marker.remove', { id: added.marker.id });
+  const log = (await readFile(logPath(f), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(log.at(-1).arguments.id, added.marker.id, 'issued selector hashes are not hashed a second time');
+  assert.equal(removed.state.instantS, 0.2);
+  assert.equal(removed.state.E1.markerCount, 1);
+  assert.deepEqual(await readStationMarkers(f.converted.stationRunDir), []);
+  assert.equal((await f.agent.execute(request('marker.remove', { id: added.marker.id }))).exitCode, 1);
+  await ok(f.agent, 'marker.add', { label: '😀'.repeat(80) });
+  assert.equal((await ok(new Agent(), 'open', { ...f.args, instantS: 0.2 })).state.E1.markerCount, 2, 'new process remerges the station sidecar');
+  assert.deepEqual(await readFile(f.converted.tdmsPath), tdms, 'stub does not pretend to reconvert/render');
+  assert.deepEqual(await treeDigest(f.run.runDir), before);
+});
+
+test('T-023 E7: reports are redacted stub JSON evidence, clip is inclusive and includes every written tie', async () => {
+  const f = await fixture();
+  const before = await treeDigest(f.run.runDir);
+  await ok(f.agent, 'open', { ...f.args, instantS: 0.2 });
+  const cursor = await ok(f.agent, 'report.cursor');
+  const clip = await ok(f.agent, 'report.clip', { fromMarkerId: 'fixture-start', toMarkerId: 'fixture-end' });
+  assert.deepEqual([cursor.pageCount, cursor.rendered, cursor.acceptance], [1, false, false]);
+  assert.deepEqual([clip.pageCount, clip.rendered, clip.acceptance], [4, false, false]);
+  assert.match(cursor.path, /^h:[a-f0-9]{12}$/);
+  const reports = join(f.converted.stationRunDir, 'reports');
+  const files = await readdir(reports);
+  assert.equal(files.length, 2);
+  const documents = await Promise.all(files.map(async (name) => JSON.parse(await readFile(join(reports, name), 'utf8'))));
+  for (const doc of documents) {
+    assert.equal(doc.schema, 'diadem-reviewer-station/stub-report@1');
+    assert.equal(doc.evidence, 'stub');
+    assert.equal(doc.rendered, false);
+    assert.equal(doc.acceptance, false);
+  }
+  const pages = documents.find((doc) => doc.kind === 'clip').pages;
+  assert.deepEqual(pages.map((page) => page.frame.row), [2, 3, 4, 6]);
+  assert.deepEqual(pages.map((page) => page.state.ShownRow), [2, 4, 4, 6], 'page identity does not change causal tie ownership');
+  assert.equal((await ok(f.agent, 'state')).instantS, 0.2);
+  const reversed = await f.agent.execute(request('report.clip', { fromMarkerId: 'fixture-end', toMarkerId: 'fixture-start' }));
+  assert.equal(reversed.data.code, 'clip-order');
+  assert.equal((await readdir(reports)).length, 2);
+  assert.deepEqual(await treeDigest(f.run.runDir), before);
+});
+
+test('T-023 E7: RFC 4231 HMAC known answer and default no-name regression cover outputs, logs and error paths', async () => {
+  const rfc = new AgentStore({ runDir: '.', stationRoot: '.' });
+  rfc.salt = Buffer.alloc(20, 0x0b);
+  assert.equal(rfc.hash('Hi There'), 'h:b0344c61d8db');
+  const f = await fixture();
+  const output = [];
+  const call = async (command, args = {}) => { const value = await f.agent.execute(request(command, args)); output.push(value); return value; };
+  await call('open', { ...f.args, instantS: 0.2 });
+  await call('state');
+  await call('marker.add', { label: 'invented private label' });
+  await call('cursor.step', { by: 'dett', direction: 'next', vi: 'Invented VI 1.vi' });
+  await call('report.cursor');
+  await call('invented private label', { 'Invented VI 1.vi': f.args.runDir });
+  await call('state', { secretPath: f.args.stationRoot });
+  await call('open', { ...f.args, stationRoot: join(f.args.stationRoot, 'invented missing station') });
+  const log = await readFile(logPath(f), 'utf8');
+  const entries = log.trim().split('\n').map(JSON.parse);
+  assert.equal(entries.length, 7);
+  for (const entry of entries) {
+    assert.ok(Number.isFinite(entry.latencyMs) && entry.latencyMs >= 0);
+    assert.equal(entry.evidence, 'stub');
+    assert.equal(entry.redacted, true);
+  }
+  const reports = join(f.converted.stationRunDir, 'reports');
+  const all = JSON.stringify(output) + log
+    + (await Promise.all((await readdir(reports)).map((name) => readFile(join(reports, name), 'utf8')))).join('');
+  for (const name of [...LABELS, 'Invented VI 0.vi', 'Invented VI 1.vi', 'INVENTED::INSTR',
+    'Invented Event', 'invented detail', 'invented private label', f.args.runDir, f.args.stationRoot, 'invented missing station']) {
+    assert.equal(all.includes(name), false, 'unrevealed name in output/log/evidence');
+    assert.equal(all.includes(JSON.stringify(name).slice(1, -1)), false, 'escaped unrevealed name in output/log/evidence');
+  }
+  assert.equal(output.at(-1).exitCode, 1);
+  assert.equal(output.at(-1).logged, true, 'failed open logs under its own safe candidate station');
+  const reloaded = new Agent();
+  const again = await ok(reloaded, 'open', { ...f.args, instantS: 0.2 });
+  assert.equal(again.state.E1.dett[0].vi, hash('Invented VI 1.vi'), 'salt survives sessions');
+});
+
+test('T-023 E7: only operator files reveal a run, revoke immediately, and fail closed when malformed', async () => {
+  const f = await fixture();
+  await ok(f.agent, 'open', { ...f.args, instantS: 0.2 });
+  await writeFile(revealPath(f), '{"revealNames":true}\n');
+  let result = await f.agent.execute(request('state'));
+  assert.equal(result.redacted, false);
+  assert.equal(result.data.E1.dett[0].vi, 'Invented VI 1.vi');
+  await ok(f.agent, 'marker.add', { label: 'invented operator-visible label' });
+  assert.ok((await readFile(logPath(f), 'utf8')).includes('invented operator-visible label'));
+  await rm(revealPath(f));
+  result = await f.agent.execute(request('state'));
+  assert.equal(result.redacted, true);
+  assert.equal(result.data.E1.dett[0].vi, hash('Invented VI 1.vi'));
+  for (const content of ['not JSON', '{"revealNames":"true"}', '{"revealNames":true,"extra":true}']) {
+    await writeFile(revealPath(f), content);
+    result = await f.agent.execute(request('state'));
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.data.code, 'reveal-invalid');
+    assert.equal(result.redacted, true);
+    assert.equal(result.logged, true);
+  }
+  await writeFile(revealPath(f), '{"revealNames":true}');
+  assert.equal((await f.agent.execute(request('open', { ...f.args, reveal: true }))).exitCode, 2);
+  const other = await fixture();
+  assert.equal((await f.agent.execute(request('open', { ...other.args, instantS: 0.2 }))).redacted, true);
+});
+
+test('T-023 E7: missing, malformed and pre-index TDMS are explicit failures; failed open keeps the old session', async () => {
+  const good = await fixture();
+  const bad = await fixture();
+  await ok(good.agent, 'open', { ...good.args, instantS: 0.2 });
+  await rm(bad.converted.tdmsPath);
+  const unopened = new Agent();
+  assert.equal((await unopened.execute(request('open', bad.args))).exitCode, 1);
+  const noDriver = await unopened.execute(request('state'));
+  assert.equal(noDriver.data.code, 'not-open');
+  assert.equal(noDriver.logged, true, 'a safe failed-open destination remains available for refusal auditing');
+  let result = await good.agent.execute(request('open', bad.args));
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.data.code, 'io-failed');
+  assert.equal((await ok(good.agent, 'state')).instantS, 0.2);
+  for (const content of [Buffer.alloc(0), Buffer.from('TDSm'), Buffer.from('invented invalid TDMS')]) {
+    await writeFile(bad.converted.tdmsPath, content);
+    result = await good.agent.execute(request('open', bad.args));
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.data.code, 'tdms-invalid');
+  }
+  const frames = bad.converted.file.groups.find((group) => group.name === 'Frames');
+  const shown = frames.channels.find((channel) => channel.name === 'ShownRow');
+  shown.type = 'float64';
+  await writeFile(bad.converted.tdmsPath, encodeTdms(bad.converted.file));
+  assert.equal((await good.agent.execute(request('open', bad.args))).data.code, 'tdms-invalid', 'channel types are part of the contract');
+  frames.channels = frames.channels.filter((channel) => channel.name !== 'ShownRow');
+  await writeFile(bad.converted.tdmsPath, encodeTdms(bad.converted.file));
+  assert.equal((await good.agent.execute(request('open', bad.args))).data.code, 'tdms-invalid');
+  result = await new Agent().execute(request('state'));
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.logged, false);
+  assert.match(result.cause, /no safe station context/);
+});
+
+test('T-023 E7: station roots, redirected agent/reports folders and hard-linked logs cannot write into capture', async () => {
+  const f = await fixture();
+  const before = await treeDigest(f.run.runDir);
+  let result = await f.agent.execute(request('open', { ...f.args, stationRoot: join(f.run.runDir, 'station') }));
+  assert.equal(result.data.code, 'root-in-run');
+  await ok(f.agent, 'open', f.args);
+  await rm(logPath(f));
+  await link(join(f.run.runDir, 'capture.json'), logPath(f));
+  result = await f.agent.execute(request('marker.add', { label: 'must not be added' }));
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.logged, false);
+  assert.equal(await readStationMarkers(f.converted.stationRunDir), null);
+  await rm(logPath(f));
+  const agentDirectory = join(f.converted.stationRunDir, 'agent');
+  await rename(agentDirectory, `${agentDirectory}-saved`);
+  await symlink(f.run.runDir, agentDirectory, process.platform === 'win32' ? 'junction' : 'dir');
+  result = await f.agent.execute(request('state'));
+  assert.equal(result.exitCode, 1);
+  await rm(agentDirectory);
+  await rename(`${agentDirectory}-saved`, agentDirectory);
+  const reports = join(f.converted.stationRunDir, 'reports');
+  await symlink(f.run.runDir, reports, process.platform === 'win32' ? 'junction' : 'dir');
+  result = await f.agent.execute(request('report.cursor'));
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.logged, true);
+  await rm(reports);
+  assert.deepEqual(await treeDigest(f.run.runDir), before);
+});
+
+test('T-023 E7: log/reveal/salt and driver I/O failures never become a successful command', async () => {
+  const f = await fixture();
+  await ok(f.agent, 'open', f.args);
+  await rm(logPath(f));
+  await mkdir(logPath(f));
+  assert.equal((await f.agent.execute(request('cursor.set', { instantS: 0.2 }))).exitCode, 1);
+  await rm(logPath(f), { recursive: true });
+  assert.equal((await ok(f.agent, 'state')).instantS, 0);
+  class FailingLog extends AgentStore {
+    async appendLog() { throw Object.assign(new Error('invented log failure'), { code: 'ENOSPC' }); }
+  }
+  const noLog = new Agent({ storeFactory: (args) => new FailingLog(args) });
+  const result = await noLog.execute(request('open', f.args));
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.logged, false);
+  assert.equal(result.data.code, 'log-failed');
+  assert.equal(result.data.outcomeUnknown, true);
+  class FailingDriver extends StubDriver {
+    async reportCursor() { throw Object.assign(new Error(`Invented VI 1.vi: ${f.args.runDir}`), { code: 'EACCES' }); }
+  }
+  const failing = new Agent({ driverFactory: () => new FailingDriver() });
+  await ok(failing, 'open', f.args);
+  const failed = await failing.execute(request('report.cursor'));
+  assert.equal(failed.exitCode, 1);
+  assert.equal(failed.logged, true);
+  assert.equal(failed.data.code, 'io-failed');
+  assert.equal(JSON.stringify(failed).includes('Invented VI'), false);
+  class InvalidDriver extends StubDriver {
+    async reportCursor() { return { unencodable: 1n }; }
+    async cursorStep() { throw null; }
+  }
+  const invalid = new Agent({ driverFactory: () => new InvalidDriver() });
+  await ok(invalid, 'open', f.args);
+  const badData = await invalid.execute(request('report.cursor'));
+  assert.equal(badData.exitCode, 1);
+  assert.equal(badData.data.code, 'driver-failed');
+  assert.equal((await invalid.execute(request('cursor.step', { by: 'frame', direction: 'next' }))).data.code, 'driver-failed');
+  assert.equal(JSON.parse((await readFile(logPath(f), 'utf8')).trim().split('\n').at(-1)).exitCode, 1);
+  await writeFile(join(f.args.stationRoot, SALT_FILE), 'bad');
+  const salt = await new Agent().execute(request('open', f.args));
+  assert.equal(salt.exitCode, 1);
+  assert.equal(salt.data.code, 'salt-invalid');
+});

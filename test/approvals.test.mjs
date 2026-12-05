@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { encodeJson, verifyApproval } from './helpers/approvals.mjs';
+import { workDir } from './helpers/work-dir.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const approvals = join(root, 'test', 'approvals');
@@ -90,13 +90,15 @@ test('approval command lists without changing files and rejects invalid names', 
 });
 
 test('approval command promotes JSON and text only in an isolated directory', () => {
-  const sandbox = mkdtempSync(join(tmpdir(), 'drs-approval-'));
+  const work = workDir('approval-promotion');
+  const sandbox = work.dir;
   try {
     const directory = join(sandbox, 'test', 'approvals');
     mkdirSync(directory, { recursive: true });
     mkdirSync(join(sandbox, 'test', 'helpers'), { recursive: true });
     mkdirSync(join(sandbox, 'tools'), { recursive: true });
-    for (const file of ['tools/approve.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
+    mkdirSync(join(sandbox, 'src'), { recursive: true });
+    for (const file of ['tools/approve.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs', 'src/tdms-reader.mjs']) {
       copyFileSync(join(root, file), join(sandbox, file));
     }
     const files = {
@@ -123,7 +125,7 @@ test('approval command promotes JSON and text only in an isolated directory', ()
       assert.deepEqual(readFileSync(join(directory, file)), Buffer.from(files[file]));
     }
   } finally {
-    rmSync(sandbox, { recursive: true, force: true });
+    work.remove();
   }
 });
 

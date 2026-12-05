@@ -852,6 +852,24 @@ async function removeIfOurs(path, identity, remove, check) {
  * @param {object} [options.fs] replaces node:fs/promises' open (for the lock and the staging file) and rename in tests
  */
 export async function addStationMarker({ runDir, stationRoot, instantMs, label = '', createdAt = new Date().toISOString(), id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { writeFile, rename } }) {
+  const marker = { ...(id !== undefined ? { id } : {}), kind: STATION_MARKER_KIND, instantMs, label, createdAt };
+  checkStationMarker(marker, 'the new station marker');
+  return editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs }, (markers) => ({
+    marker, markers: [...markers, marker],
+  }));
+}
+
+/** Remove exactly one station-owned id under the same lock and boundary checks as addition. */
+export async function removeStationMarker({ runDir, stationRoot, id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { open, rename } }) {
+  if (typeof id !== 'string' || id === '') refuse('bad-input', 'give a nonempty station marker id');
+  return editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs }, (markers) => {
+    const found = markers.filter((marker) => marker.id === id);
+    if (found.length !== 1) refuse('station-marker-not-found', 'the id must identify exactly one station marker');
+    return { marker: found[0], markers: markers.filter((marker) => marker.id !== id) };
+  });
+}
+
+async function editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs }, edit) {
   if (typeof runDir !== 'string' || runDir === '') refuse('bad-run-folder', 'give the LBA run folder the marker belongs to');
   if (typeof lockTimeoutMs !== 'number' || !Number.isFinite(lockTimeoutMs) || lockTimeoutMs < 0) {
     refuse('bad-input', `lockTimeoutMs must be a finite number of ms, 0 or more; got ${String(lockTimeoutMs)}`);
@@ -859,8 +877,6 @@ export async function addStationMarker({ runDir, stationRoot, instantMs, label =
   const root = await checkStationRoot(stationRoot, runDir);
   const lbaRun = basename(resolve(runDir));
   if (!RUN_DIRECTORY.test(lbaRun)) refuse('bad-run-folder', `${runDir} is not an LBA run folder (run-<uuid>)`);
-  const marker = { ...(id !== undefined ? { id } : {}), kind: STATION_MARKER_KIND, instantMs, label, createdAt };
-  checkStationMarker(marker, 'the new station marker');
   const stationRunDir = join(root, lbaRun);
   const path = join(stationRunDir, STATION_MARKERS_FILE);
   await checkStationRoot(stationRoot, runDir);
@@ -872,7 +888,7 @@ export async function addStationMarker({ runDir, stationRoot, instantMs, label =
   const lock = await acquireLock(`${path}${LOCK_SUFFIX}`, lockTimeoutMs, recheck, fs.open ?? open);
   try {
     await recheck();
-    const markers = [...((await readStationMarkers(stationRunDir)) ?? []), marker];
+    const { marker, markers } = edit((await readStationMarkers(stationRunDir)) ?? []);
     const bytes = Buffer.from(`${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers }, null, 2)}\n`, 'utf8');
     await writeStagedOwned(path, bytes, fs.open ?? open, fs.rename ?? rename, recheck);
     return { path, marker, markers };

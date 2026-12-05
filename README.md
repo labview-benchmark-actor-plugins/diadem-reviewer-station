@@ -9,6 +9,19 @@ and Vibration Toolkit.
 [#1](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/1); the converter reads DETT
 `.det` traces (#10), converts a run folder to `run.tdms` (#11), joins the DETT `.txt` export and reads the NI I/O
 Trace exports (#12), merges the station markers into `Markers` (#13) and writes the `Uniform` waveforms (#14).
+The Node-only E7 agent contract (#44) adds CLI/stdio MCP control over a converted-fixture stub;
+this is not a DIAdem driver or laptop acceptance result.
+
+## Local agent (E7)
+
+`node bin\drs-agent.mjs` accepts stateful JSONL commands; `node bin\drs-agent.mjs --mcp`
+exposes exactly the same eight commands as local stdio MCP tools, with no network listener.
+Both default to salted-HMAC redaction, an operator-controlled per-run reveal file, and local
+arguments/exit-code/latency logs under `<stationRoot>\run-<uuid>\agent\`.
+The stub reads existing FC-INDEX `run.tdms`, writes only station markers and explicitly
+non-rendered JSON report evidence, and never opens DIAdem or writes the input capture.
+See the [command/schema/driver contract](docs/agent-api.md), including the exact A7 baseline
+addition and FC-LAYOUT handoff. No runtime dependencies or compilation step are added.
 
 ## Converter
 
@@ -92,8 +105,9 @@ later, as CI runs.
 - `src/dett.mjs`: the DETT reader, with the limits 256 MiB and 8,000,000 records unless the options set others.
 - `vendor/lba-dett/`: LBA's reader, vendored unchanged; see its [`VENDORED.md`](vendor/lba-dett/VENDORED.md).
 
-`npm test` runs the tests with `node:test`. They read each `run.tdms` back with their own TDMS reader
-(`test/helpers/tdms-read.mjs`). When a Python with `npTDMS` is found (`DRS_NPTDMS_PYTHON`, else `python3` or
+`npm test` runs the tests with `node:test`. They read each `run.tdms` back with the independent TDMS reader
+(`src/tdms-reader.mjs`, shared with the agent stub through `test/helpers/tdms-read.mjs`).
+When a Python with `npTDMS` is found (`DRS_NPTDMS_PYTHON`, else `python3` or
 `python`), one more test checks the file with npTDMS; otherwise it is skipped, and CI installs no Python packages for
 it. T-006 fetches LBA's public trace and its expected decode from GitHub at
 test time, from `ext-v2.0.1` pinned by its commit, so it needs network access; the trace is never committed

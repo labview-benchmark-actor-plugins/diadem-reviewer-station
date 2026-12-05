@@ -283,3 +283,5 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
   5. The median and maximum delay from a cursor step to the new picture, with E1's text shown, are recorded over 100 steps (E6).
   6. In the operator's acceptance run, on one real LabVIEW-launch capture opened from LBA 3.0.0 (DRS-REQ-018), each of P1 to E7 has a verdict. For E7, Copilot CLI on the laptop answers the fixed task list in #35 using only E7; the redaction check runs on its transcript. Only the verdicts, the timings and the notes are recorded, with no run data (DRS-REQ-016).
 - Verification: Test (T-023), and Demonstration (the operator's acceptance run).
+  The Node-only E7 contract/stub and A7 regression are described in
+  [the agent API](../agent-api.md); they do not replace the DIAdem driver or real laptop acceptance.
