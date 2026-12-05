@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { REQUIREMENTS_SNAPSHOT_MAX_BYTES } from '../src/requirements.mjs';
@@ -33,6 +34,14 @@ function normalize(text, replacements) {
   return text;
 }
 
+function normalizeRequirementsSuccess(text, root) {
+  const summary = JSON.parse(text.slice('exit: 0\nstdout:\n'.length, -'stderr:\n'.length));
+  assert.ok(isAbsolute(summary.tdms));
+  const output = relative(root, summary.tdms);
+  assert.ok(output && output !== '..' && !output.startsWith(`..${sep}`) && !isAbsolute(output));
+  return normalize(text, [[summary.tdms, `<station>/${output.split(sep).join('/')}`]]);
+}
+
 test('CLI usage output', async (t) => {
   for (const [name, cli, args, status] of [
     ['cli-drs-convert-help', convertCli, ['--help'], 0],
@@ -62,8 +71,30 @@ test('CLI conversion success', async (t) => {
 
   const root = join(work.dir, 'requirements-success');
   const requirements = run(requirementsCli, [snapshot, '--station-root', root], 0);
-  const output = join(root, 'requirements-20261205T130000Z-fa90415e', 'requirements.tdms');
-  await t.test('requirements success', (t) => verifyApproval(t, 'cli-drs-requirements-success', normalize(requirements, [[output, '<station>/requirements-20261205T130000Z-fa90415e/requirements.tdms']]), { kind: 'text' }));
+  await t.test('requirements success', (t) => verifyApproval(t, 'cli-drs-requirements-success', normalizeRequirementsSuccess(requirements, root), { kind: 'text' }));
+});
+
+test('requirements success normalizes an edited snapshot output path', () => {
+  const root = join(work.dir, 'requirements-edited-station');
+  const editedSnapshot = join(work.dir, 'requirements-edited.json');
+  const data = JSON.parse(readFileSync(snapshot, 'utf8'));
+  data.members[0].api[0].name = 'zero revised';
+  const bytes = JSON.stringify(data);
+  writeFileSync(editedSnapshot, bytes);
+  const original = run(requirementsCli, [snapshot, '--station-root', root], 0);
+  const edited = run(requirementsCli, [editedSnapshot, '--station-root', root], 0);
+  const normalizedOriginal = normalizeRequirementsSuccess(original, root);
+  const normalizedEdited = normalizeRequirementsSuccess(edited, root);
+  const originalSummary = JSON.parse(normalizedOriginal.slice('exit: 0\nstdout:\n'.length, -'stderr:\n'.length));
+  const summary = JSON.parse(normalizedEdited.slice('exit: 0\nstdout:\n'.length, -'stderr:\n'.length));
+  const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 8);
+  assert.equal(summary.tdms, `<station>/requirements-20261205T130000Z-${hash}/requirements.tdms`);
+  assert.notEqual(originalSummary.tdms, summary.tdms);
+  assert.ok(!normalizedEdited.includes(work.dir));
+  assert.ok(!normalizedEdited.includes(JSON.stringify(work.dir).slice(1, -1)));
+  assert.throws(() => normalizeRequirementsSuccess(
+    `exit: 0\nstdout:\n${JSON.stringify({ tdms: join(`${root}-other`, 'requirements.tdms') })}\nstderr:\n`, root,
+  ));
 });
 
 test('reachable converter refusals', async (t) => {
