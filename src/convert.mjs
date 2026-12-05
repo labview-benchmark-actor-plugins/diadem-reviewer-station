@@ -556,8 +556,10 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const bytes = encodeTdms(file);
 
   const stationRunDir = join(root, lbaRun);
+  // The station root may have become a link into a run while the inputs were read: check before creating anything,
+  // and again once the destination exists.
+  await checkStationRoot(stationRoot, runDir);
   await mkdir(stationRunDir, { recursive: true });
-  // Checked again now that the destination exists: it may have become a link into a run while the inputs were read.
   await checkStationRoot(stationRoot, runDir);
   const tdmsPath = join(stationRunDir, RUN_FILE);
   const staging = `${tdmsPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;

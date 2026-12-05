@@ -81,6 +81,26 @@ function tryLink(target, path) {
   }
 }
 
+test('T-014.1: a station root swapped for a link into the run while the inputs are read is refused before anything is created', async (t) => {
+  const parent = join(work.dir, 'swapped-root');
+  const run = await writeSyntheticRun(parent);
+  const before = listing(run.runDir);
+  const station = join(parent, 'station');
+  let linked = false;
+  const swappingDett = async (context) => {
+    linked = tryLink(run.runDir, station);
+    return injectedDettSource(run.dettTrace)(context);
+  };
+  const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: swappingDett }).catch((error) => error);
+  if (!linked) {
+    t.skip('links cannot be made here');
+    return;
+  }
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', String(outcome));
+  assert.deepEqual(listing(run.runDir), before, 'no folder, run.tdms or staging file was created in the run folder');
+  assert.equal(existsSync(join(run.runDir, run.runName)), false, 'no station run folder was created inside the run');
+});
+
 test('T-014.1: a destination <root>/<run folder name> that is a link into a run is refused, and the run folder stays', async (t) => {
   const parent = join(work.dir, 'linked-destination');
   const run = await writeSyntheticRun(parent);
