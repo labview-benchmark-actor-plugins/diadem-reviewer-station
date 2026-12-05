@@ -29,6 +29,20 @@ All notable changes to this repository are recorded here. The format follows
   read from `DRS_LBA_FIXTURES` offline) and checked by SHA-256, to its expected values; with the limit tests of
   DRS-REQ-009.5 and the vendored files' SHA-256 check.
 - The `tests` workflow: `npm test` on Node.js 24 on every pull request and every push to `develop` and `main`.
+- The run converter (#11, DRS-REQ-005 criteria 1 to 4, DRS-REQ-007, DRS-REQ-013, DRS-REQ-014): `drs-convert
+  <runFolder> --station-root <dir>` writes `<dir>\run-<uuid>\run.tdms` in the layout
+  `diadem-reviewer-station/run@1` (ADR-0002) with the groups `Frames`, `Resources`, `Gpu`, `DettEvents`, `VisaCalls`,
+  `Markers` (from `capture.json` markers) and `Uniform` (empty until #14), `Time_s` and `Time` on the time axis of
+  ADR-0004, the root properties of ADR-0002 and ADR-0009 with `absent_inputs`, and each group's span, the DETT
+  overflow state, `late_start`, `clock_assumed` and the GPU utilization lag (DRS-REQ-013). It only reads the run
+  folder, refuses a station root inside `captures\run-*` or inside any LBA run folder (one holding a run marker such
+  as `capture.json`) before reading anything, and refuses LBA schema strings it
+  does not know. Its DETT and NI I/O Trace sources are pluggable; this build reads the `.det` and no NI I/O Trace
+  export (#12).
+- `src/tdms-writer.mjs`, a TDMS 2.0 writer with no dependencies, and `src/synthetic-run.mjs`, the synthetic run
+  generator of ADR-0015 (decision 1), whose runs the tests write at test time and never commit.
+- T-005 (criteria 1 to 4), T-007, T-013 and T-014, which read `run.tdms` back with a test-only TDMS reader, and an
+  optional cross-check with npTDMS that runs when a Python with `nptdms` is found and is skipped otherwise.
 
 ### Changed
 

@@ -99,14 +99,21 @@ test('drs-convert --read-det: decodes the public trace, and refuses it with --de
   assertBothRemedies(refused.stderr, '--dett-max-records');
 });
 
-test('drs-convert: usage errors exit 2, and converting a run is not implemented yet', () => {
-  for (const args of [[], ['--read-det', 'x.det', '--dett-max-records', '0'], ['--read-det', 'x.det', '--dett-max-mib', 'lots'], ['--bogus']]) {
+test('drs-convert: usage errors exit 2', () => {
+  const usageErrors = [
+    [],
+    ['--read-det', 'x.det', '--dett-max-records', '0'],
+    ['--read-det', 'x.det', '--dett-max-mib', 'lots'],
+    ['--bogus'],
+    ['runDir', 'stationRoot'],
+    ['runDir'],
+    ['--station-root', 'stationRoot'],
+    ['--read-det', 'x.det', '--station-root', 'stationRoot'],
+  ];
+  for (const args of usageErrors) {
     const run = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
     assert.equal(run.status, 2, `${args.join(' ')}: ${run.stderr}`);
   }
-  const run = spawnSync(process.execPath, [CLI, 'runDir', 'stationRoot', '--dett-max-mib', '512'], { encoding: 'utf8' });
-  assert.equal(run.status, 1);
-  assert.match(run.stderr, /not implemented/);
 });
 
 const KIB_AS_MIB = 1 / 1024;
