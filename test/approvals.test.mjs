@@ -83,6 +83,26 @@ test('web-text normalizes browser refs in standalone and compound attributes onl
   }
 });
 
+test('web-text preserves refs in names and hint values while normalizing node attributes', (t) => {
+  const name = 'harness-web-missing';
+  const path = join(approvals, `${name}.received.txt`);
+  try {
+    for (const ref of ['e42', 'e99']) {
+      const input = `- link "Use [ref=${ref}] hint=example" [ref=e123] hint="literal [ref=${ref}]"\n`
+        + '- heading [level=1, ref=e456, label="literal, ref=e789"]\n'
+        + `- StaticText "Use [ref=${ref}] hint=example"\n`;
+      assert.throws(() => verifyApproval(t, name, input, { kind: 'web-text' }), /baseline missing/);
+      assert.equal(readFileSync(path, 'utf8'), input.replace('ref=e123', 'ref').replace('ref=e456', 'ref'));
+    }
+    const baseline = readFileSync(join(approvals, 'web-drs-req-020.approved.txt'), 'utf8');
+    verifyApproval(t, 'web-drs-req-020', baseline.replaceAll('[ref]', '[ref=e123]')
+      .replaceAll(', ref]', ', ref=e123]'), { kind: 'web-text' });
+    assert.equal(readFileSync(join(approvals, 'web-drs-req-020.approved.txt'), 'utf8'), baseline);
+  } finally {
+    rmSync(path, { force: true });
+  }
+});
+
 test('approval command lists without changing files and rejects invalid names', () => {
   const result = spawnSync(process.execPath, ['tools/approve.mjs', '../escape'], { cwd: root, encoding: 'utf8' });
   assert.notEqual(result.status, 0);
