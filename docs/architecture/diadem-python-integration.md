@@ -15,10 +15,10 @@ integration material. It stops where the links leave DIAdem.
 | --- | --- | --- |
 | S1 | NI, [Integrating Python Code in NI DIAdem](https://www.ni.com/en/support/documentation/supplemental/25/integrating-python-code-in-ni-diadem.html) | 2026-12-05 |
 | S2 | NI, *DIAdem and Python Version Compatibility - Apr 2026.xlsx*, linked from S1, SHA-256 `7FEB7D3F…9026` | 2026-12-05 |
-| S3 | NI KB, Running an external program from a DIAdem script (linked from S1) | 2026-12-05 |
-| S4 | NI KB, Reloading a changed Python module in DIAdem (linked from S1) | 2026-12-05 |
-| S5 | NI KB, Reading the output of an external command in DIAdem (linked from S1) | 2026-12-05 |
-| S6 | NI KB, `ModuleNotFoundError` when running Python in DIAdem (linked from S1) | 2026-12-05 |
+| S3 | NI KB, [How Can I Execute an External Program from a NI DIAdem Script?](https://knowledge.ni.com/KnowledgeArticleDetails?id=kA00Z000000kKLkSAM&l=en-US) | 2026-12-05 |
+| S4 | NI KB, [How To Apply Changes on a Python Script Without Restarting NI DIAdem?](https://knowledge.ni.com/KnowledgeArticleDetails?id=kA03q000001DttLCAS&l=en-US) | 2026-12-05 |
+| S5 | NI KB, [Accessing the Output of an External Command Executed in a NI DIAdem Script](https://knowledge.ni.com/KnowledgeArticleDetails?id=kA00Z000000kKOjSAM&l=en-US) | 2026-12-05 |
+| S6 | NI KB, [Error Importing Python Module in NI DIAdem SCRIPT](https://knowledge.ni.com/KnowledgeArticleDetails?id=kA03q000000x47ECAQ&l=en-US) | 2026-12-05 |
 | S7 | NI KB, [Python Has Failed To Initialize in DIAdem](https://knowledge.ni.com/KnowledgeArticleDetails?id=kA03q000000wxMvCAI&l=en-US) | 2026-12-05 |
 | S8 | NI KB, [Debugging DIAdem User Dialogs (SUD) and DataPlugins](https://knowledge.ni.com/KnowledgeArticleDetails?id=kA00Z0000019N1nSAE&l=en-US) | 2026-12-05 |
 | S9 | NI KB, [Editing the PATH Environment Variable for TestStand's Python Adapter](https://knowledge.ni.com/KnowledgeArticleDetails?id=kA03q000000YITnCAO&l=en-US) (the PATH link `kA00Z000000g0jjSAA` redirects here) | 2026-12-05 |
@@ -46,7 +46,7 @@ virtual environment.
 - Neither source lists Python 3.14 for any DIAdem version.
 - DIAdem 2022 Q4 and earlier installed their own Python. From 2023 Q2 DIAdem
   does not install Python; you install it yourself (S1).
-- DIAdem 2018 and later are 64-bit only, so Python must be 64-bit (S7, S10).
+- DIAdem 2018 and later are offered in 64-bit only (S10; S7 says 2019 and later). Python must match DIAdem's bitness, so it must be 64-bit (S7).
 
 ## 2. How DIAdem chooses the Python it runs
 
@@ -229,10 +229,13 @@ These are findings for station decisions, not decisions themselves.
 
 - **Pin the Python version.** On the station, use a 64-bit Python from 3.8 to
   3.13 in a venv, chosen with the *User-defined* setting.
-  - On the workstation where this page was written, the default Python on
-    `PATH` is 3.14, which NI does not list.
-  - So *Automatic* would pick an unsupported Python there. The same check
-    belongs on the laptop before the first station script runs.
+  - On the workstation where this page was written, the only installed Python
+    is 3.14, which NI does not list.
+  - Its folder is not on `PATH`. `PATH` holds only the WindowsApps alias and
+    the Python install manager's launchers, so *Automatic* has nothing
+    supported to find there.
+  - Before the first station script runs on the laptop, do the section 8
+    checks there: `where python`, and the App execution aliases.
 - **Record the environment.** A station script should:
   - check `IsAvailPython` before relying on Python;
   - record `ApplicationPythonInstallPath` with its outputs;
