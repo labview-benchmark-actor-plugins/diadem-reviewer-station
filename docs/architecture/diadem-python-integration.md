@@ -14,7 +14,7 @@ integration material. It stops where the links leave DIAdem.
 | ID | Source | Read |
 | --- | --- | --- |
 | S1 | NI, [Integrating Python Code in NI DIAdem](https://www.ni.com/en/support/documentation/supplemental/25/integrating-python-code-in-ni-diadem.html) | 2026-12-05 |
-| S2 | NI, *DIAdem and Python Version Compatibility - Apr 2026.xlsx*, linked from S1, SHA-256 `7FEB7D3F…9026` | 2026-12-05 |
+| S2 | NI, *DIAdem and Python Version Compatibility - Apr 2026.xlsx*, linked from S1, SHA-256 `7feb7d3ff5316ebea74f3172d8cb478f2c44765bfe8f6d30c5d53f91ce789026` | 2026-12-05 |
 | S3 | NI KB, [How Can I Execute an External Program from a NI DIAdem Script?](https://knowledge.ni.com/KnowledgeArticleDetails?id=kA00Z000000kKLkSAM&l=en-US) | 2026-12-05 |
 | S4 | NI KB, [How To Apply Changes on a Python Script Without Restarting NI DIAdem?](https://knowledge.ni.com/KnowledgeArticleDetails?id=kA03q000001DttLCAS&l=en-US) | 2026-12-05 |
 | S5 | NI KB, [Accessing the Output of an External Command Executed in a NI DIAdem Script](https://knowledge.ni.com/KnowledgeArticleDetails?id=kA00Z000000kKOjSAM&l=en-US) | 2026-12-05 |
