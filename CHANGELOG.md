@@ -43,6 +43,13 @@ All notable changes to this repository are recorded here. The format follows
   generator of ADR-0015 (decision 1), whose runs the tests write at test time and never commit.
 - T-005 (criteria 1 to 4), T-007, T-013 and T-014, which read `run.tdms` back with a test-only TDMS reader, and an
   optional cross-check with npTDMS that runs when a Python with `nptdms` is found and is skipped otherwise.
+- Markers and the station sidecar (#13, DRS-REQ-010, ADR-0008): `Markers` now also holds each DETT User Defined
+  event as kind `dett-user-event` at its DETT time with its details as the label, and each entry of
+  `<stationRoot>\run-<uuid>\markers.station.json` (schema `diadem-reviewer-station/markers@1`) as kind
+  `station-marker` at its `instantMs`, all in one time order. `addStationMarker` writes a station marker (a label
+  of at most 80 characters, `createdAt` in ISO 8601) to that file with the station root checks of DRS-REQ-014 and a
+  staged write-and-rename; a conversion reads the file, never writes it, and refuses one that breaks the rules.
+  T-010 covers it, and T-014.2 converts with a station marker.
 
 ### Changed
 

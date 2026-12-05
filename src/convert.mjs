@@ -4,6 +4,9 @@
 // It reads the run folder and never writes to it (DRS-REQ-014). It refuses a station root inside a `captures/run-*`
 // folder or inside the run folder before it reads any input, and refuses a schema string it does not know.
 //
+// The station's own markers live in `<stationRoot>/run-<uuid>/markers.station.json` (ADR-0008): addStationMarker
+// writes one there, and every conversion merges the file into `Markers` without changing it.
+//
 // The DETT trace and the NI I/O Trace calls come from pluggable sources:
 //   - dett: async ({ runDir, nitracesDir, nitraceFiles }) => ({ trace, file } | null), where trace is what
 //     readDettTrace gives ({ isOverflowed, startIndex, messageCount, events: [{ index, eventType, evtSubType,
@@ -454,16 +457,64 @@ function visaGroup(source, t0Ns, firstFrameS) {
   });
 }
 
-function markersGroup(capture, t0Ns) {
+/** The kind of a marker set in DIAdem, and of one made from a DETT User Defined event (ADR-0008). */
+export const STATION_MARKER_KIND = 'station-marker';
+export const DETT_USER_EVENT_KIND = 'dett-user-event';
+/** The station's own markers, in the station's run folder beside run.tdms (ADR-0008, decision 3). */
+export const STATION_MARKERS_FILE = 'markers.station.json';
+export const STATION_MARKERS_SCHEMA = 'diadem-reviewer-station/markers@1';
+export const MARKER_LABEL_MAX = 80;
+/** DETT's name for the event of Generate User-Defined Trace Event, as its Event column shows it. */
+export const DETT_USER_DEFINED_EVENT = 'User Defined';
+const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** Refuse a station marker that breaks ADR-0008's rules; `where` names it in the refusal. */
+function checkStationMarker(m, where) {
+  if (m === null || typeof m !== 'object' || Array.isArray(m)) refuse('bad-input', `${where} is not an object`);
+  if (m.kind !== STATION_MARKER_KIND) refuse('bad-input', `${where} has kind ${JSON.stringify(m.kind)}; a station marker has kind ${STATION_MARKER_KIND}`);
+  if (!finite(m.instantMs)) refuse('bad-input', `${where} has no finite instantMs`);
+  if (typeof m.label !== 'string' || [...m.label].length > MARKER_LABEL_MAX) {
+    refuse('bad-input', `${where} needs a label of at most ${MARKER_LABEL_MAX} characters`);
+  }
+  if (typeof m.createdAt !== 'string' || !ISO_8601.test(m.createdAt) || !Number.isFinite(Date.parse(m.createdAt))) {
+    refuse('bad-input', `${where} needs createdAt as an ISO 8601 date and time`);
+  }
+  if (m.id !== undefined && typeof m.id !== 'string') refuse('bad-input', `${where} has an id that is not a string`);
+}
+
+/**
+ * The station markers of `<stationRunDir>/markers.station.json`, or null when there is no such file. A file that
+ * is not JSON, has another schema or holds a marker that breaks ADR-0008's rules is refused.
+ */
+export async function readStationMarkers(stationRunDir) {
+  const path = join(stationRunDir, STATION_MARKERS_FILE);
+  const textValue = await readText(path);
+  if (textValue === null) return null;
+  const sidecar = parseJson(textValue, path);
+  if (sidecar === null || typeof sidecar !== 'object' || sidecar.schema !== STATION_MARKERS_SCHEMA) {
+    refuse('unknown-schema', `${path} has schema ${JSON.stringify(sidecar?.schema)}; the converter knows ${STATION_MARKERS_SCHEMA}`);
+  }
+  if (!Array.isArray(sidecar.markers)) refuse('bad-input', `${path} has no markers array`);
+  sidecar.markers.forEach((m, i) => checkStationMarker(m, `${path} markers[${i}]`));
+  return sidecar.markers;
+}
+
+const isDettUserEvent = (e) => typeof e?.event === 'string' && e.event.trim().toLowerCase() === DETT_USER_DEFINED_EVENT.toLowerCase();
+
+/**
+ * The Markers group (ADR-0008): capture.json markers[], the DETT User Defined events and the station markers, one
+ * row each, in time order; equal times keep that source order. A field a marker lacks is empty or NaN.
+ */
+function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
   const markers = Array.isArray(capture.markers) ? capture.markers : [];
+  const lacking = { frameIndex: Number.NaN, grabDeltaMs: Number.NaN, grabAdmitted: Number.NaN, sourceKind: '', sourceSampleMs: Number.NaN };
+  const onLbaAxis = (instantMs) => ({ timeS: instantMs / 1000, timeNs: t0Ns + BigInt(Math.round(instantMs * 1e6)) });
   const rows = markers.map((m, i) => {
     if (m === null || typeof m !== 'object' || !finite(m.instantMs)) refuse('bad-input', `capture.json markers[${i}] has no finite instantMs`);
     const grab = m.imageGrab && typeof m.imageGrab === 'object' ? m.imageGrab : {};
     const source = m.source && typeof m.source === 'object' ? m.source : {};
     return {
-      timeS: m.instantMs / 1000,
-      timeNs: t0Ns + BigInt(Math.round(m.instantMs * 1e6)),
-      key: m.instantMs,
+      ...onLbaAxis(m.instantMs),
       id: typeof m.id === 'string' ? m.id : '',
       kind: typeof m.kind === 'string' ? m.kind : '',
       label: typeof m.label === 'string' ? m.label : '',
@@ -474,7 +525,15 @@ function markersGroup(capture, t0Ns) {
       sourceSampleMs: numberOrNaN(source.sampleMs),
     };
   });
-  const sorted = stableByTime(rows, (r) => r.key);
+  const events = Array.isArray(dettSource?.trace?.events) ? dettSource.trace.events : [];
+  for (const e of events.filter(isDettUserEvent)) {
+    const { timeS, timeNs } = usInstant(e.epochUs, t0Ns);
+    rows.push({ timeS, timeNs, id: '', kind: DETT_USER_EVENT_KIND, label: typeof e.details === 'string' ? e.details : '', ...lacking });
+  }
+  for (const m of stationMarkers ?? []) {
+    rows.push({ ...onLbaAxis(m.instantMs), id: m.id ?? '', kind: STATION_MARKER_KIND, label: m.label, ...lacking });
+  }
+  const sorted = stableByTime(rows, (r) => r.timeS);
   return timedGroup('Markers', sorted, [
     { name: 'Id', type: 'string', get: (r) => r.id },
     { name: 'Kind', type: 'string', get: (r) => r.kind },
@@ -552,7 +611,7 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const firstFrameS = frames.channels[0].values.length > 0 ? frames.channels[0].values[0] : 0;
   const dettEvents = dettGroup(dettSource, t0Ns, firstFrameS);
   const visaCalls = visaGroup(visaSource, t0Ns, firstFrameS);
-  const markers = markersGroup(capture, t0Ns);
+  const markers = markersGroup(capture, t0Ns, dettSource, await readStationMarkers(join(root, lbaRun)));
   const uniform = { name: 'Uniform', properties: {}, channels: [] };
   const groups = [frames, resources, gpu.group, dettEvents, visaCalls, markers, uniform];
 
@@ -591,14 +650,53 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   await mkdir(stationRunDir, { recursive: true });
   await checkStationRoot(stationRoot, runDir);
   const tdmsPath = join(stationRunDir, RUN_FILE);
-  const staging = `${tdmsPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+  await writeStaged(tdmsPath, bytes, fs);
+  return { stationRunDir, tdmsPath, bytes: bytes.length, file };
+}
+
+/**
+ * Add one station marker (ADR-0008, decision 3) to `<stationRoot>/<run folder name>/markers.station.json`, the
+ * station's run folder, never the LBA run folder (DRS-REQ-014), which is not read. The marker has kind
+ * station-marker, `instantMs` in ms after the run's first frame (LBA's axis), a label of at most 80 characters
+ * and `createdAt`; an `id`, when given, is kept. Earlier entries are kept in their order; a sidecar that is not
+ * valid is refused, not replaced. Returns { path, marker, markers }.
+ *
+ * @param {object} options
+ * @param {string} options.runDir the LBA run folder (named run-<uuid>) the marker belongs to
+ * @param {string} options.stationRoot the station root, as given to convertRun
+ * @param {number} options.instantMs the marker's instant on LBA's axis
+ * @param {string} [options.label] at most 80 characters (default empty)
+ * @param {string} [options.createdAt] ISO 8601 (default now)
+ * @param {string} [options.id] an optional id, kept as the marker's Id
+ * @param {object} [options.fs] replaces node:fs/promises' writeFile and rename for the output in tests
+ */
+export async function addStationMarker({ runDir, stationRoot, instantMs, label = '', createdAt = new Date().toISOString(), id, fs = { writeFile, rename } }) {
+  if (typeof runDir !== 'string' || runDir === '') refuse('bad-run-folder', 'give the LBA run folder the marker belongs to');
+  const root = await checkStationRoot(stationRoot, runDir);
+  const lbaRun = basename(resolve(runDir));
+  if (!RUN_DIRECTORY.test(lbaRun)) refuse('bad-run-folder', `${runDir} is not an LBA run folder (run-<uuid>)`);
+  const marker = { ...(id !== undefined ? { id } : {}), kind: STATION_MARKER_KIND, instantMs, label, createdAt };
+  checkStationMarker(marker, 'the new station marker');
+  const stationRunDir = join(root, lbaRun);
+  const path = join(stationRunDir, STATION_MARKERS_FILE);
+  const markers = [...((await readStationMarkers(stationRunDir)) ?? []), marker];
+  const bytes = Buffer.from(`${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers }, null, 2)}\n`, 'utf8');
+  await checkStationRoot(stationRoot, runDir);
+  await mkdir(stationRunDir, { recursive: true });
+  await checkStationRoot(stationRoot, runDir);
+  await writeStaged(path, bytes, fs);
+  return { path, marker, markers };
+}
+
+/** Write `bytes` to `path` through an exclusive staging file beside it and a rename, so a reader sees all or nothing. */
+async function writeStaged(path, bytes, fs) {
+  const staging = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
   try {
     await fs.writeFile(staging, bytes, { flag: 'wx' });
-    await renameReplacing(staging, tdmsPath, fs.rename);
+    await renameReplacing(staging, path, fs.rename);
   } catch (error) {
     // EEXIST from the exclusive create means the file is someone else's; any later failure leaves ours behind.
     if (error?.code !== 'EEXIST') await rm(staging, { force: true });
     throw error;
   }
-  return { stationRunDir, tdmsPath, bytes: bytes.length, file };
 }

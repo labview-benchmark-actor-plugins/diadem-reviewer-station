@@ -7,8 +7,8 @@ and Vibration Toolkit.
 
 **Status:** design, and the first part of the converter. The design pass is
 [#1](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/1); the converter reads DETT
-`.det` traces (#10) and converts a run folder to `run.tdms` (#11). The DETT `.txt` join and NI I/O Trace exports
-(#12), the station markers (#13) and the `Uniform` waveforms (#14) come next.
+`.det` traces (#10), converts a run folder to `run.tdms` (#11) and merges the station markers into `Markers` (#13).
+The DETT `.txt` join and NI I/O Trace exports (#12) and the `Uniform` waveforms (#14) come next.
 
 ## Converter
 
@@ -33,6 +33,15 @@ later, as CI runs.
   ([ADR-0004](docs/architecture/adr/ADR-0004-dett-reference-time-base.md)). The root property `absent_inputs` names,
   from `frames.jsonl`, `resources.jsonl`, `gpu.jsonl`, `dett-det`, `dett-txt` and `iotrace-export`, each input the
   run did not have.
+- Markers ([ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)): the `Markers`
+  group holds, in time order, each `capture.json` marker at `Time_s` = `instantMs` / 1000, each DETT User Defined
+  event as kind `dett-user-event` with its details as the label (once the DETT `.txt` join gives the event text,
+  #12), and each station marker. Station markers live in `<dir>\run-<uuid>\markers.station.json`, beside
+  `run.tdms` and never in the run folder: `{ "schema": "diadem-reviewer-station/markers@1", "markers": [...] }`,
+  each entry with `kind` `station-marker`, `instantMs` on LBA's axis, a `label` of at most 80 characters,
+  `createdAt` (ISO 8601) and an optional `id`. `addStationMarker` in `src/convert.mjs` adds one with the station
+  root checks and a staged write; every conversion merges the file without changing it, and refuses one that breaks
+  these rules.
 - `src/tdms-writer.mjs`: a TDMS 2.0 writer in one segment, with no dependencies.
 - `src/synthetic-run.mjs`: the synthetic run generator of
   [ADR-0015](docs/architecture/adr/ADR-0015-fixtures-and-data-boundary.md): an LBA run folder with
