@@ -136,3 +136,26 @@ test('local renderer refresh captures a reviewable pair without a text mismatch'
     else process.env.CI = ci;
   }
 });
+
+test('local renderer refresh stops on a text mismatch without capturing pixels', async (t) => {
+  const { checkWebApproval, prefix, baseline, directory } = await setup(t);
+  const snapshot = baseline.replace('Ecosystem', 'Changed');
+  assert.notEqual(snapshot, baseline);
+  const calls = [];
+  const ci = process.env.CI;
+  delete process.env.CI;
+  try {
+    assert.throws(() => checkWebApproval((args) => {
+      calls.push(args[0]);
+      return args[0] === 'snapshot' ? snapshot : '';
+    }, { refreshPixels: true }), /first difference at line 1/);
+    assert.deepEqual(calls, ['open', 'snapshot', 'close']);
+    assert.equal(readFileSync(`${prefix}.txt`, 'utf8'), snapshot);
+    assert.equal(existsSync(`${prefix}.png`), false);
+    assert.equal(existsSync(`${prefix}.tmp.png`), false);
+    assert.equal(existsSync(join(directory, 'web-drs-req-020-pixels.received.json')), false);
+  } finally {
+    if (ci === undefined) delete process.env.CI;
+    else process.env.CI = ci;
+  }
+});

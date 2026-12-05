@@ -29,12 +29,8 @@ export function checkWebApproval(run, { refreshPixels = false } = {}) {
     run(['open', url]);
     const snapshot = run(['snapshot', '-s', scope]);
     if (refreshPixels) {
-      try {
-        verifyApproval(null, name, snapshot, { kind: 'web-text' });
-        writeFileSync(`${artifacts}.txt`, readFileSync(join(root, 'test', 'approvals', `${name}.approved.txt`)));
-      } catch (error) {
-        if (error.code !== 'ERR_ASSERTION') throw error;
-      }
+      verifyApproval(null, name, snapshot, { kind: 'web-text' });
+      writeFileSync(`${artifacts}.txt`, readFileSync(join(root, 'test', 'approvals', `${name}.approved.txt`)));
       try {
         run(['screenshot', '--if-changed', scope, `${artifacts}.tmp.png`]);
         const digest = pixelDigest(`${artifacts}.tmp.png`);
