@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/svelderrainruiz/ecosystem/blob/main/requirements/ecosystem-requirements.schema.json",
+  "title": "ecosystem-requirements@1",
+  "description": "A snapshot of the requirements status and the API confidence levels of the ecosystem's members (SYS-REQ-067 to SYS-REQ-070). It holds no requirement text. Every pattern ends in $(?!\\n), so that a value with a final newline fails in ECMA-262 and in dialects whose $ also matches before a final newline.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "scope", "builtAt", "builder", "members"],
+  "properties": {
+    "schema": {"const": "ecosystem-requirements@1"},
+    "scope": {
+      "description": "public: built in this repository's CI from the public members only (SYS-REQ-067). local: built by the concentrator on the operator's laptop (SYS-REQ-070).",
+      "enum": ["public", "local"]
+    },
+    "builtAt": {"$ref": "#/$defs/utc"},
+    "builder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "commit"],
+      "properties": {
+        "repository": {"$ref": "#/$defs/repository"},
+        "commit": {"$ref": "#/$defs/commit"}
+      }
+    },
+    "members": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/member"}
+    }
+  },
+  "allOf": [
+    {
+      "if": {"required": ["scope"], "properties": {"scope": {"const": "public"}}},
+      "then": {
+        "properties": {
+          "members": {"items": {"properties": {"visibility": {"const": "public"}}}}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "utc": {
+      "description": "UTC time to the second.",
+      "type": "string",
+      "pattern": "^(?!0000)(?:(?:[0-9]{4}-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8])))|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:0[48]|[2468][048]|[13579][26])00)-02-29)T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$(?!\\n)"
+    },
+    "commit": {
+      "description": "A full commit ID: 40 hex digits (SHA-1) or 64 (SHA-256 repositories).",
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$(?!\\n)"
+    },
+    "repository": {
+      "description": "OWNER/NAME on GitHub.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$(?!\\n)"
+    },
+    "path": {
+      "description": "A repository-relative path with / separators; no part starts with a dot.",
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$(?!\\n)"
+    },
+    "reqId": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+$(?!\\n)"
+    },
+    "testId": {
+      "description": "A TestID as the member writes it. It holds no comma or semicolon, so a builder may split a cell on both.",
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/#-]*$(?!\\n)"
+    },
+    "apiId": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$(?!\\n)"
+    },
+    "reqIds": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/reqId"}},
+    "testIds": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/testId"}},
+    "level": {"enum": ["L0", "L1", "L2", "L3", "L4"]},
+    "reason": {
+      "description": "One line that names why a value is unknown.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$(?!\\n)"
+    },
+    "table": {
+      "description": "A table that the member was read from.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "format"],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "format": {"enum": ["markdown", "csv"]}
+      }
+    },
+    "row": {
+      "description": "One requirement row: its ID, its status as written, its normalized status (SYS-REQ-068) and its TestIDs. No text.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "normalized", "testIds"],
+      "properties": {
+        "id": {"$ref": "#/$defs/reqId"},
+        "status": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[^\\u0000-\\u0008\\u000a-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$(?!\\n)"
+        },
+        "normalized": {"enum": ["verified", "partial", "specified", "other"]},
+        "testIds": {"$ref": "#/$defs/testIds"}
+      }
+    },
+    "element": {
+      "description": "One element of the member's docs/requirements/api-surface.csv, with its level (SYS-REQ-069).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "reqIds", "testIds", "level"],
+      "properties": {
+        "id": {"$ref": "#/$defs/apiId"},
+        "kind": {"enum": ["command", "setting", "mcp-tool", "cli", "file-format", "http", "library"]},
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$(?!\\n)"
+        },
+        "reqIds": {"$ref": "#/$defs/reqIds"},
+        "testIds": {"$ref": "#/$defs/testIds"},
+        "level": {"$ref": "#/$defs/level"}
+      }
+    },
+    "ci": {
+      "description": "The check runs on the member's snapshot commit.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "checkRuns"],
+      "properties": {
+        "state": {"enum": ["passed", "failed", "pending", "none", "unknown"]},
+        "checkRuns": {"type": "integer", "minimum": 0}
+      }
+    },
+    "distribution": {
+      "description": "The number of the member's elements at each level.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["L0", "L1", "L2", "L3", "L4"],
+      "properties": {
+        "L0": {"type": "integer", "minimum": 0},
+        "L1": {"type": "integer", "minimum": 0},
+        "L2": {"type": "integer", "minimum": 0},
+        "L3": {"type": "integer", "minimum": 0},
+        "L4": {"type": "integer", "minimum": 0}
+      }
+    },
+    "alw": {
+      "description": "The conclusion of assurance-learning-workbench's alw-judge check run on the member's snapshot commit: GitHub's conclusion, pending while it runs, none when there is no run, unknown when the member could not be read. Shown beside the level, never merged into it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conclusion"],
+      "properties": {
+        "conclusion": {
+          "enum": [
+            "success", "failure", "action_required", "neutral", "cancelled", "skipped",
+            "timed_out", "stale", "startup_failure", "pending", "none", "unknown"
+          ]
+        }
+      }
+    },
+    "member": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository", "visibility", "tables", "state", "ci", "rows", "api",
+        "level", "distribution", "label", "alw"
+      ],
+      "properties": {
+        "repository": {"$ref": "#/$defs/repository"},
+        "visibility": {"enum": ["public", "private"]},
+        "commit": {"$ref": "#/$defs/commit"},
+        "tables": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/table"}},
+        "state": {"enum": ["read", "unknown"]},
+        "stateReason": {"$ref": "#/$defs/reason"},
+        "ci": {"$ref": "#/$defs/ci"},
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/row"}},
+        "api": {"type": "array", "items": {"$ref": "#/$defs/element"}},
+        "level": {"enum": ["L0", "L1", "L2", "L3", "L4", "UNKNOWN"]},
+        "levelReason": {"$ref": "#/$defs/reason"},
+        "distribution": {"$ref": "#/$defs/distribution"},
+        "label": {"enum": ["heuristic", "audited"]},
+        "alw": {"$ref": "#/$defs/alw"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["state"], "properties": {"state": {"const": "unknown"}}},
+          "then": {
+            "required": ["stateReason"],
+            "properties": {
+              "level": {"const": "UNKNOWN"},
+              "rows": {"items": false},
+              "api": {"items": false},
+              "distribution": {"const": {"L0": 0, "L1": 0, "L2": 0, "L3": 0, "L4": 0}}
+            },
+            "if": {"required": ["commit"]},
+            "else": {
+              "properties": {
+                "tables": {"items": false},
+                "ci": {"properties": {"state": {"const": "unknown"}, "checkRuns": {"const": 0}}},
+                "alw": {"properties": {"conclusion": {"const": "unknown"}}}
+              }
+            }
+          },
+          "else": {"required": ["commit"], "properties": {"stateReason": false}}
+        },
+        {
+          "if": {"required": ["level"], "properties": {"level": {"const": "UNKNOWN"}}},
+          "then": {"required": ["levelReason"]},
+          "else": {"properties": {"levelReason": false}}
+        },
+        {
+          "if": {"required": ["level"], "properties": {"level": {"const": "L4"}}},
+          "then": {"properties": {"label": {"const": "audited"}}},
+          "else": {"properties": {"label": {"const": "heuristic"}}}
+        },
+        {
+          "if": {"required": ["visibility"], "properties": {"visibility": {"const": "private"}}},
+          "then": {"properties": {"api": {"items": {"properties": {"name": false}}}}}
+        }
+      ]
+    }
+  }
+}

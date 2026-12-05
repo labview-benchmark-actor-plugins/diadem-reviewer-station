@@ -20,5 +20,7 @@ git-hooks/** text=auto eol=lf
 # End of the repo-standards-review consumer-kit rules.
 # The vendored DETT reader keeps the tag's exact bytes (vendor/lba-dett/VENDORED.md).
 vendor/lba-dett/*.mjs -text
+# The vendored requirements schema keeps the ecosystem's exact bytes (vendor/ecosystem-requirements/VENDORED.md).
+vendor/ecosystem-requirements/*.json -text
 # The CLI starts with a #! line, so it checks out with LF on every platform.
 bin/** text eol=lf

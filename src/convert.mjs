@@ -93,7 +93,7 @@ export function injectedVisaSource(calls, file = 'injected') {
   return async () => (calls ? { calls, file } : null);
 }
 
-async function realpathOfExisting(path) {
+export async function realpathOfExisting(path) {
   let head = path;
   const tail = [];
   for (;;) {
@@ -117,7 +117,7 @@ function insideCapturesRun(path) {
   return false;
 }
 
-const isWithin = (child, parent) => {
+export const isWithin = (child, parent) => {
   const rel = relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
@@ -909,7 +909,7 @@ async function acquireLock(lockPath, timeoutMs, check, openFile) {
 }
 
 /** Whether two bigint stats name the same file; an unknown identity (null, or an ino of 0) never does. */
-const sameFile = (a, b) => a !== null && b !== null && a.ino !== 0n && a.ino === b.ino && a.dev === b.dev;
+export const sameFile = (a, b) => a !== null && b !== null && a.ino !== 0n && a.ino === b.ino && a.dev === b.dev;
 
 /**
  * Whether `lockPath` is still the lock this writer created: the same file (dev and ino) as its handle, AND a body
