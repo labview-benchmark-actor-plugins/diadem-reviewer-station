@@ -13,8 +13,9 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   UTF-16 or UTF-32 text at any alignment hides a run folder name.
   A tracked symbolic link is never followed: its target text is scanned instead.
   test/fixtures/APPROVED.md itself must be tracked as a regular file (mode 100644),
-  with no ancestor that is a symbolic link, and be UTF-8 with no NUL byte
-  and no "<" character (so no raw HTML); rows in fenced or indented code blocks waive nothing.
+  with no ancestor that is a symbolic link, and be UTF-8 with no NUL byte, no other
+  control or Unicode line-separator character but tab, CR and LF, and no "<" (so no
+  raw HTML); rows in fenced or indented code blocks waive nothing.
 
 Exit 0 with a one-line summary when clean; exit 1 with one line per finding;
 exit 2 when the tracked files cannot be listed. Python standard library only.
@@ -43,6 +44,9 @@ URL = re.compile(r"https?://[^\s<>()\[\]]+")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 SYMLINK_MODE = b"120000"
 REGULAR_MODE = "100644"
+LINE_END = re.compile(r"\r\n|\r|\n")
+# Characters that str.splitlines() or a renderer may treat as line ends, and other C0 controls but tab, CR and LF.
+CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x85\u2028\u2029]")
 INDENTED_CODE = re.compile(r"(?: {4}|\t| {1,3}\t)")
 RUN_UUID_BYTES = re.compile(RUN_UUID.pattern.encode("ascii"), re.IGNORECASE)
 # UTF-32 comes first: the UTF-32 LE mark begins with the UTF-16 LE mark.
@@ -138,10 +142,10 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
         text = plain_utf8(read_no_follow(root / APPROVED_PATH))
     except OSError:
         return approved, unlinked, rows
-    if text is None or "<" in text:
+    if text is None or "<" in text or CONTROL.search(text):
         return approved, unlinked, rows  # refused by its content scan; it waives nothing
     fence: str | None = None
-    for number, line in enumerate(text.splitlines(), 1):
+    for number, line in enumerate(split_lines(text), 1):
         marker = FENCE.match(line)
         if fence is not None:
             # A fence closes only on a run of its own character, at least as long, with nothing after it.
@@ -169,6 +173,12 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
         else:
             unlinked.add(path)
     return approved, unlinked, rows
+
+
+def split_lines(text: str) -> list[str]:
+    """Split on CRLF, CR or LF only, as Markdown does; unlike str.splitlines(), never on other separators."""
+    lines = LINE_END.split(text)
+    return lines[:-1] if lines and lines[-1] == "" else lines
 
 
 def plain_utf8(data: bytes) -> str | None:
@@ -218,13 +228,15 @@ def content_findings(root: Path, path: str, masks: dict[int, str], links: dict[s
         text = plain_utf8(data)
         if text is None:
             return [f"{path}: refused: the approval list must be UTF-8 text with no NUL byte"]
+        if CONTROL.search(text):
+            return [f"{path}: refused: APPROVED.md must not contain control or Unicode line-separator characters"]
         if "<" in text:  # no raw HTML (comments, <pre>, <details>...) can hide or reveal rows
             return [f"{path}: refused: APPROVED.md must not contain raw HTML or `<`"]
     else:
         text = decode_text(data)
     lines = [
         str(number)
-        for number, line in enumerate(text.splitlines(), 1)
+        for number, line in enumerate(split_lines(text), 1)
         if RUN_UUID.search(line.replace(masks[number], "", 1) if number in masks else line)
     ]
     if lines:
