@@ -108,8 +108,10 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
   1. A pair recorded at +02:00, converted in another time zone, gives `utc_offset_minutes` 120 and `utc_offset_source` `dett-pair`.
   2. A pair whose offset changes between rows is refused, naming the first row where it changes.
   3. A run needing an offset, with no pair and no `--utc-offset`, is refused; with `--utc-offset`, `utc_offset_source` is `operator`.
-  4. A `--utc-offset` that disagrees with the pair is refused.
+  4. A `--utc-offset` that does not agree with the pair's offset modulo 24 hours is refused; one that agrees is stored, with `utc_offset_source` `operator`.
   5. A text export whose times span more than 12 hours, and a DETT export in relative time, are refused.
+  6. The pair's offset is wrapped into (-12:00, +14:00]: a pair recorded at -05:00 gives `utc_offset_minutes` -300. A pair offset in (+12:00, +14:00] is a whole day from one in (-12:00, -10:00], so without `--utc-offset` it is refused, naming both offsets and `--utc-offset`.
+  7. An I/O Trace time of day takes the date nearest `T0` in local time: with `T0` just after local midnight, calls just before midnight take the day before.
 - Verification: Test (T-008).
 
 ### DRS-REQ-009: Trace files and the DETT pair

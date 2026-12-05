@@ -97,11 +97,43 @@ test('T-008.3: a .det without its .txt gives no offset; --utc-offset alone is th
   assert.deepEqual([given.properties.utc_offset_minutes, given.properties.utc_offset_source], [330, 'operator']);
 });
 
-test('T-008.4: a --utc-offset that disagrees with the pair is refused; one that agrees keeps the source dett-pair', async () => {
-  const s = await syntheticRun({ dettText: { offsetMinutes: 120 }, iotrace: { format: 'csv', offsetMinutes: 120 } });
-  await refusal(convert(s, { utcOffset: 60 }), 'utc-offset-disagrees', /--utc-offset \+01:00 disagrees with the DETT pair, which gives \+02:00/);
-  const tdms = read(await convert(s, { utcOffset: 120 }));
-  assert.deepEqual([tdms.properties.utc_offset_minutes, tdms.properties.utc_offset_source], [120, 'dett-pair']);
+test('T-008.6: a pair recorded at -05:00 gives utc_offset_minutes -300, wrapped from +19:00', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: -300 }, iotrace: { format: 'xml', offsetMinutes: -300 } });
+  const tdms = read(await convert(s));
+  assert.deepEqual([tdms.properties.utc_offset_minutes, tdms.properties.utc_offset_source], [-300, 'dett-pair']);
+  assert.deepEqual(visaTimesUs(tdms), s.run.visaCalls.map((c) => c.epochUs));
+});
+
+test('T-008.6: a pair offset in (+12:00, +14:00] is ambiguous with one a day less and is refused without --utc-offset', async () => {
+  for (const [recorded, pattern] of [
+    [-600, /gives the UTC offset \+14:00 or -10:00.*--utc-offset=\+14:00 or --utc-offset=-10:00/],
+    [780, /gives the UTC offset \+13:00 or -11:00.*--utc-offset=\+13:00 or --utc-offset=-11:00/],
+  ]) {
+    const s = await syntheticRun({ dettText: { offsetMinutes: recorded } });
+    await refusal(convert(s), 'utc-offset-ambiguous', pattern);
+  }
+});
+
+test('T-008.4: a --utc-offset agreeing with the pair modulo 24 hours is stored as the operator\'s; one that does not is refused', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: -600 }, iotrace: { format: 'csv', offsetMinutes: -600 } });
+  for (const given of [-600, 840]) {
+    const tdms = read(await convert(s, { utcOffset: given }));
+    assert.deepEqual([tdms.properties.utc_offset_minutes, tdms.properties.utc_offset_source], [given, 'operator']);
+    assert.deepEqual(visaTimesUs(tdms), s.run.visaCalls.map((c) => c.epochUs), `the calls' UTC instants with ${given}`);
+  }
+  await refusal(convert(s, { utcOffset: -540 }), 'utc-offset-mismatch', /--utc-offset -09:00 does not agree with the DETT pair, which gives \+14:00/);
+  const plain = await syntheticRun({ dettText: { offsetMinutes: 120 } });
+  await refusal(convert(plain, { utcOffset: 60 }), 'utc-offset-mismatch', /--utc-offset \+01:00 does not agree with the DETT pair, which gives \+02:00/);
+});
+
+test('T-008.7: I/O Trace times on both sides of local midnight take the date nearest T0', async () => {
+  // T0 is 00:50:00.0005 local on 2031-03-15 at +01:00; the calls are at 23:20 and 23:55 local the day before, and 00:50 and 01:40.
+  const startMs = Date.UTC(2031, 2, 14, 23, 50, 0) + 0.5;
+  const offsetsUs = [-90 * 60_000_000, -55 * 60_000_000, 0, 50 * 60_000_000];
+  const s = await syntheticRun({ startMs, dett: false, visa: { offsetsUs }, iotrace: { format: 'xml', offsetMinutes: 60 } });
+  const tdms = read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 60 }));
+  const utcUs = (h, m) => BigInt(Date.UTC(2031, 2, 14, h, m, 0)) * 1000n + 500n;
+  assert.deepEqual(visaTimesUs(tdms), [utcUs(22, 20), utcUs(22, 55), utcUs(23, 50), utcUs(24, 40)]);
 });
 
 test('T-008.5: text exports whose times span more than 12 hours are refused', async () => {
@@ -111,7 +143,7 @@ test('T-008.5: text exports whose times span more than 12 hours are refused', as
   await refusal(convert(dett), 'time-span', /invented-trace\.txt: its times span more than 12 hours/);
   const within = await syntheticRun({ dett: false, visa: { offsetsUs: [-6 * HOUR_US, 6 * HOUR_US] }, iotrace: { format: 'xml', offsetMinutes: 0 } });
   const tdms = read(await convertRun({ runDir: within.run.runDir, stationRoot: within.station, utcOffset: 0 }));
-  assert.deepEqual(visaTimesUs(tdms), within.run.visaCalls.map((c) => c.epochUs), 'times across midnight in UTC take their own dates');
+  assert.deepEqual(visaTimesUs(tdms), within.run.visaCalls.map((c) => c.epochUs), 'times 6 hours either side of T0, 12 hours apart, are converted');
 });
 
 test('T-008.5: a DETT export in relative time is refused', async () => {

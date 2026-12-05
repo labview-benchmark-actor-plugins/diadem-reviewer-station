@@ -28,7 +28,7 @@ import { readDettFile } from './dett.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
 import { MIB, UNIFORM_DEFAULT_MAX_MIB, UniformLimitError, uniformGroup } from './uniform.mjs';
-import { checkUtcOffset, dateTimesOfDay, formatUtcOffset, ioTraceExportSource, joinDettText, readDettText } from './text-exports.mjs';
+import { AMBIGUOUS_UTC_OFFSET_MINUTES, checkUtcOffset, dateTimesOfDay, formatUtcOffset, ioTraceExportSource, joinDettText, readDettText } from './text-exports.mjs';
 
 export { ConvertRefusal };
 
@@ -586,15 +586,27 @@ async function renameReplacing(from, to, renameFile = rename, check = async () =
 }
 
 /**
- * The run's UTC offset (ADR-0005): the DETT pair's, else the operator's, else none. An operator's offset that
- * disagrees with the pair's is refused; one a whole day apart names the same instants, and its value is kept.
+ * The run's UTC offset (ADR-0005, decisions 1 and 3): the operator's when given, which must agree with the DETT
+ * pair's modulo 24 hours; else the pair's, refused when it is ambiguous (in (+12:00, +14:00], one day from an offset
+ * in (-12:00, -10:00]); else none.
  */
 function utcOffsetOf(pairOffset, utcOffset) {
   if (pairOffset !== null) {
-    if (utcOffset !== undefined && (((utcOffset - pairOffset) % 1440) + 1440) % 1440 !== 0) {
-      refuse('utc-offset-disagrees', `--utc-offset ${formatUtcOffset(utcOffset)} disagrees with the DETT pair, which gives ${formatUtcOffset(pairOffset)} (ADR-0005)`);
+    if (utcOffset !== undefined) {
+      if ((((utcOffset - pairOffset) % 1440) + 1440) % 1440 !== 0) {
+        refuse('utc-offset-mismatch', `--utc-offset ${formatUtcOffset(utcOffset)} does not agree with the DETT pair, which gives ${formatUtcOffset(pairOffset)} (ADR-0005)`);
+      }
+      return { minutes: utcOffset, source: 'operator' };
     }
-    return { minutes: utcOffset ?? pairOffset, source: 'dett-pair' };
+    if (pairOffset > AMBIGUOUS_UTC_OFFSET_MINUTES.min) {
+      const other = pairOffset - 1440;
+      refuse(
+        'utc-offset-ambiguous',
+        `the DETT pair gives the UTC offset ${formatUtcOffset(pairOffset)} or ${formatUtcOffset(other)}, a whole day apart, and cannot tell which; ` +
+          `give the run's offset with --utc-offset=${formatUtcOffset(pairOffset)} or --utc-offset=${formatUtcOffset(other)} (ADR-0005)`,
+      );
+    }
+    return { minutes: pairOffset, source: 'dett-pair' };
   }
   if (utcOffset !== undefined) return { minutes: utcOffset, source: 'operator' };
   return { minutes: Number.NaN, source: 'none' };

@@ -32,7 +32,9 @@ later, as CI runs.
     `.det` is refused.
   - `--utc-offset <+hh:mm>`, from `-12:00` to `+14:00`, gives the run's UTC offset when `NITraces` has no DETT
     `.det` and `.txt` pair, which otherwise gives it; the I/O Trace times of day need one
-    ([ADR-0005](docs/architecture/adr/ADR-0005-utc-offset-and-dates-for-text-exports.md)). The converting
+    ([ADR-0005](docs/architecture/adr/ADR-0005-utc-offset-and-dates-for-text-exports.md)). With a pair, it must
+    agree with the pair's offset modulo 24 hours, and its value is stored; a pair offset in (+12:00, +14:00], a
+    whole day from one in (-12:00, -10:00], is refused as ambiguous without it. The converting
     machine's time zone is never used. Write a negative offset as `--utc-offset=-05:00`.
   - `node bin/drs-convert.mjs --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]` decodes a `.det`
     and prints its counts, times and overflow state.

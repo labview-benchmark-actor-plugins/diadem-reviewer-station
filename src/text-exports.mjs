@@ -12,6 +12,8 @@ import { ConvertRefusal, refuse } from './refusal.mjs';
 /** The largest text export the converter reads. No requirement sizes it; it is the .det input limit (ADR-0003). */
 export const TEXT_EXPORT_MAX_MIB = 256;
 export const UTC_OFFSET_RANGE_MINUTES = Object.freeze({ min: -12 * 60, max: 14 * 60 });
+/** Pair-derived offsets in (min, max] are a whole day from one in (-12:00, -10:00], so the pair cannot tell them apart (ADR-0005). */
+export const AMBIGUOUS_UTC_OFFSET_MINUTES = Object.freeze({ min: 12 * 60, max: 14 * 60 });
 /** How far a DETT text row's time may be from its event's, after the offset (DRS-REQ-009). */
 export const JOIN_TOLERANCE_NS = 1000n;
 
@@ -137,7 +139,10 @@ function eventUtcTimeOfDay(event, detFile, k) {
   return refuse('bad-input', `event ${k} of ${detFile} has no time`);
 }
 
-/** The offset in minutes that a local time of day `localNs` has against the UTC time of day `utcNs`. */
+/**
+ * The offset in minutes that a local time of day `localNs` has against the UTC time of day `utcNs`, in
+ * (-12:00, +14:00]; one in AMBIGUOUS_UTC_OFFSET_MINUTES may also be the offset a day less (the converter refuses it).
+ */
 function offsetMinutesOf(localNs, utcNs) {
   let minutes = mod((mod(localNs - utcNs, DAY_NS) + NS_PER_MIN / 2n) / NS_PER_MIN, MINUTES_PER_DAY);
   if (minutes > BigInt(UTC_OFFSET_RANGE_MINUTES.max)) minutes -= MINUTES_PER_DAY;

@@ -82,8 +82,10 @@ All notable changes to this repository are recorded here. The format follows
   pair; it parses NI I/O Trace's XML export, or its CSV export when there is no XML, into `VisaCalls` (with
   `export_format`), dating each time of day within 12 hours of `T0`. The root properties `utc_offset_minutes` and
   `utc_offset_source` (`dett-pair`, `operator` or `none`) say which offset applied; `drs-convert --utc-offset
-  <+hh:mm>` gives it when there is no pair. The converter refuses two files of one kind in `NITraces`, a `.txt`
-  without its `.det`, a pair that does not match, an offset that changes or disagrees with `--utc-offset`, I/O Trace
+  <+hh:mm>` gives it when there is no pair, and when given with a pair it must agree modulo 24 hours and is stored as
+  the operator's. The converter refuses two files of one kind in `NITraces`, a `.txt` without its `.det`, a pair that
+  does not match, an offset that changes, a `--utc-offset` that does not agree with the pair (`utc-offset-mismatch`),
+  a pair offset in (+12:00, +14:00] without `--utc-offset` (`utc-offset-ambiguous`, ADR-0005 amendment 1), I/O Trace
   times with no offset, times spanning more than 12 hours, a DETT export in relative time, an XML element it does
   not know, and a text export over 256 MiB, read with the `.det`'s bounded read (`src/bounded-read.mjs`).
 - T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
