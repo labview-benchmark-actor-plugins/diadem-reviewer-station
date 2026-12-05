@@ -88,6 +88,9 @@ test('T-005.2: every group but Uniform has float64 Time_s and timestamp Time as 
   assert.deepEqual(channelValues(tdms, 'Resources', 'Disk0WriteMBs').length, 30);
   assert.equal(tdms.groups.get('Resources').channels.get('Disk0WriteMBs').properties.disk_name, 'Invented Disk 0');
   assert.equal(tdms.groups.get('Gpu').channels.get('Gpu1UtilizationPct').properties.gpu_name, 'Invented GPU Beta');
+  const cpuId = tdms.groups.get('DettEvents').channels.get('CpuId');
+  assert.ok(cpuId.values.every((v) => v === -1), 'CpuId is -1 while the trace does not give it');
+  assert.match(cpuId.properties.description, /-1 = unknown/);
 });
 
 test('T-005.2: Frames keeps every packet, written or not, with Interval_s to the previous written frame', async () => {

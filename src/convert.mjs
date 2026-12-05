@@ -389,7 +389,7 @@ function dettGroup(source, t0Ns, firstFrameS) {
     { name: 'EvtSubType', type: 'int32', get: (r) => r.event.evtSubType },
     { name: 'ThreadID', type: 'int64', get: (r) => r.event.threadID },
     { name: 'CallChainID', type: 'int64', get: (r) => r.event.callChainID },
-    { name: 'CpuId', type: 'int32', get: (r) => (Number.isSafeInteger(r.event.cpuId) ? r.event.cpuId : -1), properties: { description: 'the CPU of the event; -1 when the trace does not give it' } },
+    { name: 'CpuId', type: 'int32', get: (r) => (Number.isSafeInteger(r.event.cpuId) ? r.event.cpuId : -1), properties: { description: 'the CPU of the event; -1 = unknown, when the trace does not give it' } },
     { name: 'VI', type: 'string', get: (r) => (typeof r.event.vi === 'string' ? r.event.vi : '') },
     { name: 'Event', type: 'string', get: (r) => (typeof r.event.event === 'string' ? r.event.event : '') },
     { name: 'Details', type: 'string', get: (r) => (typeof r.event.details === 'string' ? r.event.details : '') },
