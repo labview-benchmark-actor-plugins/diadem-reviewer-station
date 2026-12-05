@@ -112,6 +112,12 @@ const byTime = (a, b) => a - b;
 
 const DAY_NS = 86_400_000_000_000n;
 
+const syntheticDurationNs = (durationS) => {
+  const duration = BigInt(Math.round(durationS * 1e9));
+  if (duration >= DAY_NS) throw new RangeError('synthetic I/O Trace duration must be less than 24 hours');
+  return duration;
+};
+
 /** A local time of day `hh:mm:ss.f...` with `decimals` places for Unix ns `epochNs` at `offsetMinutes` east of UTC. */
 export function timeOfDayText(epochNs, offsetMinutes, decimals) {
   const local = (((epochNs + BigInt(offsetMinutes) * 60_000_000_000n) % DAY_NS) + DAY_NS) % DAY_NS;
@@ -157,7 +163,7 @@ export function ioTraceXmlExport(calls, { offsetMinutes = 0 } = {}) {
   for (const c of calls) {
     const { description, parameters } = callParts(c);
     const start = c.epochUs * 1000n;
-    const end = start + BigInt(Math.round(c.durationS * 1e9));
+    const end = start + syntheticDurationNs(c.durationS);
     lines.push(
       `\t<call type="${xmlEscape(c.type)}" description="${xmlEscape(description)}" process="${hex32(c.processId)}" thread="${hex32(c.threadId)}">`,
       `\t\t<status type="${c.statusCode < 0 ? 'error' : 'success'}" code="${hex32(c.statusCode)}" name="${xmlEscape(c.statusName)}">Invented status text.</status>`,
@@ -178,7 +184,7 @@ export function ioTraceCsvExport(calls, { offsetMinutes = 0 } = {}) {
   return calls
     .map((c) => {
       const start = timeOfDayText(c.epochUs * 1000n, offsetMinutes, 4);
-      const duration = timeOfDayText(BigInt(Math.round(c.durationS * 1e9)), 0, 4);
+      const duration = timeOfDayText(syntheticDurationNs(c.durationS), 0, 4);
       return `"${c.call.replace(/"/g, '""')}",Process ID: ${hex32(c.processId)}         Thread ID: ${hex32(c.threadId)},Start Time: ${start}      Call Duration ${duration},Status: ${c.statusCode} (${c.statusName}),\r\n`;
     })
     .join('');

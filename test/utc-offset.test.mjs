@@ -278,6 +278,15 @@ test('T-008.5: a call\'s end counts in the 12-hour span in the XML and the CSV: 
   assert.equal(read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 })).groups.get('VisaCalls').channels.get('Time').values.length, 1);
 });
 
+test('synthetic I/O Trace exports refuse durations that wrap at 24 hours', () => {
+  const call = { epochUs: 0n, durationS: 0, call: 'custom call', type: '', statusCode: 0, statusName: '', processId: 1, threadId: 1 };
+  for (const durationS of [24 * 3600, 25 * 3600]) {
+    const long = { ...call, durationS };
+    assert.throws(() => ioTraceXmlExport([long]), /duration must be less than 24 hours/);
+    assert.throws(() => ioTraceCsvExport([long]), /duration must be less than 24 hours/);
+  }
+});
+
 test('a custom time-of-day source uses duration when it omits an end time', async () => {
   const s = await syntheticRun({ dett: false, nitraceFiles: {} });
   const source = (durationS) => async () => ({
