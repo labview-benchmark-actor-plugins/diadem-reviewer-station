@@ -25,4 +25,4 @@
 | [ADR-0015](ADR-0015-fixtures-and-data-boundary.md) | Test with synthetic runs and LBA's public trace; keep real runs and their products on the laptop | Accepted | DRS-REQ-016 |
 | [ADR-0016](ADR-0016-relation-to-lba-reviewer-station.md) | Stay beside LBA's reviewer station, not inside its sign-off gate | Accepted | none (scope) |
 | [ADR-0017](ADR-0017-license-holders-through-lba.md) | Run the station on each DIAdem license holder's machine, started from LBA | Proposed | DRS-REQ-018, DRS-REQ-019 |
-| [ADR-0018](ADR-0018-ecosystem-requirements-review.md) | Review the ecosystem's requirements and API confidence in DIAdem | Proposed | DRS-REQ-020, DRS-REQ-021 |
+| [ADR-0018](ADR-0018-ecosystem-requirements-review.md) | Review the ecosystem's requirements and API confidence in DIAdem | Proposed | DRS-REQ-020, DRS-REQ-021, DRS-REQ-022 |

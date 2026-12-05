@@ -18,7 +18,7 @@ DRS-REQ-001 to DRS-REQ-004 hold the repository standard that every ecosystem
 member meets
 ([#2](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/2),
 ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
-(ADR-0002 to ADR-0015). DRS-REQ-018 to DRS-REQ-021 hold the station's part of the
+(ADR-0002 to ADR-0015). DRS-REQ-018 to DRS-REQ-022 hold the station's part of the
 ecosystem's DIAdem adoption, under the operator's grant G25 (ADR-0017,
 ADR-0018). DRS-REQ-017 is reserved by
 [#28](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/28).
@@ -258,3 +258,14 @@ ADR-0018). DRS-REQ-017 is reserved by
   2. Selecting a repository lists its requirements and its API elements.
   3. The sheet shows the snapshot's scope and build time. No confidence below L4 is shown without `heuristic`.
 - Verification: Test (T-021).
+
+### DRS-REQ-022: Snapshot entry from LBA
+
+- Status: Proposed
+- Statement: The station shall open an `ecosystem-requirements@1` snapshot in the Ecosystem Review layout from one command whose only inputs are the snapshot file and the station root.
+- Rationale: LBA 3.0.0's "Review Ecosystem Requirements in DIAdem" starts the station and reads back only an exit code and one line of cause, as it does for a run (ADR-0016, ADR-0017, ADR-0018).
+- Acceptance Criteria:
+  1. `tools/open-requirements.ps1 -Snapshot <file> -StationRoot <root>` converts the snapshot under `<root>` (DRS-REQ-020) and opens it in the "DRS Ecosystem Review" sheet (DRS-REQ-021).
+  2. It exits 0 only after DIAdem reports the sheet built. Otherwise it exits with a documented non-zero code and prints one line that names the cause and a fix hint. The causes are those of DRS-REQ-018, criterion 2, with a refused snapshot in place of a failed conversion of a run.
+  3. With DIAdem stubbed, each cause of criterion 2 gives its code and its line, and the snapshot file stays unchanged.
+- Verification: Test (T-022).

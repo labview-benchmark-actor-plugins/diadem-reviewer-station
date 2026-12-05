@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-05
-- Traces to: DRS-REQ-020, DRS-REQ-021
+- Traces to: DRS-REQ-020, DRS-REQ-021, DRS-REQ-022
 
 ## Context
 
@@ -59,12 +59,18 @@
 5. **Private repositories.** A `local` snapshot comes only from a file on the
    holder's machine. The station writes it only under `<stationRoot>` and
    exports nothing.
+6. **Entry.** `tools/open-requirements.ps1 -Snapshot <file> -StationRoot <root>`
+   runs the converter, then the layout script, and opens the sheet. It keeps
+   the contract of DRS-REQ-018: exit 0 only after DIAdem reports the sheet
+   built; otherwise a documented non-zero code and one line that names the
+   cause and a fix hint. LBA's "Review Ecosystem Requirements in DIAdem" runs
+   it (DRS-REQ-022, ADR-0017).
 
 ## Consequences
 
 - The converter's tests run in CI on synthetic snapshots, with one fixture
-  per level and per normalized status. The layout is checked by hand on the
-  laptop (T-021).
+  per level and per normalized status. The layout and the entry command are
+  checked by hand on the laptop (T-021, T-022).
 - A change to the snapshot schema is a new schema name, and the converter
   refuses names it does not know.
 - The same sheet serves a partner, who sees the public snapshot, and the

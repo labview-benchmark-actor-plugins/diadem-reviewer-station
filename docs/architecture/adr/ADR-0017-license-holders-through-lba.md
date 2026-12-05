@@ -19,8 +19,10 @@
     machine.
 - ADR-0016 keeps the station outside LBA's sign-off gate. Data flows one way:
   the station reads LBA's files and writes only under `<stationRoot>`.
-- The live route (T-015) already starts DIAdem's VIEW layout from one
-  PowerShell command and reads back whether it was built (`DrsLaunchResult`).
+- Draft pull request #29 adds a live route (T-015) that starts DIAdem's VIEW
+  layout from one PowerShell command and reads back whether it was built
+  (`DrsLaunchResult`). Its success path is not yet verified, and DRS-REQ-015
+  is Planned. DRS-REQ-018 and DRS-REQ-022 build on it once it merges.
 
 ## Decision
 
@@ -38,11 +40,15 @@
    - `diadem-support.json` names the 64-bit DIAdem releases that the station
      supports (DRS-REQ-019). LBA reads it to decide whether to offer the
      station.
-3. **Entry.** LBA runs the pinned release's
-   `tools/open-review.ps1 -RunFolder <run> -StationRoot <root>` (DRS-REQ-018).
-   - The command converts the run and opens it in the review layout.
-   - Its exit code and its one line of cause are the whole interface. LBA
-     reads nothing else back, so ADR-0016's one-way flow stands.
+3. **Entry.** LBA runs one of two commands of the pinned release:
+   - `tools/open-review.ps1 -RunFolder <run> -StationRoot <root>` converts a
+     run and opens it in the review layout (DRS-REQ-018);
+   - `tools/open-requirements.ps1 -Snapshot <file> -StationRoot <root>`
+     converts a requirements snapshot and opens it in the Ecosystem Review
+     (DRS-REQ-022, ADR-0018).
+
+   Each command's exit code and its one line of cause are the whole
+   interface. LBA reads nothing else back, so ADR-0016's one-way flow stands.
 4. **Releases.** Each station release is one archive with `SHA256SUMS`.
    - LBA pins one release by version and SHA-256 (LBA ADR-0097).
    - A station release never waits on LBA, and no LBA release gate needs
@@ -51,7 +57,7 @@
 ## Consequences
 
 - A holder without a supported DIAdem is never offered the station.
-- The DIAdem parts are still proven by hand (T-015, T-018, T-021). The
+- The DIAdem parts are checked by hand (T-015, T-018, T-021, T-022). The
   operator's laptop is the reference machine, and only verdicts and timings
   are recorded.
 - A holder's captures never reach the ecosystem. Nothing in the station sends
