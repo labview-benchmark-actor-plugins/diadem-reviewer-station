@@ -76,7 +76,8 @@ All notable changes to this repository are recorded here. The format follows
   instant and `wf_start_offset` is 0, because NI's waveform properties, which npTDMS follows, place a point at
   `wf_start_time + wf_start_offset + k * wf_increment`; the start on `Time_s` is `drs_t0_offset_s`.
 - The converter checks the station root again right before it renames the staged `run.tdms` into place, and after
-  each retry's wait (#14, DRS-REQ-014).
+  each retry's wait (#14, DRS-REQ-014). When a check fails it removes nothing through the root, and its refusal names
+  the staged file left behind; the staged file's name is random (`.run.tdms.<16 hex>.staging`).
 - ADR-0015 records the operator's answers to its three data-boundary questions (#1), given on ecosystem discussion
   #25 on 2026-12-04: the six NI product releases the design was checked against (D4), the four derived subsets of
   run-a79502ec that may become fixtures once the fixture check exists (D5), and one approval item per run for a

@@ -585,10 +585,14 @@ async function renameReplacing(from, to, renameFile = rename, check = async () =
  * @param {Function} [options.visa] the NI I/O Trace source (default noVisaSource)
  * @param {number} [options.uniformMaxMib] the most channel data of the Uniform group, in MiB (default 512)
  * @param {object} [options.fs] replaces node:fs/promises' writeFile and rename for the output in tests
+ * @param {string} [options.stagingName] the staging file's name in the station run folder, for tests (default random)
  */
-export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { writeFile, rename } }) {
+export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { writeFile, rename }, stagingName }) {
   if (!(typeof uniformMaxMib === 'number' && Number.isFinite(uniformMaxMib) && uniformMaxMib > 0)) {
     throw new RangeError('--uniform-max-mib must be a positive number of MiB');
+  }
+  if (stagingName !== undefined && (typeof stagingName !== 'string' || basename(stagingName) !== stagingName || stagingName === RUN_FILE || /^\.*$/.test(stagingName))) {
+    throw new RangeError('stagingName must be a plain file name other than run.tdms');
   }
   const root = await checkStationRoot(stationRoot, runDir);
   const runPath = resolve(runDir);
@@ -687,7 +691,35 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   await mkdir(stationRunDir, { recursive: true });
   await checkStationRoot(stationRoot, runDir);
   const tdmsPath = join(stationRunDir, RUN_FILE);
-  await writeStaged(tdmsPath, bytes, fs, () => checkStationRoot(stationRoot, runDir));
+  // An unguessable name, so a file of a run folder is never taken for it if the root is redirected (defence in depth).
+  const stagingBase = stagingName ?? `.${RUN_FILE}.${randomBytes(8).toString('hex')}.staging`;
+  const staging = join(stationRunDir, stagingBase);
+  // A failed station-root check means `staging` may now name a file inside a run: nothing is removed through it.
+  let rootCheckFailed = false;
+  const checkRoot = async () => {
+    try {
+      await checkStationRoot(stationRoot, runDir);
+    } catch (error) {
+      rootCheckFailed = true;
+      throw error;
+    }
+  };
+  try {
+    await fs.writeFile(staging, bytes, { flag: 'wx' });
+    // The write is a wait too: check the station root again right before the rename, and after each retry's wait.
+    await renameReplacing(staging, tdmsPath, fs.rename, checkRoot);
+  } catch (error) {
+    // EEXIST from the exclusive create means the file is someone else's; any later failure leaves ours behind. Remove
+    // it only once the root checks out again, by the path it was written to.
+    if (error?.code !== 'EEXIST' && !rootCheckFailed) {
+      await checkRoot().then(() => rm(staging, { force: true }), () => {});
+    }
+    if (rootCheckFailed) {
+      error.abandonedStaging = staging;
+      error.message += `. The staged file was written as ${staging} before the station root changed and is left as it is; remove it from the station folder it was written to`;
+    }
+    throw error;
+  }
   return { stationRunDir, tdmsPath, bytes: bytes.length, file };
 }
 
@@ -807,25 +839,8 @@ async function releaseLock({ lockPath, body }) {
 }
 
 /**
- * Write `bytes` to `path` through an exclusive staging file beside it and a rename, so a reader sees all or nothing.
- * `check`, when given, runs right before each rename attempt.
- */
-async function writeStaged(path, bytes, fs, check) {
-  const staging = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
-  try {
-    await fs.writeFile(staging, bytes, { flag: 'wx' });
-    // The write is a wait too: `check`, when given, runs right before the rename and after each retry's wait.
-    await renameReplacing(staging, path, fs.rename, check);
-  } catch (error) {
-    // EEXIST from the exclusive create means the file is someone else's; any later failure leaves ours behind.
-    if (error?.code !== 'EEXIST') await rm(staging, { force: true });
-    throw error;
-  }
-}
-
-/**
- * writeStaged for a station marker: `check` runs right before the staging file is created and again before the
- * rename. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
+ * The staged write-and-rename of a station marker: `check` runs right before the staging file is created and again
+ * before the rename. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
  * included, it is removed only while the path still names that same file, else it is left and the error names it.
  * A swap between the check and the create is the known limit of ADR-0008 (DRS#22).
  */
