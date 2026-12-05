@@ -265,6 +265,43 @@ class DataBoundaryCheckTest(unittest.TestCase):
                 self.assertIn(f"FAIL: {APPROVED}: refused: ", result.stdout)
                 self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
 
+    def assert_approval_list_refused(self, repo: Path, path: str) -> None:
+        result = run_check(repo)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"FAIL: {APPROVED}: refused: ", result.stdout)
+        self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
+
+    def test_an_approval_list_behind_an_ancestor_link_in_the_index_is_refused(self) -> None:
+        path = "fixtures/resources.jsonl"
+        row = f"| `{path}` | {VALID_LINK} | Invented test data |\n"
+        repo = self.make_repo({path: b'{"t": 0}\n', "approval-src/fixtures/APPROVED.md": (APPROVED_HEADER + row).encode()})
+        sha = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=b"approval-src",
+                             capture_output=True, check=True).stdout.decode().strip()
+        git(repo, "update-index", "--add", "--cacheinfo", f"120000,{sha},test")
+        git(repo, "commit", "--quiet", "-m", "ancestor link")
+        (repo / APPROVED).parent.mkdir(parents=True)
+        (repo / APPROVED).write_bytes((APPROVED_HEADER + row).encode())
+        self.assert_approval_list_refused(repo, path)
+
+    def test_an_untracked_approval_list_is_refused(self) -> None:
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        (repo / APPROVED).parent.mkdir(parents=True)
+        (repo / APPROVED).write_bytes((APPROVED_HEADER + f"| `{path}` | {VALID_LINK} | Invented |\n").encode())
+        self.assert_approval_list_refused(repo, path)
+
+    def test_an_approval_list_behind_an_ancestor_link_on_disk_is_refused(self) -> None:
+        path = "fixtures/resources.jsonl"
+        row = f"| `{path}` | {VALID_LINK} | Invented test data |\n"
+        repo = self.make_repo({path: b'{"t": 0}\n', "approval-src/fixtures/APPROVED.md": (APPROVED_HEADER + row).encode()})
+        try:
+            os.symlink("approval-src", repo / "test", target_is_directory=True)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(f"os.symlink is unavailable ({type(error).__name__})")
+        git(repo, "-c", "core.symlinks=true", "add", "test")
+        git(repo, "commit", "--quiet", "-m", "ancestor link")
+        self.assert_approval_list_refused(repo, path)
+
     def test_the_repository_passes(self) -> None:
         result = run_check(REPO)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
