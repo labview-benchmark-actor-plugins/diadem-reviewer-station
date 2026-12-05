@@ -41,8 +41,8 @@
      - the API level, its label and the number of elements at each level;
      - the reason for an `UNKNOWN` level;
      - the conclusion of the `alw-judge` check run of
-       assurance-learning-workbench (ALW) on that commit, or `none`, as a
-       separate property.
+       assurance-learning-workbench (ALW) on that commit, or `none` when
+       that commit has no such run, as a separate property.
    - Each group has two sets of channels:
      - requirements: the IDs, the written statuses, the normalized statuses
        and the TestIDs;
