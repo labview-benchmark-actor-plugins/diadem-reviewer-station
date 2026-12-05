@@ -20,5 +20,9 @@
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
     "approve": "node tools/approve.mjs"
+  },
+  "devDependencies": {
+    "agent-browser": "0.45.0",
+    "pngjs": "7.0.0"
   }
 }

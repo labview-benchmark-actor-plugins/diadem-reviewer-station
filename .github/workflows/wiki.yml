@@ -80,22 +80,20 @@ jobs:
     needs: publish
     if: github.repository == 'labview-benchmark-actor-plugins/diadem-reviewer-station' && github.ref == 'refs/heads/develop' && github.event_name == 'push'
     runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright@sha256:6446946a1d9fd62d9ae501312a2d76a43ee688542b21622056a372959b65d63d
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: 24
-      - name: Install agent-browser and Chrome for Testing
-        run: |
-          npm install --global agent-browser@0.45.0
-          agent-browser install
+      - name: Install pinned dependencies
+        run: npm ci
       - name: Check published W1
         env:
           WEB_APPROVAL_SESSION: web-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
           trap 'agent-browser --session "$WEB_APPROVAL_SESSION" close || true' EXIT
           node tools/web-approval.mjs
       - name: Upload mismatch artifacts
@@ -107,4 +105,5 @@ jobs:
             test/approvals/web-*.received.txt
             test/approvals/web-*.received.diff.txt
             test/approvals/web-*.received.png
+            test/approvals/web-*-pixels.received.json
           if-no-files-found: warn

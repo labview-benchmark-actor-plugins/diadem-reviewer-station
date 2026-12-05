@@ -147,3 +147,36 @@ test('no received files are tracked', () => {
   const files = execFileSync('git', ['ls-files', 'test/approvals'], { cwd: root, encoding: 'utf8' });
   assert.equal(files.split('\n').filter((file) => /\.received\./.test(file)).length, 0);
 });
+
+test('W1 promotion requires the text and matching pixel digest together', () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'drs-web-promotion-'));
+  try {
+    for (const dir of ['tools', 'test/helpers', 'test/approvals']) mkdirSync(join(sandbox, dir), { recursive: true });
+    for (const file of ['tools/approve.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
+      copyFileSync(join(root, file), join(sandbox, file));
+    }
+    const directory = join(sandbox, 'test/approvals');
+    const text = 'changed text\n';
+    const textPath = join(directory, 'web-drs-req-020.received.txt');
+    const pixelPath = join(directory, 'web-drs-req-020-pixels.received.json');
+    writeFileSync(textPath, text);
+    const env = { ...process.env };
+    delete env.CI;
+    const approve = (name) => spawnSync(process.execPath, ['tools/approve.mjs', name], {
+      cwd: sandbox, encoding: 'utf8', env,
+    });
+    assert.notEqual(approve('web-drs-req-020').status, 0);
+    writeFileSync(pixelPath, JSON.stringify({ textSha256: 'wrong' }));
+    assert.notEqual(approve('web-drs-req-020').status, 0);
+    assert.notEqual(approve('web-drs-req-020-pixels').status, 0);
+    const digest = JSON.stringify({ textSha256: createHash('sha256').update(text).digest('hex') });
+    writeFileSync(pixelPath, digest);
+    assert.equal(approve('web-drs-req-020').status, 0);
+    assert.equal(readFileSync(join(directory, 'web-drs-req-020.approved.txt'), 'utf8'), text);
+    assert.equal(readFileSync(join(directory, 'web-drs-req-020-pixels.approved.json'), 'utf8'), digest);
+    assert.equal(existsSync(textPath), false);
+    assert.equal(existsSync(pixelPath), false);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});

@@ -28,7 +28,11 @@ baselines and to what may leave that laptop.
    `npm run approve -- <name>…` copies each named received file to its
    approved file and deletes the received file; without names it lists received
    files and changes nothing. Promotion is a deliberate local action, never a
-   CI action. Ignore `test/approvals/*.received.*`, and fail a test if
+   CI action. W1 promotion requires both its received text and
+   `web-drs-req-020-pixels.received.json`: the latter binds the digest to
+   the SHA-256 of that text. `npm run approve -- web-drs-req-020` promotes
+   both together after review; it refuses a missing or mismatched pair.
+   Ignore `test/approvals/*.received.*`, and fail a test if
    `git ls-files test/approvals` lists a received file.
 2. **Canonical output.** Use UTF-8, LF line endings and a final newline on
    Windows and Linux. JSON has sorted object keys and two-space indentation.
@@ -58,17 +62,28 @@ baselines and to what may leave that laptop.
    `f0a98351ec920bd826b22c98dacf8414f04b9832`) after publishing on develop.
    It uses a headless, restricted `github.com` session and compares text
    without a model call. Only a mismatch invokes one scoped
-   `screenshot --if-changed`; the received text and first-line diff are
-   artifacts. Since each run has a fresh browser session, that first
-   conditional screenshot has no earlier image to compare and is saved;
-   it does not prove a visual change across runs.
+   `screenshot --if-changed`. The first capture in a fresh session is
+   temporary: decode it to RGBA8 and compare dimensions and SHA-256 of the
+   pixels with the separately approved `web-drs-req-020-pixels.approved.json`.
+   Only differing pixels retain a PNG; identical pixels discard it.
+   The received text, first-line diff, and received digest are artifacts.
+   Missing or invalid digests and capture failures fail the check without
+   presenting an unverified screenshot as a visual change.
+   Render in the immutable Playwright container image named in the digest,
+   with its Chrome for Testing 145.0.7632.6 and fonts. The script verifies
+   browser and font fingerprints; changing renderer requires a reviewed
+   replacement digest. Comparison is exact and renderer changes or platform
+   drift can produce false differences; establish stability on CI before
+   relying on it.
 5. **Review and data boundary.** A PR changing an output changes its baseline
    in the same PR and lists every changed `.approved.*` file with one line
    explaining why. The reviewer reads each baseline diff as a finding to
    accept, not noise; a failing approval check blocks merge until reviewed and
    approved. Station output baselines use synthetic fixtures only, never an
    operator's capture, trace or run. W1 is the public wiki page, not an
-   operator's data. Never commit a received file, `.png`, `.tdms` or
+   operator's data. W1's reviewed pixel digest and dimensions are a visual
+   reference, not a stored image. Review the received screenshot when
+   present and the text and digest together before promotion. Never commit a received file, `.png`, `.tdms` or
    `.jsonl` as a baseline. A6 screenshots and their approved baselines stay on
    the laptop outside the repository; only the verdict, size and pixel
    difference may be recorded in a PR. On a failed web approval, triage the

@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalName } from '../test/helpers/approvals.mjs';
@@ -16,6 +17,15 @@ if (names.length === 0) {
     approvalName(name);
     const matches = received.filter((file) => file === `${name}.received.json` || file === `${name}.received.txt`);
     if (matches.length !== 1) throw new Error(`expected exactly one received file for ${name}`);
+    if (name === 'web-drs-req-020') {
+      const pixels = 'web-drs-req-020-pixels.received.json';
+      if (!received.includes(pixels)) throw new Error('W1 requires a received pixel digest alongside its text');
+      const digest = JSON.parse(readFileSync(join(directory, pixels), 'utf8'));
+      const hash = createHash('sha256').update(readFileSync(join(directory, matches[0]))).digest('hex');
+      if (digest.textSha256 !== hash) throw new Error('W1 pixel digest does not match the received text');
+      matches.push(pixels);
+    }
+    if (name === 'web-drs-req-020-pixels') throw new Error('promote W1 pixels together with web-drs-req-020');
     return matches;
   });
   for (const file of selected) {
