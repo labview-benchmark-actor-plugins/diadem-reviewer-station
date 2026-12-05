@@ -48,7 +48,9 @@ All notable changes to this repository are recorded here. The format follows
   `<stationRoot>\run-<uuid>\markers.station.json` (schema `diadem-reviewer-station/markers@1`) as kind
   `station-marker` at its `instantMs`, all in one time order. `addStationMarker` writes a station marker (a label
   of at most 80 characters, `createdAt` in ISO 8601) to that file with the station root checks of DRS-REQ-014 and a
-  staged write-and-rename; a conversion reads the file, never writes it, and refuses one that breaks the rules.
+  staged write-and-rename under the exclusive lock `markers.station.json.lock` (retried for about 2 s, then refused
+  with `busy`; a stale lock is cleared by hand, see the README); a conversion reads the file, never writes it, and
+  refuses one that breaks the rules.
   T-010 covers it, and T-014.2 converts with a station marker.
 
 ### Changed

@@ -2,7 +2,7 @@
 // on the shared time axis, and the station's markers.station.json beside run.tdms follows ADR-0008's rules.
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { rename, writeFile as writeFileAsync } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -246,4 +246,47 @@ test('T-010.3: a staging write or rename of the sidecar that fails leaves the ea
     assert.deepEqual(readFileSync(sidecarPath), before, label);
     assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], label);
   }
+});
+
+test('T-010.3: concurrent addStationMarker calls take the lock in turn: every marker survives, or a caller is refused busy and loses nothing', async () => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  for (const count of [2, 8]) {
+    const labels = Array.from({ length: count }, (_, i) => `concurrent ${count}-${i}`);
+    const outcomes = await Promise.allSettled(labels.map((label, i) => addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: i, label, createdAt: CREATED_AT })));
+    const kept = (await readStationMarkers(stationRunDir)).map((m) => m.label);
+    outcomes.forEach((outcome, i) => {
+      if (outcome.status === 'fulfilled') assert.ok(kept.includes(labels[i]), `${labels[i]} was written and survives`);
+      else assert.equal(outcome.reason.code, 'busy', String(outcome.reason));
+    });
+    assert.ok(outcomes.some((o) => o.status === 'fulfilled'));
+    assert.equal(kept.filter((l) => l.startsWith(`concurrent ${count}-`)).length, outcomes.filter((o) => o.status === 'fulfilled').length, 'no marker lost, none twice');
+  }
+  assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], 'no lock or staging file is left');
+});
+
+test('T-010.3: a lock held by another writer is waited for about 2 s, then refused busy; it is never removed, and the sidecar stays', async () => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'kept', createdAt: CREATED_AT });
+  const sidecarPath = join(stationRunDir, STATION_MARKERS_FILE);
+  const lockPath = `${sidecarPath}.lock`;
+  const foreign = `${JSON.stringify({ pid: 999999, createdAt: CREATED_AT, token: 'not ours' })}\n`;
+  writeFileSync(lockPath, foreign);
+  const before = readFileSync(sidecarPath);
+  const started = Date.now();
+  await assert.rejects(addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'waits', createdAt: CREATED_AT }), (error) => {
+    assert.ok(error instanceof ConvertRefusal, String(error));
+    assert.equal(error.code, 'busy');
+    assert.ok(error.message.includes(lockPath) && /delete .* by hand/.test(error.message), error.message);
+    return true;
+  });
+  const waited = Date.now() - started;
+  assert.ok(waited >= 1900 && waited < 5000, `waited ${waited} ms`);
+  assert.equal(readFileSync(lockPath, 'utf8'), foreign, 'another writer\'s lock, even a stale one, is left alone');
+  assert.deepEqual(readFileSync(sidecarPath), before);
+
+  const released = addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 3, label: 'after release', createdAt: CREATED_AT });
+  setTimeout(() => rmSync(lockPath), 100);
+  await released;
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label), ['kept', 'after release']);
+  assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE]);
 });

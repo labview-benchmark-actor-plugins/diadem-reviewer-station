@@ -661,6 +661,11 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
  * and `createdAt`; an `id`, when given, is kept. Earlier entries are kept in their order; a sidecar that is not
  * valid is refused, not replaced. Returns { path, marker, markers }.
  *
+ * The read, append and write run under an exclusive lock, `markers.station.json.lock` beside the sidecar, created
+ * with `wx` and holding the writer's pid, time and token, so two writers never lose each other's marker. A lock
+ * held by another writer is retried for `lockTimeoutMs`, then refused with code `busy`; it is never removed here,
+ * even when stale (the README says how to clear one by hand).
+ *
  * @param {object} options
  * @param {string} options.runDir the LBA run folder (named run-<uuid>) the marker belongs to
  * @param {string} options.stationRoot the station root, as given to convertRun
@@ -668,9 +673,10 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
  * @param {string} [options.label] at most 80 characters (default empty)
  * @param {string} [options.createdAt] ISO 8601 (default now)
  * @param {string} [options.id] an optional id, kept as the marker's Id
+ * @param {number} [options.lockTimeoutMs] how long to wait for another writer's lock (default 2000)
  * @param {object} [options.fs] replaces node:fs/promises' writeFile and rename for the output in tests
  */
-export async function addStationMarker({ runDir, stationRoot, instantMs, label = '', createdAt = new Date().toISOString(), id, fs = { writeFile, rename } }) {
+export async function addStationMarker({ runDir, stationRoot, instantMs, label = '', createdAt = new Date().toISOString(), id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { writeFile, rename } }) {
   if (typeof runDir !== 'string' || runDir === '') refuse('bad-run-folder', 'give the LBA run folder the marker belongs to');
   const root = await checkStationRoot(stationRoot, runDir);
   const lbaRun = basename(resolve(runDir));
@@ -679,13 +685,48 @@ export async function addStationMarker({ runDir, stationRoot, instantMs, label =
   checkStationMarker(marker, 'the new station marker');
   const stationRunDir = join(root, lbaRun);
   const path = join(stationRunDir, STATION_MARKERS_FILE);
-  const markers = [...((await readStationMarkers(stationRunDir)) ?? []), marker];
-  const bytes = Buffer.from(`${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers }, null, 2)}\n`, 'utf8');
   await checkStationRoot(stationRoot, runDir);
   await mkdir(stationRunDir, { recursive: true });
   await checkStationRoot(stationRoot, runDir);
-  await writeStaged(path, bytes, fs);
-  return { path, marker, markers };
+  const lock = await acquireLock(`${path}${LOCK_SUFFIX}`, lockTimeoutMs);
+  try {
+    const markers = [...((await readStationMarkers(stationRunDir)) ?? []), marker];
+    const bytes = Buffer.from(`${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers }, null, 2)}\n`, 'utf8');
+    await writeStaged(path, bytes, fs);
+    return { path, marker, markers };
+  } finally {
+    await releaseLock(lock);
+  }
+}
+
+export const STATION_MARKERS_LOCK_TIMEOUT_MS = 2000;
+const LOCK_SUFFIX = '.lock';
+
+/** Create `lockPath` exclusively, retrying while another writer holds it; refuse with `busy` after `timeoutMs`. */
+async function acquireLock(lockPath, timeoutMs) {
+  const token = randomBytes(16).toString('hex');
+  const body = `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString(), token })}\n`;
+  const deadline = Date.now() + timeoutMs;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await writeFile(lockPath, body, { flag: 'wx' });
+      return { lockPath, body };
+    } catch (error) {
+      // On Windows a lock being deleted at that moment gives EPERM; that is transient too.
+      if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error;
+      if (Date.now() >= deadline) {
+        const holder = (await readText(lockPath).catch(() => null))?.trim();
+        if (holder === undefined && error.code === 'EPERM') throw error;
+        refuse('busy', `${lockPath} is held by another writer (${holder ?? 'unreadable'}); try again. If no writer is running, the lock is stale: delete ${lockPath} by hand`);
+      }
+      await new Promise((done) => setTimeout(done, Math.min(20 + attempt * 10, 100)));
+    }
+  }
+}
+
+/** Remove a lock only while it still holds what this writer wrote. */
+async function releaseLock({ lockPath, body }) {
+  if ((await readText(lockPath).catch(() => null)) === body) await rm(lockPath, { force: true });
 }
 
 /** Write `bytes` to `path` through an exclusive staging file beside it and a rename, so a reader sees all or nothing. */

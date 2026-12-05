@@ -42,6 +42,12 @@ later, as CI runs.
   `createdAt` (ISO 8601) and an optional `id`. `addStationMarker` in `src/convert.mjs` adds one with the station
   root checks and a staged write; every conversion merges the file without changing it, and refuses one that breaks
   these rules.
+- Station markers are written under an exclusive lock, `markers.station.json.lock` in the same folder, which holds
+  the writer's pid, the time it was taken and a token. A writer that finds it waits about 2 s, then is refused with
+  `busy`. The lock is removed when the write ends, also on failure, but a writer that was killed leaves it behind,
+  and no writer ever removes another's lock. To clear a stale lock, check that the pid it names is no longer
+  running and that no other station is writing markers for that run, then delete
+  `<dir>\run-<uuid>\markers.station.json.lock` by hand.
 - `src/tdms-writer.mjs`: a TDMS 2.0 writer in one segment, with no dependencies.
 - `src/synthetic-run.mjs`: the synthetic run generator of
   [ADR-0015](docs/architecture/adr/ADR-0015-fixtures-and-data-boundary.md): an LBA run folder with
