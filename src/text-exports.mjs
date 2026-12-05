@@ -442,7 +442,7 @@ export function parseIoTraceXml(source, file) {
         if (a === null) break;
         if (Object.hasOwn(attributes, a[1])) fail(`<${name}> with two ${a[1]} attributes`);
         // Attribute-value normalisation (XML 1.0 section 3.3.3): a literal tab or line end is a space; a reference is kept.
-        attributes[a[1]] = unescape((a[2] ?? a[3]).replace(/[\t\n]/g, ' '), XML_ATTRIBUTE.lastIndex - 1 - (a[2] ?? a[3]).length);
+        attributes[a[1]] = unescape(normaliseAttributeWhitespace(a[2] ?? a[3]), XML_ATTRIBUTE.lastIndex - 1 - (a[2] ?? a[3]).length);
         p = XML_ATTRIBUTE.lastIndex;
       }
       XML_TAG_END.lastIndex = p;
@@ -512,6 +512,36 @@ function normaliseLineEnds(source) {
     a = b;
   }
   return blocks.join('');
+}
+
+function normaliseAttributeWhitespace(source) {
+  if (!/[\t\n]/.test(source)) return source;
+  // Coalesce long whitespace-only runs and join in a balanced tree to avoid a second full-size copy.
+  let blocks = [];
+  let spaces = 0;
+  for (let a = 0; a < source.length;) {
+    const b = Math.min(source.length, a + (JOIN_BLOCK << 4));
+    const block = source.slice(a, b);
+    if (/^[\t\n]+$/.test(block)) {
+      spaces += block.length;
+    } else {
+      if (spaces > 0) {
+        blocks.push(' '.repeat(spaces));
+        spaces = 0;
+      }
+      blocks.push(block.replace(/[\t\n]/g, ' '));
+    }
+    a = b;
+  }
+  if (spaces > 0) blocks.push(' '.repeat(spaces));
+  while (blocks.length > 1) {
+    const joined = [];
+    for (let i = 0; i < blocks.length; i += 2) {
+      joined.push(i + 1 < blocks.length ? blocks[i] + blocks[i + 1] : blocks[i]);
+    }
+    blocks = joined;
+  }
+  return blocks[0];
 }
 
 /**
