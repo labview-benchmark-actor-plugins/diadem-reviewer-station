@@ -233,6 +233,13 @@ const isXmlChar = (c) => c === 0x9 || c === 0xa || c === 0xd || (c >= 0x20 && c 
 const XML_NOT_CHAR = /[^\t\n\r\x20-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
 const XML_ENTITY = /&(?:(lt|gt|amp|quot|apos)|#(\d{1,7})|#x([0-9A-Fa-f]{1,6}));/y;
 const XML_NAMED = Object.freeze({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" });
+// XMLDecl of XML 1.0 (section 2.8); the converter reads UTF-8 only, so an encoding must name it.
+const XML_DECLARATION = new RegExp(
+  '<\\?xml[ \\t\\r\\n]+version[ \\t\\r\\n]*=[ \\t\\r\\n]*(?:"1\\.[0-9]+"|\'1\\.[0-9]+\')' +
+    '(?:[ \\t\\r\\n]+encoding[ \\t\\r\\n]*=[ \\t\\r\\n]*(?:"([A-Za-z][-\\w.]*)"|\'([A-Za-z][-\\w.]*)\'))?' +
+    '(?:[ \\t\\r\\n]+standalone[ \\t\\r\\n]*=[ \\t\\r\\n]*(?:"(?:yes|no)"|\'(?:yes|no)\'))?[ \\t\\r\\n]*\\?>',
+  'y',
+);
 
 const HEX = /^0x([0-9A-Fa-f]{1,16})$/;
 const DECIMAL = /^-?\d{1,19}$/;
@@ -257,7 +264,9 @@ function parseStatusCode(text) {
  * Parse NI I/O Trace's XML export. Returns its calls in file order, each { timeOfDayNs, time, endTimeOfDayNs, endTime,
  * durationS, statusCode, processId, threadId, call, type, statusName }; the end is the output time. The Call text is the description and the input parameters' values;
  * buffers are left out, as they may hold instrument data. A DTD, an unknown element, text where no text belongs or a
- * missing attribute is refused (ADR-0014, decision 4).
+ * missing attribute is refused (ADR-0014, decision 4), and so is what XML 1.0 does not allow: a character outside
+ * its Char production, a literal `]]>` outside CDATA, a comment holding `--` or ending in `-`, and an XML declaration
+ * that is not at the start of the file, does not match its grammar or names an encoding other than UTF-8.
  */
 export function parseIoTraceXml(text, file) {
   let i = 0;
@@ -270,6 +279,7 @@ export function parseIoTraceXml(text, file) {
   const notChar = XML_NOT_CHAR.exec(text);
   if (notChar !== null) fail(`a character U+${notChar[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} that XML 1.0 does not allow`, notChar.index);
   const unescape = (raw, position) => {
+    if (raw.includes(']]>')) fail('a literal ]]> outside a CDATA section', position + raw.indexOf(']]>'));
     if (!raw.includes('&')) return raw;
     let out = '';
     let from = 0;
@@ -322,6 +332,8 @@ export function parseIoTraceXml(text, file) {
     if (text.startsWith('<!--', i)) {
       const closeAt = text.indexOf('-->', i + 4);
       if (closeAt === -1) fail('a comment that does not end');
+      const body = text.slice(i + 4, closeAt);
+      if (body.includes('--') || body.endsWith('-')) fail('a comment holding -- or ending in -, which XML 1.0 does not allow');
       i = closeAt + 3;
     } else if (text.startsWith('<![CDATA[', i)) {
       const closeAt = text.indexOf(']]>', i + 9);
@@ -329,9 +341,13 @@ export function parseIoTraceXml(text, file) {
       addText(text.slice(i + 9, closeAt), i);
       i = closeAt + 3;
     } else if (text.startsWith('<?', i)) {
-      const closeAt = text.indexOf('?>', i + 2);
-      if (closeAt === -1 || i !== text.search(/\S/) || !/^<\?xml\s/.test(text.slice(i, i + 6))) fail('a processing instruction other than the XML declaration');
-      i = closeAt + 2;
+      if (i !== 0 || !/^<\?xml(?![-\w.:])/.test(text)) fail('a processing instruction other than the XML declaration at the start of the file');
+      XML_DECLARATION.lastIndex = 0;
+      const declaration = XML_DECLARATION.exec(text);
+      if (declaration === null) fail('a malformed XML declaration');
+      const encoding = declaration[1] ?? declaration[2];
+      if (encoding !== undefined && encoding.toLowerCase() !== 'utf-8') fail(`an XML declaration naming the encoding ${encoding}; the converter reads UTF-8 only`);
+      i = XML_DECLARATION.lastIndex;
     } else if (text.startsWith('<!', i)) {
       fail('a DOCTYPE or other declaration; the converter reads no DTD and no entity declarations');
     } else if (text.startsWith('</', i)) {
@@ -353,7 +369,7 @@ export function parseIoTraceXml(text, file) {
         const a = XML_ATTRIBUTE.exec(text);
         if (a === null) break;
         if (Object.hasOwn(attributes, a[1])) fail(`<${name}> with two ${a[1]} attributes`);
-        attributes[a[1]] = unescape(a[2] ?? a[3], i);
+        attributes[a[1]] = unescape(a[2] ?? a[3], XML_ATTRIBUTE.lastIndex - 1 - (a[2] ?? a[3]).length);
         p = XML_ATTRIBUTE.lastIndex;
       }
       XML_TAG_END.lastIndex = p;

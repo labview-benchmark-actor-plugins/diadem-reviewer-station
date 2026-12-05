@@ -164,6 +164,47 @@ test('the XML parser refuses character references and literal characters outside
   assert.ok(tdms.groups.get('VisaCalls').channels.get('Call').values[0].includes('\t\n\r \ud7ff\ue000\ufffd\u{10000}\u{10ffff}\t\u{10ffff}'));
 });
 
+test('the XML parser refuses a literal ]]>, a malformed comment and a malformed or misplaced XML declaration', async () => {
+  const s = await syntheticRun({ dett: false, iotrace: { format: 'xml', offsetMinutes: 0 } });
+  const good = ioTraceXmlExport(s.run.visaCalls);
+  const declaration = '<?xml version="1.0" encoding="utf-8" standalone="yes"?>';
+  const inParameter = (text) => good.replace('<parameter name="&amp;param0">', `<parameter name="&amp;param0">${text}`);
+  const withDeclaration = (text) => good.replace(declaration, text);
+  const refused = [
+    [inParameter('a]]>b'), /line 6: a literal \]\]> outside a CDATA section/],
+    [good.replace('<parameter name="&amp;param0">', '<parameter name="a]]>b">'), /line 6: a literal \]\]> outside a CDATA section/],
+    [good.replace('<iotracelog> ', '<iotracelog> <!-- a -- b -->'), /line 2: a comment holding -- or ending in -/],
+    [good.replace('<iotracelog> ', '<iotracelog> <!-- x --->'), /line 2: a comment holding -- or ending in -/],
+    [withDeclaration('<?xml broken?>'), /line 1: a malformed XML declaration/],
+    [withDeclaration('<?xml?>'), /line 1: a malformed XML declaration/],
+    [withDeclaration('<?xml version="2.0"?>'), /line 1: a malformed XML declaration/],
+    [withDeclaration('<?xml version="1.0" standalone="yes" encoding="utf-8"?>'), /line 1: a malformed XML declaration/],
+    [withDeclaration('<?xml version="1.0" standalone="maybe"?>'), /line 1: a malformed XML declaration/],
+    [withDeclaration('<?xml version="1.0" encoding="windows-1252"?>'), /line 1: an XML declaration naming the encoding windows-1252; the converter reads UTF-8 only/],
+    [withDeclaration(` ${declaration}`), /line 1: a processing instruction other than the XML declaration at the start of the file/],
+    [withDeclaration(`<!-- first -->${declaration}`), /line 1: a processing instruction other than the XML declaration/],
+    [withDeclaration('<?xml-stylesheet href="x"?>'), /line 1: a processing instruction other than the XML declaration/],
+    [good.replace('<iotracelog> ', `<iotracelog> ${declaration}`), /line 2: a processing instruction other than the XML declaration/],
+  ];
+  for (const [text, pattern] of refused) {
+    await writeFile(join(s.nitraces, 'invented-capture.xml'), text);
+    await refusal(convert(s, { utcOffset: 0 }), 'bad-export', pattern);
+  }
+  const accepted = [
+    [inParameter('a]]&gt;b<![CDATA[c]]d]]>'), 'a]]>bc]]d'],
+    [good.replace('<iotracelog> ', '<iotracelog> <!--> x - y --><!---->'), null],
+    [withDeclaration("<?xml version='1.1' encoding='UTF-8' standalone='no' ?>"), null],
+    [withDeclaration('<?xml version="1.0"?>'), null],
+    [`\ufeff${good}`, null],
+    [good.replace(`${declaration}\r\n`, ''), null],
+  ];
+  for (const [text, call] of accepted) {
+    await writeFile(join(s.nitraces, 'invented-capture.xml'), text);
+    const tdms = readTdms(readFileSync((await convert(s, { utcOffset: 0 })).tdmsPath));
+    if (call !== null) assert.ok(values(tdms, 'VisaCalls', 'Call')[0].includes(call));
+  }
+});
+
 test('a text export over the read limit is refused from its size with limit-input, naming it', async () => {
   const s = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: 0 } });
   const path = join(s.nitraces, 'invented-capture.csv');
