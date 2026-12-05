@@ -79,7 +79,8 @@ All notable changes to this repository are recorded here. The format follows
   each retry's wait (#14, DRS-REQ-014). After a failure it removes the staged file only if the path still names the
   regular file it created (same dev and ino, taken from the file handle), so a root swapped before or after the write
   never costs a run file; otherwise, or when that identity is unknown, it removes nothing and its refusal names the path
-  the staged file was written as. The staged file's name is random (`.run.tdms.<16 hex>.staging`).
+  the staged file was written as. The staged file's name is random (`.run.tdms.<16 hex>.staging`). A root swapped
+  around that removal is reported too: the removal is not forced and the root is checked again after it.
 - ADR-0015 records the operator's answers to its three data-boundary questions (#1), given on ecosystem discussion
   #25 on 2026-12-04: the six NI product releases the design was checked against (D4), the four derived subsets of
   run-a79502ec that may become fixtures once the fixture check exists (D5), and one approval item per run for a

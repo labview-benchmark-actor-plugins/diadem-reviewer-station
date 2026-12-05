@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { open as openAsync, rename as renameAsync } from 'node:fs/promises';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { open as openAsync, rename as renameAsync, rm as rmAsync } from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -203,7 +203,7 @@ test('T-014.1: a station root swapped for a link into the run before run.tdms is
     return;
   }
   assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', String(outcome));
-  assert.equal(outcome.abandonedStaging, undefined, 'the staged file was found by its identity and removed');
+  assert.equal(outcome.abandonedStaging, join(station, run.runName, basename(outcome.abandonedStaging ?? '')), 'the root still fails its check after the removal, so the path is reported');
   assert.deepEqual(listing(run.runDir), before, 'no run.tdms or staging file is left in the run folder');
 });
 
@@ -232,6 +232,51 @@ test('a staged file whose identity is unknown is never removed by its path; it i
     assert.equal(outcome.abandonedStaging, staged, label);
     assert.ok(outcome.message.includes(staged), label);
     assert.ok(existsSync(staged), `${label}: the staged file is left`);
+  }
+});
+
+test('T-014.1: a station root swapped while the staged file is removed is reported, and no run file is touched', async (t) => {
+  const exdev = async () => {
+    throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+  };
+  const cases = { 'before the removal': 'before', 'after the removal': 'after', 'and back around the removal': 'around' };
+  for (const [label, when] of Object.entries(cases)) {
+    const parent = join(work.dir, `swapped-during-removal-${when}`);
+    const run = await writeSyntheticRun(parent);
+    writeFileSync(join(run.runDir, 'decoy.txt'), 'decoy, part of the run');
+    const before = listing(run.runDir);
+    const station = join(parent, 'station');
+    const moved = join(parent, 'station-moved');
+    const stagingName = '.run.tdms.00000000000000ff.staging';
+    let linked = false;
+    const swap = () => {
+      renameSync(station, moved);
+      linked = tryLink(dirname(run.runDir), station);
+    };
+    const remove = async (path) => {
+      if (when !== 'after') swap();
+      try {
+        await rmAsync(path);
+      } finally {
+        if (when === 'after') swap();
+        if (when === 'around' && linked) {
+          rmdirSync(station);
+          renameSync(moved, station);
+        }
+      }
+    };
+    const fs = { open: openAsync, rename: exdev, rm: remove };
+    const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs, stagingName }).catch((error) => error);
+    if (!linked) {
+      t.skip('links cannot be made here');
+      return;
+    }
+    assert.equal(outcome.code, 'EXDEV', label);
+    assert.equal(outcome.abandonedStaging, join(station, run.runName, stagingName), label);
+    assert.deepEqual(listing(run.runDir), before, `${label}: the run folder is unchanged`);
+    assert.equal(readFileSync(join(run.runDir, 'decoy.txt'), 'utf8'), 'decoy, part of the run', label);
+    const left = when === 'around' ? join(station, run.runName, stagingName) : join(moved, run.runName, stagingName);
+    assert.equal(existsSync(left), when !== 'after', `${label}: the staged file is where it was left`);
   }
 });
 

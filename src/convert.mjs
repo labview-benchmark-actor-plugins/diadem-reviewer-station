@@ -584,7 +584,7 @@ async function renameReplacing(from, to, renameFile = rename, check = async () =
  * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
  * @param {Function} [options.visa] the NI I/O Trace source (default noVisaSource)
  * @param {number} [options.uniformMaxMib] the most channel data of the Uniform group, in MiB (default 512)
- * @param {object} [options.fs] replaces node:fs/promises' open and rename for the output in tests
+ * @param {object} [options.fs] replaces node:fs/promises' open and rename (and optionally rm) for the output in tests
  * @param {string} [options.stagingName] the staging file's name in the station run folder, for tests (default random)
  */
 export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { open, rename }, stagingName }) {
@@ -712,22 +712,33 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
     await renameReplacing(staging, tdmsPath, fs.rename, () => checkStationRoot(stationRoot, runDir));
   } catch (error) {
     // EEXIST from the exclusive create means the file is someone else's. Otherwise remove the staging file only if
-    // the path still names the very file this call created; else leave it and say where it may be.
-    if (created && !(await removeIfOurs(staging, identity))) {
+    // the path still names the very file this call created; else leave it and say where it may be. A root swapped
+    // between the identity check and the removal cannot cost a run file: the random staging name means the only file
+    // with that name in a run is this call's own (handle-relative removal, closing that window too, is DRS#22).
+    const check = () => checkStationRoot(stationRoot, runDir);
+    if (created && !(await removeIfOurs(staging, identity, fs.rm ?? rm, check))) {
       error.abandonedStaging = staging;
-      error.message += `. The staged run.tdms is left as it is: it was written as ${staging}, which may now resolve into the moved station folder or into an LBA run folder; find it there and remove it`;
+      error.message += `. The staged run.tdms may be left: it was written as ${staging}, which may now resolve into the moved station folder or into an LBA run folder; if it is there, remove it`;
     }
     throw error;
   }
   return { stationRunDir, tdmsPath, bytes: bytes.length, file };
 }
 
-/** Remove `path` if it is a regular file with this dev and ino; true only when it was removed. */
-async function removeIfOurs(path, identity) {
+/**
+ * Remove `path` if it is a regular file with this dev and ino; true only when it was removed and the station root
+ * still checks out afterwards, so a root swapped meanwhile is reported rather than taken for a clean removal.
+ */
+async function removeIfOurs(path, identity, remove, check) {
   if (identity === null) return false;
   const stats = await lstat(path, { bigint: true }).catch(() => null);
   if (stats === null || !stats.isFile() || stats.ino === 0n || stats.dev !== identity.dev || stats.ino !== identity.ino) return false;
-  await rm(path, { force: true });
+  try {
+    await remove(path);
+    await check();
+  } catch {
+    return false;
+  }
   return true;
 }
 
