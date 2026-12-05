@@ -15,7 +15,8 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   --batch, not the working tree. A blob that cannot be read and a submodule (gitlink)
   are findings, and so are Git LFS content (a blob that is an LFS pointer) and a path with any
   filter attribute (read from the index's .gitattributes by one git check-attr call), since
-  the committed bytes then are not the content. A tracked symbolic link is never followed: its target text is scanned.
+  the committed bytes then are not the content. An APPROVED.md row never waives these
+  structural findings: a row naming such a path is a finding of its own. A tracked symbolic link is never followed: its target text is scanned.
   test/fixtures/APPROVED.md itself must be tracked as a regular file (mode 100644),
   with no ancestor that is a symbolic link, hold only printable ASCII, tab, CR and LF,
   and no "<" (so no raw HTML), backslash, "&", "[" or "]", no list, no block quote and no
@@ -335,31 +336,37 @@ def content_findings(path: str, data: bytes, masks: dict[int, str]) -> list[str]
     return []
 
 
-def path_findings(root: Path, path: str, index: Index, masks: dict[int, str]) -> list[str]:
-    """Scan what git will commit for a tracked path; an untracked path (--paths only) is read without following links."""
+def path_findings(root: Path, path: str, index: Index, masks: dict[int, str]) -> tuple[list[str], list[str]]:
+    """Return (content findings, structural findings) for what git will commit at path.
+
+    Content findings come from bytes that were scanned and may be waived; structural findings (a submodule, a blob
+    that cannot be read, Git LFS content) mean the content was not scanned and are never waived. An untracked path
+    (--paths only) is read from disk without following links.
+    """
     found: list[str] = []
+    structural: list[str] = []
     if path not in index.entries:
         file = root / path
         if file.is_symlink():
-            return link_findings(path, os.fsencode(os.readlink(file)))
+            return link_findings(path, os.fsencode(os.readlink(file))), []
         if not file.is_file():
-            return []
+            return [], []
         try:
-            return content_findings(path, file.read_bytes(), masks)
+            return content_findings(path, file.read_bytes(), masks), []
         except OSError:
-            return [f"{path}: cannot be read"]
+            return [], [f"{path}: cannot be read"]
     for mode, data in index.entries[path]:
         if mode == GITLINK_MODE:
-            found.append(f"{path}: refused: a submodule (gitlink) cannot be scanned")
+            structural.append(f"{path}: refused: a submodule (gitlink) cannot be scanned")
         elif data is None:
-            found.append(f"{path}: cannot be read")
+            structural.append(f"{path}: cannot be read")
         elif data.startswith(LFS_POINTER):
-            found.append(f"{path}: refused: Git LFS content cannot be checked (its blob is an LFS pointer)")
+            structural.append(f"{path}: refused: Git LFS content cannot be checked (its blob is an LFS pointer)")
         elif mode == SYMLINK_MODE:
             found.extend(link_findings(path, data))
         else:
             found.extend(content_findings(path, data, masks))
-    return list(dict.fromkeys(found))
+    return list(dict.fromkeys(found)), list(dict.fromkeys(structural))
 
 
 def check(root: Path, paths: list[str], index: Index) -> tuple[list[str], int]:
@@ -381,6 +388,7 @@ def check(root: Path, paths: list[str], index: Index) -> tuple[list[str], int]:
     for path in paths:
         name = path.rsplit("/", 1)[-1].lower()
         found: list[str] = []
+        structural: list[str] = []
         if name in REFUSED_NAMES:
             found.append(f"{path}: refused file name {name}")
         elif name.endswith(REFUSED_SUFFIXES):
@@ -389,9 +397,18 @@ def check(root: Path, paths: list[str], index: Index) -> tuple[list[str], int]:
             found.append(f"{path}: path holds a run folder name with a UUID")
         if path != APPROVED_PATH or problem is None:  # a refused approval list is never read
             if path in index.filters:
-                found.append(f"{path}: refused: its filter attribute is set (filter={index.filters[path]}); "
-                             "its committed content cannot be checked")
-            found.extend(path_findings(root, path, index, masks if path == APPROVED_PATH else {}))
+                structural.append(f"{path}: refused: its filter attribute is set (filter={index.filters[path]}); "
+                                  "its committed content cannot be checked")
+            content, unscanned = path_findings(root, path, index, masks if path == APPROVED_PATH else {})
+            found.extend(content)
+            structural.extend(unscanned)
+        if path in approved and structural:
+            # An approval covers content that was scanned; it never waives a file whose content was not.
+            findings.extend(found + structural)
+            findings.append(f"{path}: approval cannot waive a submodule, an unreadable blob, Git LFS content or a "
+                            f"filter attribute; its {APPROVED_PATH} row waives nothing")
+            continue
+        found.extend(structural)
         if path in approved:
             waived += len(found)
             continue

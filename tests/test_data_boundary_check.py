@@ -400,6 +400,31 @@ class DataBoundaryCheckTest(unittest.TestCase):
             stage_blob(repo, "docs/notes.txt", b"clean\n")
             self.assert_passes(repo)
 
+    def test_an_approval_never_waives_content_that_was_not_scanned(self) -> None:
+        pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 4096\n"
+        for path in ("vendor/sub", "docs/lost.md", "fixtures/resources.jsonl"):
+            with self.subTest(path=path):
+                repo = self.make_repo({})
+                head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
+                                      check=True, text=True).stdout.strip()
+                pointer_sha = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+                                             input=pointer, capture_output=True, check=True).stdout.decode().strip()
+                entry = {
+                    "vendor/sub": ["--cacheinfo", f"160000,{head},{path}"],
+                    "docs/lost.md": ["--info-only", "--cacheinfo", f"100644,{'1' * len(head)},{path}"],
+                    "fixtures/resources.jsonl": ["--cacheinfo", f"100644,{pointer_sha},{path}"],
+                }[path]
+                git(repo, "update-index", "--add", *entry)
+                # Staged, not committed: a commit cannot hold a missing blob, and the check reads the index.
+                (repo / APPROVED).parent.mkdir(parents=True, exist_ok=True)
+                (repo / APPROVED).write_bytes(
+                    (APPROVED_HEADER + f"| `{path}` | {VALID_LINK} | Invented test entry |\n").encode())
+                git(repo, "add", "--", APPROVED)
+                result = run_check(repo)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"FAIL: {path}: approval cannot waive ", result.stdout)
+                self.assertNotIn("PASS", result.stdout)
+
     def test_a_symlink_target_in_the_index_is_scanned(self) -> None:
         repo = self.make_repo({})
         cases = {
