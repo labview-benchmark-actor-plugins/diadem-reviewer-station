@@ -2,7 +2,8 @@
 // Structure"): one segment, lead-in tag `TDSm`, version 4713, little-endian, non-interleaved raw data.
 //
 // The file is a root, groups and channels. Each object has properties; each channel has one data type and values.
-//   - Channel types: float64, int32, uint32, int64, timestamp, string.
+//   - Channel types: float64, int32, uint32, int64, timestamp, string. A numeric channel's values may be a plain array
+//     or the matching typed array (Float64Array, Int32Array, Uint32Array, BigInt64Array).
 //   - Property types: string, int32, uint32, int64, float64, bool, timestamp.
 //   - A timestamp is a BigInt of nanoseconds since 1970-01-01 UTC (see unixMsToNs, unixUsToNs); in the file it is
 //     an i64 of seconds since 1904-01-01 UTC and a u64 of 2^-64 s fractions, fractions first.
@@ -33,6 +34,9 @@ export const TDMS_TYPES = Object.freeze({
 });
 const CHANNEL_TYPES = new Set(['float64', 'int32', 'uint32', 'int64', 'timestamp', 'string']);
 const PROPERTY_TYPES = new Set(['string', 'int32', 'uint32', 'int64', 'float64', 'bool', 'timestamp']);
+/** The typed arrays a channel's values may also be given as, for large numeric channels. */
+const TYPED_VIEWS = Object.freeze({ float64: Float64Array, int32: Int32Array, uint32: Uint32Array, int64: BigInt64Array });
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 export class TdmsWriteError extends Error {
   constructor(message) {
@@ -169,6 +173,12 @@ function encodeProperties(properties = {}, where) {
 
 function encodeChannelData(channel, where) {
   const { type, values } = channel;
+  if (ArrayBuffer.isView(values)) {
+    const view = TYPED_VIEWS[type];
+    if (view === undefined || !(values instanceof view)) throw new TdmsWriteError(`${where}: a ${values.constructor.name} cannot hold ${type} values`);
+    // A typed array's bytes are the file's little-endian values as they are on a little-endian host.
+    if (LITTLE_ENDIAN) return Buffer.from(values.buffer, values.byteOffset, values.byteLength);
+  }
   if (type === 'string') {
     const bodies = values.map((v, i) => {
       if (typeof v !== 'string') throw new TdmsWriteError(`${where}[${i}]: ${String(v)} is not a string`);
@@ -244,7 +254,7 @@ export function encodeTdms({ properties = {}, groups = [] }) {
       if (channelNames.has(channel.name)) throw new TdmsWriteError(`two channels of ${group.name} are named ${channel.name}`);
       channelNames.add(channel.name);
       if (!CHANNEL_TYPES.has(channel.type)) throw new TdmsWriteError(`${where}: unknown channel type ${channel.type}`);
-      if (!Array.isArray(channel.values)) throw new TdmsWriteError(`${where}: values must be an array`);
+      if (!Array.isArray(channel.values) && !ArrayBuffer.isView(channel.values)) throw new TdmsWriteError(`${where}: values must be an array or a typed array`);
       objects.push({ path: objectPath(group.name, channel.name), properties: channel.properties, where, channel, data: encodeChannelData(channel, where) });
     }
   }

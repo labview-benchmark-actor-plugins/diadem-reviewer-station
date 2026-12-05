@@ -47,6 +47,13 @@ for g in f.groups():
         'properties': {k: plain(v) for k, v in g.properties.items()},
         'channels': {c.name: {'dtype': str(c.dtype), 'values': [plain(v) for v in c[:]]} for c in g.channels()},
     }
+    for c in g.channels():
+        if 'wf_increment' in c.properties and len(c) > 1:
+            rel = c.time_track()
+            out['groups'][g.name]['channels'][c.name]['time_track'] = {
+                'first': float(rel[0]), 'step': float(rel[1] - rel[0]), 'last': float(rel[-1]),
+                'first_absolute': plain(c.time_track(absolute_time=True, accuracy='us')[0]),
+            }
 print(json.dumps(out))
 `;
 
@@ -75,7 +82,17 @@ function assertWithinOneUs(text, ns, where) {
   assert.ok(diff <= 1000n && diff >= -1000n, `${where}: ${text} is ${diff} ns from the written instant`);
 }
 
+/** The earliest Time, in Unix ns, of the groups the Uniform group is built from. */
+function earliestInputNs(tdms) {
+  const firsts = ['Resources', 'Gpu', 'DettEvents', 'VisaCalls']
+    .map((name) => tdms.groups.get(name)?.channels.get('Time')?.values[0])
+    .filter((stamp) => stamp !== undefined)
+    .map(tdmsTimeToUnixNs);
+  return firsts.reduce((a, b) => (b < a ? b : a));
+}
+
 test('npTDMS reads run.tdms as the test reader does', { skip: PYTHON === null && 'no Python with nptdms (set DRS_NPTDMS_PYTHON)' }, async () => {
+  let checkedWaveforms = 0;
   for (const [label, options] of [['full', {}], ['no-traces', { dett: false, visa: false, gpu: false }]]) {
     const parent = join(work.dir, label);
     const run = await writeSyntheticRun(parent, options);
@@ -100,7 +117,28 @@ test('npTDMS reads run.tdms as the test reader does', { skip: PYTHON === null &&
         } else {
           assert.deepEqual(values, channel.values.map(plain), where);
         }
+        const p = channel.properties;
+        if ('wf_increment' in p) {
+          // npTDMS places point k at wf_start_time + wf_start_offset + k * wf_increment, as NI's waveform properties
+          // define them; wf_start_offset is 0, so its absolute start is wf_start_time, the first point's instant.
+          const track = other.channels[channelName].time_track;
+          assert.ok(track, `${where} has a time track`);
+          assert.equal(p.wf_start_offset, 0, where);
+          assert.ok(Math.abs(track.first) < 1e-12, `${where} first ${track.first}`);
+          assert.ok(Math.abs(track.step - p.wf_increment) < 1e-9, `${where} step ${track.step}`);
+          assert.ok(Math.abs(track.last - (channel.values.length - 1) * p.wf_increment) < 1e-6, `${where} last ${track.last}`);
+          // The first point is T0 + drs_t0_offset_s, a multiple of 0.1 s at or before the earliest sample, event or
+          // call, and less than 0.1 s before it: npTDMS's absolute time must be that instant, with no shift.
+          const firstUs = run.t0Us + BigInt(Math.round(p.drs_t0_offset_s * 1e6));
+          assert.ok(Math.round(p.drs_t0_offset_s * 1e6) % 100_000 === 0, `${where} drs_t0_offset_s ${p.drs_t0_offset_s}`);
+          const earliestNs = earliestInputNs(ours);
+          assert.ok(firstUs * 1000n <= earliestNs && earliestNs < firstUs * 1000n + 100_000_000n, `${where} first point against the earliest input`);
+          assertWithinOneUs(track.first_absolute, firstUs * 1000n, `${where} npTDMS absolute start`);
+          assert.equal(tdmsTimeToUnixNs(p.wf_start_time), firstUs * 1000n, `${where} wf_start_time`);
+          checkedWaveforms += 1;
+        }
       }
     }
   }
+  assert.ok(checkedWaveforms > 0, 'the Uniform waveforms were checked');
 });

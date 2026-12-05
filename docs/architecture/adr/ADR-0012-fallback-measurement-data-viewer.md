@@ -46,8 +46,10 @@ markers.
      (ADR-0002), so the viewer finds a time channel in every group without
      guessing from a name, and plots all groups on one axis.
    - Rows are in time order (ADR-0002), so no curve is refused.
-   - `Uniform` channels carry `wf_start_time` as well as `wf_start_offset`
-     (ADR-0010). The viewer places them by the first, DIAdem by the second.
+   - `Uniform` channels carry the first point's instant in `wf_start_time`
+     and 0 in `wf_start_offset` (ADR-0010), so the viewer, which reads
+     `wf_start_time` alone, and DIAdem, LabVIEW and npTDMS, which add
+     `wf_start_offset` to it, place them at the same instant.
 3. **What the fallback gives.** Every curve, trace and marker channel on one
    time axis, two cursors with statistics between them, the properties of
    ADR-0009 and the exports.

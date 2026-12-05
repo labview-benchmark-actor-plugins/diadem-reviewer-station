@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { rename, writeFile as writeFileAsync } from 'node:fs/promises';
+import { open, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -116,10 +116,11 @@ test('T-005.2: equal times keep their source order (stable sort), and unsorted i
   assert.deepEqual(channelValues(tdms, 'DettEvents', 'Time_s'), [1e-4, 1e-4, 1e-4, 2e-4, 3e-4]);
 });
 
-test('T-005.3: every Uniform channel is a waveform with no Time_s or Time (Uniform is empty until #14)', async () => {
+test('T-005.3: every Uniform channel is a waveform with no Time_s or Time', async () => {
   const { tdms } = await convertSynthetic();
   const uniform = tdms.groups.get('Uniform');
   assert.ok(uniform, 'Uniform is written');
+  assert.ok(uniform.channels.size > 0, 'the synthetic run gives Uniform curves and event-rate channels');
   for (const [name, channel] of uniform.channels) {
     assert.ok(!['Time_s', 'Time'].includes(name), name);
     for (const p of ['wf_start_offset', 'wf_start_time', 'wf_increment', 'wf_samples']) assert.ok(p in channel.properties, `${name} ${p}`);
@@ -307,22 +308,30 @@ test('a staging write or rename that fails leaves no staging file; one that is n
   const failing = (code) => Object.assign(new Error(code), { code });
   const cases = {
     'a write that runs out of space partway': {
-      async writeFile(path, bytes, options) {
-        await writeFileAsync(path, bytes.subarray(0, 100), options);
-        throw failing('ENOSPC');
+      async open(path, flags) {
+        const handle = await open(path, flags);
+        return {
+          stat: (options) => handle.stat(options),
+          close: () => handle.close(),
+          async writeFile(bytes) {
+            await handle.writeFile(bytes.subarray(0, 100));
+            throw failing('ENOSPC');
+          },
+        };
       },
       rename,
     },
-    'a rename that fails': { writeFile: writeFileAsync, rename: async () => { throw failing('EXDEV'); } },
+    'a rename that fails': { open, rename: async () => { throw failing('EXDEV'); } },
   };
   for (const [label, fs] of Object.entries(cases)) {
     const error = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs }).catch((e) => e);
     assert.ok(error instanceof Error && error.code !== undefined, label);
+    assert.equal(error.abandonedStaging, undefined, label);
     assert.deepEqual(readdirSync(join(station, run.runName)), [], label);
   }
   let other;
   const collides = {
-    async writeFile(path) {
+    async open(path) {
       other = path;
       writeFileSync(path, 'not ours');
       throw failing('EEXIST');
@@ -347,7 +356,8 @@ test('a folder not named run-<uuid>, and two .det files in NITraces, are refused
 test('drs-convert <runFolder> --station-root <dir> converts a run with the public .det, and refuses a root in captures\\run-*', async () => {
   const { trace, expected } = await verifiedPublicTrace();
   const parent = nextDir();
-  const run = await writeSyntheticRun(parent, { detBytes: trace, detName: TRACE_NAME });
+  // The run starts at the trace's first whole millisecond, so the trace lies on the capture's time axis.
+  const run = await writeSyntheticRun(parent, { detBytes: trace, detName: TRACE_NAME, startMs: Number(BigInt(expected.firstEpochUs) / 1000n) });
   const station = join(parent, 'station');
   const ok = spawnSync(process.execPath, [CLI, run.runDir, '--station-root', station], { encoding: 'utf8' });
   assert.equal(ok.status, 0, ok.stderr);
@@ -360,6 +370,11 @@ test('drs-convert <runFolder> --station-root <dir> converts a run with the publi
   assert.deepEqual([dett.isOverflowed, dett.startIndex, dett.messageCount], [expected.isOverflowed, expected.startIndex, expected.messageCount]);
   const firstUs = BigInt(expected.firstEpochUs);
   assert.equal(tdmsTimeToUnixNs(channelValues(tdms, 'DettEvents', 'Time')[0]), firstUs * 1000n);
+  assert.equal(channelValues(tdms, 'Uniform', 'DettEventsPerMs').reduce((a, b) => a + b, 0), expected.messageCount);
+
+  const tooBig = spawnSync(process.execPath, [CLI, run.runDir, '--station-root', station, '--uniform-max-mib', '0.01'], { encoding: 'utf8' });
+  assert.equal(tooBig.status, 1);
+  assert.match(tooBig.stderr, /Uniform group would hold .* the limit is 0\.01 MiB .*--uniform-max-mib/);
 
   const limited = spawnSync(process.execPath, [CLI, run.runDir, '--station-root', station, '--dett-max-records', '50'], { encoding: 'utf8' });
   assert.equal(limited.status, 1);

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // drs-convert: the station converter (ADR-0002, ADR-0003).
 //
-//   drs-convert <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>]
+//   drs-convert <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>] [--uniform-max-mib <n>]
 //   drs-convert --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]
 //
 // A run folder becomes <dir>/<run folder name>/run.tdms (layout diadem-reviewer-station/run@1); the run folder is
@@ -14,15 +14,17 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { summarizeDett } from '../vendor/lba-dett/dett-events.mjs';
 import { ConvertRefusal, convertRun } from '../src/convert.mjs';
+import { UNIFORM_DEFAULT_MAX_MIB } from '../src/uniform.mjs';
 import { DETT_DEFAULT_MAX_MIB, DETT_DEFAULT_MAX_RECORDS, DettLimitError, readDettFile } from '../src/dett.mjs';
 
 const USAGE = `usage: drs-convert --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]
-       drs-convert <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>]
+       drs-convert <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>] [--uniform-max-mib <n>]
 
   --station-root <dir>     where <run folder name>/run.tdms is written (never inside captures\run-*)
   --read-det <file>        decode a DETT .det trace and print its summary
   --dett-max-mib <n>       the DETT reader's input limit in MiB (default ${DETT_DEFAULT_MAX_MIB})
   --dett-max-records <n>   the DETT reader's record limit (default ${DETT_DEFAULT_MAX_RECORDS})
+  --uniform-max-mib <n>    the most channel data of the Uniform group in MiB (default ${UNIFORM_DEFAULT_MAX_MIB})
   --help                   print this help
 `;
 
@@ -36,7 +38,7 @@ function positiveNumber(text, option, integer) {
   return value;
 }
 
-/** Parse the command line into { help, readDet, stationRoot, positionals, dettMaxMib, dettMaxRecords }. Throws UsageError. */
+/** Parse the command line into { help, readDet, stationRoot, positionals, dettMaxMib, dettMaxRecords, uniformMaxMib }. Throws UsageError. */
 export function parseCommandLine(argv) {
   let parsed;
   try {
@@ -50,6 +52,7 @@ export function parseCommandLine(argv) {
         'station-root': { type: 'string' },
         'dett-max-mib': { type: 'string' },
         'dett-max-records': { type: 'string' },
+        'uniform-max-mib': { type: 'string' },
       },
     });
   } catch (error) {
@@ -63,6 +66,7 @@ export function parseCommandLine(argv) {
     positionals,
     dettMaxMib: positiveNumber(values['dett-max-mib'], '--dett-max-mib', false),
     dettMaxRecords: positiveNumber(values['dett-max-records'], '--dett-max-records', true),
+    uniformMaxMib: positiveNumber(values['uniform-max-mib'], '--uniform-max-mib', false),
   };
 }
 
@@ -87,7 +91,7 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
   }
   if (options.readDet === undefined) {
     try {
-      const result = await convertRun({ runDir: options.positionals[0], stationRoot: options.stationRoot, dettLimits: options });
+      const result = await convertRun({ runDir: options.positionals[0], stationRoot: options.stationRoot, dettLimits: options, uniformMaxMib: options.uniformMaxMib });
       const groups = Object.fromEntries(result.file.groups.map((g) => [g.name, g.channels.length > 0 ? g.channels[0].values.length : 0]));
       stdout.write(`${JSON.stringify({ tdms: result.tdmsPath, bytes: result.bytes, groups, absent_inputs: result.file.properties.absent_inputs }, null, 1)}\n`);
       return 0;

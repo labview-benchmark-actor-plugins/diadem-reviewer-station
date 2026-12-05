@@ -6,6 +6,7 @@
 //
 // The station's own markers live in `<stationRoot>/run-<uuid>/markers.station.json` (ADR-0008): addStationMarker
 // writes one there, and every conversion merges the file into `Markers` without changing it.
+// The `Uniform` group, the 0.1 s curves and 1 ms event-rate bins of ADR-0010, comes from src/uniform.mjs.
 //
 // The DETT trace and the NI I/O Trace calls come from pluggable sources:
 //   - dett: async ({ runDir, nitracesDir, nitraceFiles }) => ({ trace, file } | null), where trace is what
@@ -20,6 +21,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writ
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readDettFile } from './dett.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
+import { MIB, UNIFORM_DEFAULT_MAX_MIB, UniformLimitError, uniformGroup } from './uniform.mjs';
 
 export const RUN_SCHEMA = 'diadem-reviewer-station/run@1';
 export const RUN_FILE = 'run.tdms';
@@ -559,8 +561,10 @@ function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
 }
 
 // Windows refuses a rename onto a file that another rename is replacing at that moment; that is transient.
-async function renameReplacing(from, to, renameFile = rename) {
+// `check` runs right before each attempt, so the station root is checked again after every wait.
+async function renameReplacing(from, to, renameFile = rename, check = async () => {}) {
   for (let attempt = 0; ; attempt += 1) {
+    await check();
     try {
       return await renameFile(from, to);
     } catch (error) {
@@ -579,9 +583,17 @@ async function renameReplacing(from, to, renameFile = rename) {
  * @param {Function} [options.dett] the DETT source (default detFileDettSource(dettLimits))
  * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
  * @param {Function} [options.visa] the NI I/O Trace source (default noVisaSource)
- * @param {object} [options.fs] replaces node:fs/promises' writeFile and rename for the output in tests
+ * @param {number} [options.uniformMaxMib] the most channel data of the Uniform group, in MiB (default 512)
+ * @param {object} [options.fs] replaces node:fs/promises' open and rename (and optionally rm) for the output in tests
+ * @param {string} [options.stagingName] the staging file's name in the station run folder, for tests (default random)
  */
-export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, fs = { writeFile, rename } }) {
+export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { open, rename }, stagingName }) {
+  if (!(typeof uniformMaxMib === 'number' && Number.isFinite(uniformMaxMib) && uniformMaxMib > 0)) {
+    throw new RangeError('--uniform-max-mib must be a positive number of MiB');
+  }
+  if (stagingName !== undefined && (typeof stagingName !== 'string' || basename(stagingName) !== stagingName || stagingName === RUN_FILE || /^\.*$/.test(stagingName))) {
+    throw new RangeError('stagingName must be a plain file name other than run.tdms');
+  }
   const root = await checkStationRoot(stationRoot, runDir);
   const runPath = resolve(runDir);
   const lbaRun = basename(runPath);
@@ -624,7 +636,24 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const dettEvents = dettGroup(dettSource, t0Ns, firstFrameS);
   const visaCalls = visaGroup(visaSource, t0Ns, firstFrameS);
   const markers = markersGroup(capture, t0Ns, dettSource, await readStationMarkers(join(root, lbaRun)));
-  const uniform = { name: 'Uniform', properties: {}, channels: [] };
+  let uniform;
+  try {
+    uniform = uniformGroup({
+      t0Ns,
+      resources: resourcesText === null ? null : resources,
+      gpu: gpu.present ? gpu.group : null,
+      dett: dettSource === null ? null : dettEvents,
+      visa: visaSource === null ? null : visaCalls,
+      maxBytes: uniformMaxMib * MIB,
+    });
+  } catch (error) {
+    if (error instanceof UniformLimitError) {
+      const refusal = new ConvertRefusal(error.code, `${runDir}: ${error.message}`);
+      refusal.reason = error.reason;
+      throw refusal;
+    }
+    throw error;
+  }
   const groups = [frames, resources, gpu.group, dettEvents, visaCalls, markers, uniform];
 
   const frameSpan = frames.properties.span_last_s - frames.properties.span_first_s;
@@ -662,8 +691,55 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   await mkdir(stationRunDir, { recursive: true });
   await checkStationRoot(stationRoot, runDir);
   const tdmsPath = join(stationRunDir, RUN_FILE);
-  await writeStaged(tdmsPath, bytes, fs);
+  // An unguessable name, so a file of a run folder is never taken for it if the root is redirected (defence in depth).
+  const stagingBase = stagingName ?? `.${RUN_FILE}.${randomBytes(8).toString('hex')}.staging`;
+  const staging = join(stationRunDir, stagingBase);
+  // The staging file is known by the identity of the file this call created (dev and ino from its handle), not by its
+  // path: a root swapped before the write puts it inside a run, and one swapped after makes the path name another file.
+  let created = false;
+  let identity = null;
+  try {
+    const handle = await fs.open(staging, 'wx');
+    created = true;
+    try {
+      const stats = await handle.stat({ bigint: true });
+      if (stats.ino !== 0n) identity = { dev: stats.dev, ino: stats.ino };
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close();
+    }
+    // The write is a wait too: check the station root again right before the rename, and after each retry's wait.
+    await renameReplacing(staging, tdmsPath, fs.rename, () => checkStationRoot(stationRoot, runDir));
+  } catch (error) {
+    // EEXIST from the exclusive create means the file is someone else's. Otherwise remove the staging file only if
+    // the path still names the very file this call created; else leave it and say where it may be. A root swapped
+    // between the identity check and the removal cannot cost a run file: the random staging name means the only file
+    // with that name in a run is this call's own (handle-relative removal, closing that window too, is DRS#22).
+    const check = () => checkStationRoot(stationRoot, runDir);
+    if (created && !(await removeIfOurs(staging, identity, fs.rm ?? rm, check))) {
+      error.abandonedStaging = staging;
+      error.message += `. The staged run.tdms may be left: it was written as ${staging}, which may now resolve into the moved station folder or into an LBA run folder; if it is there, remove it`;
+    }
+    throw error;
+  }
   return { stationRunDir, tdmsPath, bytes: bytes.length, file };
+}
+
+/**
+ * Remove `path` if it is a regular file with this dev and ino; true only when it was removed and the station root
+ * still checks out afterwards, so a root swapped meanwhile is reported rather than taken for a clean removal.
+ */
+async function removeIfOurs(path, identity, remove, check) {
+  if (identity === null) return false;
+  const stats = await lstat(path, { bigint: true }).catch(() => null);
+  if (stats === null || !stats.isFile() || stats.ino === 0n || stats.dev !== identity.dev || stats.ino !== identity.ino) return false;
+  try {
+    await remove(path);
+    await check();
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -782,25 +858,8 @@ async function releaseLock({ lockPath, body }) {
 }
 
 /**
- * Write `bytes` to `path` through an exclusive staging file beside it and a rename, so a reader sees all or nothing.
- * `beforeRename`, when given, runs between the staging write and the rename.
- */
-async function writeStaged(path, bytes, fs, beforeRename) {
-  const staging = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
-  try {
-    await fs.writeFile(staging, bytes, { flag: 'wx' });
-    if (beforeRename) await beforeRename();
-    await renameReplacing(staging, path, fs.rename);
-  } catch (error) {
-    // EEXIST from the exclusive create means the file is someone else's; any later failure leaves ours behind.
-    if (error?.code !== 'EEXIST') await rm(staging, { force: true });
-    throw error;
-  }
-}
-
-/**
- * writeStaged for a station marker: `check` runs right before the staging file is created and again before the
- * rename. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
+ * The staged write-and-rename of a station marker: `check` runs right before the staging file is created and again
+ * before the rename. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
  * included, it is removed only while the path still names that same file, else it is left and the error names it.
  * A swap between the check and the create is the known limit of ADR-0008 (DRS#22).
  */

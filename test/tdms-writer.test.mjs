@@ -109,4 +109,17 @@ test('the writer refuses what it cannot write exactly', () => {
   assert.throws(() => encodeTdms({ properties: { x: undefined } }), TdmsWriteError);
   assert.throws(() => encodeTdms({ properties: { x: { type: 'nope', value: 1 } } }), TdmsWriteError);
   assert.throws(() => unixMsToNs(Number.NaN), TdmsWriteError);
+  assert.throws(one({ name: 'C', type: 'int32', values: new Float64Array(2) }), TdmsWriteError);
+  assert.throws(one({ name: 'C', type: 'string', values: new Int32Array(2) }), TdmsWriteError);
+});
+
+test('typed arrays are written as the same values as plain arrays', () => {
+  const file = (float, int) => ({ groups: [{ name: 'G', channels: [{ name: 'F', type: 'float64', values: float }, { name: 'I', type: 'int32', values: int }] }] });
+  const float = [1.5, Number.NaN, -0.1, 2 ** 60];
+  const int = [0, -1, 2 ** 31 - 1, 7];
+  const typed = encodeTdms(file(Float64Array.from(float), Int32Array.from(int)));
+  assert.deepEqual(typed, encodeTdms(file(float, int)));
+  const read = readTdms(typed);
+  assert.deepEqual(read.groups.get('G').channels.get('I').values, int);
+  assert.deepEqual(read.groups.get('G').channels.get('F').values, float);
 });

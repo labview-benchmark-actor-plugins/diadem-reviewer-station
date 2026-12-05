@@ -44,15 +44,27 @@ utilization reports compute about 0.18 to 0.45 s late
      is NaN;
    - DETT event counts and NI I/O Trace call counts in 1 ms bins, one channel
      for all events and one per DETT event type;
-   - each channel with `wf_start_offset` (seconds on the `Time_s` axis),
-     `wf_start_time` (the same instant in UTC), `wf_increment` and
-     `wf_samples`, so DIAdem and LabVIEW read it as a waveform (DIAdem help:
+   - each channel with `wf_start_time` (the first point's instant in UTC),
+     `wf_start_offset` 0, `wf_increment` and `wf_samples`, so DIAdem and
+     LabVIEW read it as a waveform (DIAdem help:
      `Genshell/genshell/GenShell_Waveforms.htm`, "Waveform channels and
-     xy-channels"). DIAdem uses
-     the relative start; Measurement Data Viewer uses the absolute one
-     (ADR-0012).
+     xy-channels"), and `drs_t0_offset_s`, the first point's `Time_s`;
    Both grids start at the same instant, a multiple of 0.1 s, so 100 bins sum
    to one point of the 0.1 s grid. The raw samples stay in their own groups.
+
+   NI defines `wf_start_time` as the time at which the waveform was acquired
+   and `wf_start_offset` as the first x value of data that is not in the time
+   domain, such as a spectrum
+   ([TDMS File Format Internal Structure](https://www.ni.com/en/support/documentation/supplemental/07/tdms-file-format-internal-structure.html),
+   "Predefined Properties"). A reader places point k at
+   `wf_start_time + wf_start_offset + k * wf_increment`; npTDMS 1.14.0's
+   `TdmsChannel.time_track(absolute_time=True)` computes exactly that. So
+   `wf_start_offset` is 0 and `wf_start_time` alone carries the start, which
+   is right for npTDMS, LabVIEW, DIAdem and Measurement Data Viewer, which
+   reads `wf_start_time` alone (ADR-0012). The start on `Time_s` stays
+   available as `drs_t0_offset_s` on each channel and on the group (#14; an
+   earlier text of this decision put it in `wf_start_offset`, which such a
+   reader would add a second time).
 2. **The analyses.** The station offers these, and only on the signals named:
 
 | Analysis | Signal | What it reveals | Where it runs | Source |
@@ -88,6 +100,10 @@ utilization reports compute about 0.18 to 0.45 s late
 - The 1 ms bin is a choice, not the accuracy of the stamps. DETT and NI I/O
   Trace document no stamp latency, so a feature near the bin width is not
   trusted.
+- The bins cost 400 bytes per 0.1 s per event-rate channel, so a trace far
+  from its capture would need gigabytes. The converter estimates the group
+  before it builds it and refuses one over 512 MiB, naming the span and the
+  remedy `--uniform-max-mib` (#14).
 
 ## Alternatives
 

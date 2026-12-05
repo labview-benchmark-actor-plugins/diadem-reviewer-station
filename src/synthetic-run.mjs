@@ -111,8 +111,9 @@ const byTime = (a, b) => a - b;
 
 /**
  * Write a synthetic run folder. Each of frames, resources, gpu, dett and visa may be false to leave that input out;
- * an object overrides the defaults. `detBytes` (a Buffer) is written as `NITraces/<detName>`; `nitraceFiles` adds
- * other files to `NITraces` ({ name: content }).
+ * an object overrides the defaults. `resources.atMs` and `gpu.atMs` give the samples' offsets in ms (irregular, with
+ * gaps) instead of `count`, `firstMs` and `intervalMs`. `detBytes` (a Buffer) is written as `NITraces/<detName>`;
+ * `nitraceFiles` adds other files to `NITraces` ({ name: content }).
  */
 export async function writeSyntheticRun(parentDir, options = {}) {
   const pick = (key) => (options[key] === false ? false : { ...DEFAULTS[key], ...(options[key] ?? {}) });
@@ -171,7 +172,8 @@ export async function writeSyntheticRun(parentDir, options = {}) {
 
   const resources = pick('resources');
   if (resources !== false) {
-    const rel = Array.from({ length: resources.count }, (_, k) => resources.firstMs + k * resources.intervalMs + resources.offsetMs);
+    const base = resources.atMs ?? Array.from({ length: resources.count }, (_, k) => resources.firstMs + k * resources.intervalMs);
+    const rel = base.map((ms) => ms + resources.offsetMs);
     const samples = rel.map((ms, k) => ({
       ms: startMs - 0.5 + ms,
       cpuPct: 10 + (k % 7),
@@ -188,7 +190,7 @@ export async function writeSyntheticRun(parentDir, options = {}) {
   const gpu = pick('gpu');
   let gpuSamples = [];
   if (gpu !== false) {
-    const rel = Array.from({ length: gpu.count }, (_, k) => gpu.firstMs + k * gpu.intervalMs);
+    const rel = gpu.atMs ?? Array.from({ length: gpu.count }, (_, k) => gpu.firstMs + k * gpu.intervalMs);
     gpuSamples = rel.map((ms, k) => ({
       ms: startMs - 0.5 + ms,
       gpus: gpu.gpus.map((g) => ({ index: g.index, utilizationPct: (k * 7 + g.index) % 100, memoryUsedMb: 1000 + k, powerW: k % 3 === 0 ? null : 30 + k, temperatureC: 40 + g.index, memoryTotalMb: 8192 })),
