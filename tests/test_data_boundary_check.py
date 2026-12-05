@@ -172,7 +172,7 @@ class DataBoundaryCheckTest(unittest.TestCase):
         self.commit(repo, {APPROVED: (APPROVED_HEADER + row + "\n").encode()}, "row")
         self.assert_passes(repo)
 
-    def test_an_approval_list_with_an_html_comment_is_refused(self) -> None:
+    def test_an_approval_list_with_raw_html_is_refused(self) -> None:
         path = "fixtures/resources.jsonl"
         repo = self.make_repo({path: b'{"t": 0}\n'})
         row = f"| `{path}` | {VALID_LINK} | Example |"
@@ -184,12 +184,16 @@ class DataBoundaryCheckTest(unittest.TestCase):
             f"Type <!-- to open a comment.\n\n```text\n-->\n{row}\n```\n",
             f"<!--\n```\n-->\n```\n-->\n{row}\n",
             f"```text\nType <!-- to open a comment.\n```\n\n{row}\n",
+            f"<pre>\n{row}\n</pre>\n",
+            f"<details>\n<summary>Example</summary>\n\n{row}\n\n</details>\n",
+            f"{row}\nSee the <span>example</span> above.\n",
+            f"| `{path}` | <{VALID_LINK}> | Example |\n",
         ):
             with self.subTest(comment=comment):
                 self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + comment).encode()}, "comment")
                 result = run_check(repo)
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn(f"FAIL: {APPROVED}: refused: {APPROVED} must not contain HTML comments", result.stdout)
+                self.assertIn(f"FAIL: {APPROVED}: refused: APPROVED.md must not contain raw HTML or `<`", result.stdout)
                 self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
 
     def test_a_symlink_target_in_the_index_is_scanned(self) -> None:

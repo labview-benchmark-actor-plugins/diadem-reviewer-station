@@ -14,7 +14,7 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   A tracked symbolic link is never followed: its target text is scanned instead.
   test/fixtures/APPROVED.md itself must be tracked as a regular file (mode 100644),
   with no ancestor that is a symbolic link, and be UTF-8 with no NUL byte
-  and no HTML comment; rows in fenced or indented code blocks waive nothing.
+  and no "<" character (so no raw HTML); rows in fenced or indented code blocks waive nothing.
 
 Exit 0 with a one-line summary when clean; exit 1 with one line per finding;
 exit 2 when the tracked files cannot be listed. Python standard library only.
@@ -138,7 +138,7 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
         text = plain_utf8(read_no_follow(root / APPROVED_PATH))
     except OSError:
         return approved, unlinked, rows
-    if text is None or "<!--" in text:
+    if text is None or "<" in text:
         return approved, unlinked, rows  # refused by its content scan; it waives nothing
     fence: str | None = None
     for number, line in enumerate(text.splitlines(), 1):
@@ -218,8 +218,8 @@ def content_findings(root: Path, path: str, masks: dict[int, str], links: dict[s
         text = plain_utf8(data)
         if text is None:
             return [f"{path}: refused: the approval list must be UTF-8 text with no NUL byte"]
-        if "<!--" in text:
-            return [f"{path}: refused: {APPROVED_PATH} must not contain HTML comments"]
+        if "<" in text:  # no raw HTML (comments, <pre>, <details>...) can hide or reveal rows
+            return [f"{path}: refused: APPROVED.md must not contain raw HTML or `<`"]
     else:
         text = decode_text(data)
     lines = [

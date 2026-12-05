@@ -11,13 +11,14 @@ A row waives one file and has three cells:
    directory, a glob or a prefix waives nothing.
 2. **Approval link**: the link of the file's approval item on
    [ecosystem discussion #25](https://github.com/svelderrainruiz/ecosystem/discussions/25), of the form
-   `https://github.com/svelderrainruiz/ecosystem/discussions/25#discussioncomment-<digits>`, bare or as a Markdown
-   link. A row without such a link waives nothing.
+   `https://github.com/svelderrainruiz/ecosystem/discussions/25#` followed by `discussioncomment-` and digits, bare
+   or as a Markdown link (not as an autolink in angle brackets). A row without such a link waives nothing.
 3. **Description**: what the file is and how it was derived (truncated, times shifted, names replaced).
 
 This file must be tracked as a regular file (git mode 100644), with no symbolic link in its path, and be UTF-8 with
-no NUL byte and no HTML comment; otherwise the check refuses it and it waives nothing. A row counts only at the left margin (indented by three spaces at most), outside fenced or indented
-code blocks.
+no NUL byte and no less-than sign at all (so no raw HTML, no HTML comment and no autolink); otherwise the check
+refuses it and it waives nothing. A row counts only at the left margin (indented by three spaces at most), outside
+fenced or indented code blocks.
 
 For example:
 
