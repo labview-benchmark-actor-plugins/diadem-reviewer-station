@@ -101,6 +101,36 @@ test time, from `ext-v2.0.1` pinned by its commit, so it needs network access; t
 `experiments/dett-timing/fixtures/` in a folder outside the repository and set `DRS_LBA_FIXTURES` to it; the SHA-256
 checks still apply.
 
+## Open a synthetic run in DIAdem VIEW (Windows laptop)
+
+With Node.js 24+ and 64-bit DIAdem installed, run this from the repository in
+PowerShell. The launcher generates invented LBA inputs, converts them, and opens
+the review through `DIAdem.ToCommand` and `ScriptStart` ([`diadem/launch.vbs`](diadem/launch.vbs)).
+It prints `DRS Review opened` only when DIAdem confirms it; otherwise it stops with
+DIAdem's reason. It does not start LabVIEW or record the screen.
+
+```powershell
+.\tools\open-review.ps1
+```
+
+If DIAdem is already open, the default is to stop **without contacting it**.
+Only when you are ready to switch to VIEW in your idle DIAdem session, with no
+loaded channels, run `.\tools\open-review.ps1 -UseOpenDIAdem`. The command adds a
+sheet; it does not clear the portal, replace a layout, change a registry setting or
+close DIAdem. A DIAdem started from its icon may already show NI's `EXAMPLE` data;
+that counts as loaded channels, so the launcher refuses until the portal is empty.
+If there is other work open, leave it alone and defer the trial.
+No Python or PyWin32 is needed for this VBScript route.
+
+To prepare the file without opening DIAdem, run `node .\tools\prepare-review.mjs`.
+Keep the printed TDMS file **and its original synthetic capture folder** together on
+the laptop. Pass that path to `.\tools\open-review.ps1 -Tdms $file -UseOpenDIAdem`
+when ready. The same command accepts a trusted, locally converted real run; synthetic
+data comes first. See the [T-015 operator trial](docs/testing/test-plan.md#t-015-operator-trial)
+for the expected frames and for what to report. If the synthetic sheet is already
+open, run [`diadem/check-synthetic.vbs`](diadem/check-synthetic.vbs) in DIAdem SCRIPT;
+it guides the five visual checks and calls the timing command without relaunching.
+
 ## Documentation
 
 The [wiki](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/wiki) is generated from

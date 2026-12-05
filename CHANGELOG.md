@@ -8,6 +8,11 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- A Windows operator launcher for the DIAdem review sheet, a synthetic trial and
+  a manual cursor-latency check (#15); live laptop acceptance is pending. The
+  launcher reports success only when DIAdem confirms the sheet opened. A run is
+  checked from its file header before loading, and a failed open removes what it
+  added to the Data Portal and VIEW, so a retry is not blocked.
 - The design of the station's part of the ecosystem's DIAdem adoption (grant G25): ADR-0017 runs the station on each
   DIAdem license holder's machine, started from the LabVIEW Benchmark Actor 3.0.0, and ADR-0018 reviews the ecosystem's
   requirements and API confidence levels in DIAdem; DRS-REQ-018 to DRS-REQ-022 and T-018 to T-022, all planned.
