@@ -119,7 +119,10 @@ The repository follows the ecosystem repository standard ([ADR-0001](docs/archit
 ## Data boundary
 
 This repository is public. No capture data, trace or licensed NI documentation is committed. A fixture lands only
-after the operator approves it.
+after the operator approves it, listed in [`test/fixtures/APPROVED.md`](test/fixtures/APPROVED.md) with the link of
+its approval item ([ADR-0015](docs/architecture/adr/ADR-0015-fixtures-and-data-boundary.md)). The `data-boundary`
+workflow enforces this on every pull request and push; run it locally with
+`python3 tools/data_boundary_check.py` and `python3 -m unittest discover -s tests`.
 
 ## License
 

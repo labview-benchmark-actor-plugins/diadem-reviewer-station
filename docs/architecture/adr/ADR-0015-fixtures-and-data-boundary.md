@@ -119,6 +119,7 @@ Times are Amsterdam time.
   #25 for that run (Q3).
 - A fixture derived from run-a79502ec waits for the check of decision 8; until
   then the tests use synthetic runs and LBA's public trace only (Q2).
+- 2026-12-05: the check of decision 8 exists (#9: `tools/data_boundary_check.py`, CI job `data-boundary`); subsets allowed under Q2 may now be added when listed in `test/fixtures/APPROVED.md`.
 
 ## Alternatives
 
