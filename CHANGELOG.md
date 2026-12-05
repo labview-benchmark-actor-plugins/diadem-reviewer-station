@@ -43,6 +43,22 @@ All notable changes to this repository are recorded here. The format follows
   generator of ADR-0015 (decision 1), whose runs the tests write at test time and never commit.
 - T-005 (criteria 1 to 4), T-007, T-013 and T-014, which read `run.tdms` back with a test-only TDMS reader, and an
   optional cross-check with npTDMS that runs when a Python with `nptdms` is found and is skipped otherwise.
+- Markers and the station sidecar (#13, DRS-REQ-010, ADR-0008): `Markers` now also holds each DETT User Defined
+  event as kind `dett-user-event` at its DETT time with its details as the label, and each entry of
+  `<stationRoot>\run-<uuid>\markers.station.json` (schema `diadem-reviewer-station/markers@1`) as kind
+  `station-marker` at its `instantMs`, all in one time order by integer nanoseconds (rows at one instant keep the
+  order LBA, DETT, station). `addStationMarker` writes a station marker (a label of at most 80 characters,
+  `createdAt` a valid ISO 8601 date and time; a day its month lacks, such as 2031-02-30, is refused on add and on
+  read) to that file with the station root checks of DRS-REQ-014 and a staged write-and-rename under the exclusive
+  lock `markers.station.json.lock` (retried for `lockTimeoutMs`, about 2 s by default, then refused with `busy`; a
+  non-finite or negative `lockTimeoutMs` is refused; a lock whose body cannot be written or closed is removed only
+  while it is provably ours, by file identity and its own token; a stale lock is cleared by hand, see the README;
+  the station root is checked again before each lock attempt, once the lock is held, before the staging file is
+  created and before the rename, and a staging file is removed on failure only while its path still names the
+  file this writer created; a swap between the last check and a create is a known limit, DRS#22); a conversion
+  reads the file, never writes it, and
+  refuses one that breaks the rules.
+  T-010 covers it, and T-014.2 converts with a station marker.
 
 ### Changed
 

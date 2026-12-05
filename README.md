@@ -7,8 +7,8 @@ and Vibration Toolkit.
 
 **Status:** design, and the first part of the converter. The design pass is
 [#1](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/1); the converter reads DETT
-`.det` traces (#10) and converts a run folder to `run.tdms` (#11). The DETT `.txt` join and NI I/O Trace exports
-(#12), the station markers (#13) and the `Uniform` waveforms (#14) come next.
+`.det` traces (#10), converts a run folder to `run.tdms` (#11) and merges the station markers into `Markers` (#13).
+The DETT `.txt` join and NI I/O Trace exports (#12) and the `Uniform` waveforms (#14) come next.
 
 ## Converter
 
@@ -33,6 +33,35 @@ later, as CI runs.
   ([ADR-0004](docs/architecture/adr/ADR-0004-dett-reference-time-base.md)). The root property `absent_inputs` names,
   from `frames.jsonl`, `resources.jsonl`, `gpu.jsonl`, `dett-det`, `dett-txt` and `iotrace-export`, each input the
   run did not have.
+- Markers ([ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)): the `Markers`
+  group holds, in time order (by integer nanoseconds; rows at one instant keep the order `capture.json`, DETT,
+  station), each `capture.json` marker at `Time_s` = `instantMs` / 1000, each DETT User Defined event as kind
+  `dett-user-event` with its details as the label (once the DETT `.txt` join gives the event text, #12), and each
+  station marker. Station markers live in `<dir>\run-<uuid>\markers.station.json`, beside `run.tdms` and never in
+  the run folder: `{ "schema": "diadem-reviewer-station/markers@1", "markers": [...] }`, each entry with `kind`
+  `station-marker`, `instantMs` on LBA's axis, a `label` of at most 80 characters, `createdAt` (a valid ISO 8601
+  date and time; a day its month lacks is refused) and an optional `id`. `addStationMarker` in `src/convert.mjs`
+  adds one with the station root checks and a staged write; every conversion merges the file without changing it,
+  and refuses one that breaks these rules.
+- Station markers are written under an exclusive lock, `markers.station.json.lock` in the same folder, which holds
+  the writer's pid, the time it was taken and a token. A writer that finds it waits about 2 s, then is refused with
+  `busy`. The lock is removed when the write ends, also on failure, but a writer that was killed leaves it behind,
+  and no writer ever removes another's lock. If the lock's body cannot be written or closed, the lock is removed only
+  when it is provably the file this writer created: the same file identity as its handle and a non-empty start of
+  its own body (which holds its token); otherwise, an empty lock included, it is left and must be cleared by hand.
+  The station root is checked again before each lock attempt, once the lock is held, before the staging file is
+  created and before the rename, so a station run folder swapped for a link into a run during the wait is
+  refused with `root-in-run`. To clear a stale lock, check that the pid it names is no longer
+  running and that no other station is writing markers for that run, then delete
+  `<dir>\run-<uuid>\markers.station.json.lock` by hand.
+- Known limit (residual race, ADR-0008): the checks are path-based, so a swap of the station run folder for a link
+  into the run between the last root check and a path-based create can briefly put a lock or staging file inside
+  the run folder. The write is then refused with `root-in-run`, and the file is removed only while its path still
+  names the file this writer created (same dev and ino); otherwise the error names it. The stray file stays in the
+  run if the writer crashes in that window, and also if the folder is swapped back before the cleanup.
+  Handle-relative creation through a native helper (`NtCreateFile` relative to a verified directory handle, or
+  `openat` with `O_NOFOLLOW`) fixes both;
+  [DRS#22](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/22) tracks it.
 - `src/tdms-writer.mjs`: a TDMS 2.0 writer in one segment, with no dependencies.
 - `src/synthetic-run.mjs`: the synthetic run generator of
   [ADR-0015](docs/architecture/adr/ADR-0015-fixtures-and-data-boundary.md): an LBA run folder with

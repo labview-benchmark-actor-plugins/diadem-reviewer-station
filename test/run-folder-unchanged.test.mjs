@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkStationRoot, convertRun, ConvertRefusal, injectedDettSource, injectedVisaSource } from '../src/convert.mjs';
+import { addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource, injectedVisaSource } from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -54,8 +54,8 @@ test('T-014.1 and T-014.2: a read-only run folder converts, only <stationRoot>\\
   const station = join(parent, 'station');
   const stationRun = join(station, run.runName);
   mkdirSync(stationRun, { recursive: true });
-  // The marker merge of markers.station.json comes with #13; here it only has to leave the run folder alone.
-  writeFileSync(join(stationRun, 'markers.station.json'), `${JSON.stringify({ schema: 'diadem-reviewer-station/markers@1', markers: [] })}\n`);
+  // The conversion merges the station's markers (ADR-0008); it only reads the sidecar and leaves the run folder alone.
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 250, label: 'invented station marker', createdAt: '2031-03-14T09:40:00.000Z' });
   makeReadOnly(run.runDir);
   assert.throws(() => writeFileSync(join(run.runDir, 'capture.json'), '{}'), 'the run folder is read-only');
 
@@ -63,6 +63,7 @@ test('T-014.1 and T-014.2: a read-only run folder converts, only <stationRoot>\\
   const allBefore = listing(parent);
   const result = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), visa: injectedVisaSource(run.visaCalls) });
   assert.equal(result.tdmsPath, join(stationRun, 'run.tdms'));
+  assert.ok(result.file.groups.find((g) => g.name === 'Markers').channels.find((c) => c.name === 'Kind').values.includes('station-marker'), 'the sidecar was merged');
 
   assert.deepEqual(listing(run.runDir), runBefore, 'every run-folder file keeps its name, size and SHA-256');
   const allAfter = listing(parent);
@@ -210,7 +211,7 @@ test('T-014.4: a station root that already holds earlier run-<uuid>/run.tdms out
 
 test('T-014.3: a station root inside a captures\\run-* folder is refused before any input is read', async () => {
   const parent = join(work.dir, 'refused');
-  const runDir = join(parent, 'captures', 'run-00000000-0000-4000-8000-00000000000a');
+  const runDir = join(parent, 'captures', ['run', '00000000-0000-4000-8000-00000000000a'].join('-'));
   const roots = [
     join(runDir, 'station'),
     join(parent, 'captures', 'run-other', 'deeper', 'station'),

@@ -4,6 +4,9 @@
 // It reads the run folder and never writes to it (DRS-REQ-014). It refuses a station root inside a `captures/run-*`
 // folder or inside the run folder before it reads any input, and refuses a schema string it does not know.
 //
+// The station's own markers live in `<stationRoot>/run-<uuid>/markers.station.json` (ADR-0008): addStationMarker
+// writes one there, and every conversion merges the file into `Markers` without changing it.
+//
 // The DETT trace and the NI I/O Trace calls come from pluggable sources:
 //   - dett: async ({ runDir, nitracesDir, nitraceFiles }) => ({ trace, file } | null), where trace is what
 //     readDettTrace gives ({ isOverflowed, startIndex, messageCount, events: [{ index, eventType, evtSubType,
@@ -13,7 +16,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readDettFile } from './dett.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
@@ -454,16 +457,75 @@ function visaGroup(source, t0Ns, firstFrameS) {
   });
 }
 
-function markersGroup(capture, t0Ns) {
+/** The kind of a marker set in DIAdem, and of one made from a DETT User Defined event (ADR-0008). */
+export const STATION_MARKER_KIND = 'station-marker';
+export const DETT_USER_EVENT_KIND = 'dett-user-event';
+/** The station's own markers, in the station's run folder beside run.tdms (ADR-0008, decision 3). */
+export const STATION_MARKERS_FILE = 'markers.station.json';
+export const STATION_MARKERS_SCHEMA = 'diadem-reviewer-station/markers@1';
+export const MARKER_LABEL_MAX = 80;
+/** DETT's name for the event of Generate User-Defined Trace Event, as its Event column shows it. */
+export const DETT_USER_DEFINED_EVENT = 'User Defined';
+const ISO_8601 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
+/** An ISO 8601 date and time whose every field is in range; Date.parse alone rolls 2031-02-30 over to March. */
+function isIsoDateTime(value) {
+  const m = typeof value === 'string' ? ISO_8601.exec(value) : null;
+  if (m === null) return false;
+  const [year, month, day, hour, minute, second = 0, offsetHour = 0, offsetMinute = 0] = m.slice(1).map((f) => (f === undefined ? undefined : Number(f)));
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return daysInMonth !== undefined && day >= 1 && day <= daysInMonth && hour <= 23 && minute <= 59 && second <= 59
+    && offsetHour <= 23 && offsetMinute <= 59 && Number.isFinite(Date.parse(value));
+}
+
+/** Refuse a station marker that breaks ADR-0008's rules; `where` names it in the refusal. */
+function checkStationMarker(m, where) {
+  if (m === null || typeof m !== 'object' || Array.isArray(m)) refuse('bad-input', `${where} is not an object`);
+  if (m.kind !== STATION_MARKER_KIND) refuse('bad-input', `${where} has kind ${JSON.stringify(m.kind)}; a station marker has kind ${STATION_MARKER_KIND}`);
+  if (!finite(m.instantMs)) refuse('bad-input', `${where} has no finite instantMs`);
+  if (typeof m.label !== 'string' || [...m.label].length > MARKER_LABEL_MAX) {
+    refuse('bad-input', `${where} needs a label of at most ${MARKER_LABEL_MAX} characters`);
+  }
+  if (!isIsoDateTime(m.createdAt)) {
+    refuse('bad-input', `${where} needs createdAt as an ISO 8601 date and time`);
+  }
+  if (m.id !== undefined && typeof m.id !== 'string') refuse('bad-input', `${where} has an id that is not a string`);
+}
+
+/**
+ * The station markers of `<stationRunDir>/markers.station.json`, or null when there is no such file. A file that
+ * is not JSON, has another schema or holds a marker that breaks ADR-0008's rules is refused.
+ */
+export async function readStationMarkers(stationRunDir) {
+  const path = join(stationRunDir, STATION_MARKERS_FILE);
+  const textValue = await readText(path);
+  if (textValue === null) return null;
+  const sidecar = parseJson(textValue, path);
+  if (sidecar === null || typeof sidecar !== 'object' || sidecar.schema !== STATION_MARKERS_SCHEMA) {
+    refuse('unknown-schema', `${path} has schema ${JSON.stringify(sidecar?.schema)}; the converter knows ${STATION_MARKERS_SCHEMA}`);
+  }
+  if (!Array.isArray(sidecar.markers)) refuse('bad-input', `${path} has no markers array`);
+  sidecar.markers.forEach((m, i) => checkStationMarker(m, `${path} markers[${i}]`));
+  return sidecar.markers;
+}
+
+const isDettUserEvent = (e) => typeof e?.event === 'string' && e.event.trim().toLowerCase() === DETT_USER_DEFINED_EVENT.toLowerCase();
+
+/**
+ * The Markers group (ADR-0008): capture.json markers[], the DETT User Defined events and the station markers, one
+ * row each, in time order; equal times keep that source order. A field a marker lacks is empty or NaN.
+ */
+function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
   const markers = Array.isArray(capture.markers) ? capture.markers : [];
+  const lacking = { frameIndex: Number.NaN, grabDeltaMs: Number.NaN, grabAdmitted: Number.NaN, sourceKind: '', sourceSampleMs: Number.NaN };
+  const onLbaAxis = (instantMs) => ({ timeS: instantMs / 1000, timeNs: t0Ns + BigInt(Math.round(instantMs * 1e6)) });
   const rows = markers.map((m, i) => {
     if (m === null || typeof m !== 'object' || !finite(m.instantMs)) refuse('bad-input', `capture.json markers[${i}] has no finite instantMs`);
     const grab = m.imageGrab && typeof m.imageGrab === 'object' ? m.imageGrab : {};
     const source = m.source && typeof m.source === 'object' ? m.source : {};
     return {
-      timeS: m.instantMs / 1000,
-      timeNs: t0Ns + BigInt(Math.round(m.instantMs * 1e6)),
-      key: m.instantMs,
+      ...onLbaAxis(m.instantMs),
       id: typeof m.id === 'string' ? m.id : '',
       kind: typeof m.kind === 'string' ? m.kind : '',
       label: typeof m.label === 'string' ? m.label : '',
@@ -474,7 +536,16 @@ function markersGroup(capture, t0Ns) {
       sourceSampleMs: numberOrNaN(source.sampleMs),
     };
   });
-  const sorted = stableByTime(rows, (r) => r.key);
+  const events = Array.isArray(dettSource?.trace?.events) ? dettSource.trace.events : [];
+  for (const e of events.filter(isDettUserEvent)) {
+    const { timeS, timeNs } = usInstant(e.epochUs, t0Ns);
+    rows.push({ timeS, timeNs, id: '', kind: DETT_USER_EVENT_KIND, label: typeof e.details === 'string' ? e.details : '', ...lacking });
+  }
+  for (const m of stationMarkers ?? []) {
+    rows.push({ ...onLbaAxis(m.instantMs), id: m.id ?? '', kind: STATION_MARKER_KIND, label: m.label, ...lacking });
+  }
+  // By integer nanoseconds: float Time_s can split one instant (1.005 ms) into two and break the source order.
+  const sorted = stableByTime(rows, (r) => r.timeNs);
   return timedGroup('Markers', sorted, [
     { name: 'Id', type: 'string', get: (r) => r.id },
     { name: 'Kind', type: 'string', get: (r) => r.kind },
@@ -552,7 +623,7 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const firstFrameS = frames.channels[0].values.length > 0 ? frames.channels[0].values[0] : 0;
   const dettEvents = dettGroup(dettSource, t0Ns, firstFrameS);
   const visaCalls = visaGroup(visaSource, t0Ns, firstFrameS);
-  const markers = markersGroup(capture, t0Ns);
+  const markers = markersGroup(capture, t0Ns, dettSource, await readStationMarkers(join(root, lbaRun)));
   const uniform = { name: 'Uniform', properties: {}, channels: [] };
   const groups = [frames, resources, gpu.group, dettEvents, visaCalls, markers, uniform];
 
@@ -591,14 +662,168 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   await mkdir(stationRunDir, { recursive: true });
   await checkStationRoot(stationRoot, runDir);
   const tdmsPath = join(stationRunDir, RUN_FILE);
-  const staging = `${tdmsPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+  await writeStaged(tdmsPath, bytes, fs);
+  return { stationRunDir, tdmsPath, bytes: bytes.length, file };
+}
+
+/**
+ * Add one station marker (ADR-0008, decision 3) to `<stationRoot>/<run folder name>/markers.station.json`, the
+ * station's run folder, never the LBA run folder (DRS-REQ-014), which is not read. The marker has kind
+ * station-marker, `instantMs` in ms after the run's first frame (LBA's axis), a label of at most 80 characters
+ * and `createdAt`; an `id`, when given, is kept. Earlier entries are kept in their order; a sidecar that is not
+ * valid is refused, not replaced. Returns { path, marker, markers }.
+ *
+ * The read, append and write run under an exclusive lock, `markers.station.json.lock` beside the sidecar, created
+ * with `wx` and holding the writer's pid, time and token, so two writers never lose each other's marker. A lock
+ * held by another writer is retried for `lockTimeoutMs`, then refused with code `busy`; it is never removed here,
+ * even when stale (the README says how to clear one by hand).
+ *
+ * @param {object} options
+ * @param {string} options.runDir the LBA run folder (named run-<uuid>) the marker belongs to
+ * @param {string} options.stationRoot the station root, as given to convertRun
+ * @param {number} options.instantMs the marker's instant on LBA's axis
+ * @param {string} [options.label] at most 80 characters (default empty)
+ * @param {string} [options.createdAt] ISO 8601 (default now)
+ * @param {string} [options.id] an optional id, kept as the marker's Id
+ * @param {number} [options.lockTimeoutMs] how long to wait for another writer's lock (default 2000)
+ * @param {object} [options.fs] replaces node:fs/promises' open (for the lock and the staging file) and rename in tests
+ */
+export async function addStationMarker({ runDir, stationRoot, instantMs, label = '', createdAt = new Date().toISOString(), id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { writeFile, rename } }) {
+  if (typeof runDir !== 'string' || runDir === '') refuse('bad-run-folder', 'give the LBA run folder the marker belongs to');
+  if (typeof lockTimeoutMs !== 'number' || !Number.isFinite(lockTimeoutMs) || lockTimeoutMs < 0) {
+    refuse('bad-input', `lockTimeoutMs must be a finite number of ms, 0 or more; got ${String(lockTimeoutMs)}`);
+  }
+  const root = await checkStationRoot(stationRoot, runDir);
+  const lbaRun = basename(resolve(runDir));
+  if (!RUN_DIRECTORY.test(lbaRun)) refuse('bad-run-folder', `${runDir} is not an LBA run folder (run-<uuid>)`);
+  const marker = { ...(id !== undefined ? { id } : {}), kind: STATION_MARKER_KIND, instantMs, label, createdAt };
+  checkStationMarker(marker, 'the new station marker');
+  const stationRunDir = join(root, lbaRun);
+  const path = join(stationRunDir, STATION_MARKERS_FILE);
+  await checkStationRoot(stationRoot, runDir);
+  await mkdir(stationRunDir, { recursive: true });
+  await checkStationRoot(stationRoot, runDir);
+  // The station root is checked again before each lock attempt, once the lock is held and before the rename: the
+  // wait can take seconds, and a folder swapped for a link into a run meanwhile must not get the lock or the sidecar.
+  const recheck = () => checkStationRoot(stationRoot, runDir);
+  const lock = await acquireLock(`${path}${LOCK_SUFFIX}`, lockTimeoutMs, recheck, fs.open ?? open);
+  try {
+    await recheck();
+    const markers = [...((await readStationMarkers(stationRunDir)) ?? []), marker];
+    const bytes = Buffer.from(`${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers }, null, 2)}\n`, 'utf8');
+    await writeStagedOwned(path, bytes, fs.open ?? open, fs.rename ?? rename, recheck);
+    return { path, marker, markers };
+  } finally {
+    await releaseLock(lock);
+  }
+}
+
+export const STATION_MARKERS_LOCK_TIMEOUT_MS = 2000;
+const LOCK_SUFFIX = '.lock';
+
+/**
+ * Create `lockPath` exclusively, retrying while another writer holds it; refuse with `busy` after `timeoutMs`.
+ * `check` runs before each attempt. The lock is created with an exclusive handle and its body written through it;
+ * when that write or the close fails, the lock is removed only while it is provably ours (isOurLock), and the error
+ * is rethrown; a lock not provably ours, an empty one included, is left. `openFile` replaces node:fs/promises' open in tests.
+ */
+async function acquireLock(lockPath, timeoutMs, check, openFile) {
+  const token = randomBytes(16).toString('hex');
+  const body = `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString(), token })}\n`;
+  const deadline = Date.now() + timeoutMs;
+  for (let attempt = 0; ; attempt += 1) {
+    await check();
+    let handle;
+    try {
+      handle = await openFile(lockPath, 'wx');
+    } catch (error) {
+      // On Windows a lock being deleted at that moment gives EPERM; that is transient too.
+      if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error;
+      if (Date.now() >= deadline) {
+        const holder = (await readText(lockPath).catch(() => null))?.trim();
+        if (holder === undefined && error.code === 'EPERM') throw error;
+        refuse('busy', `${lockPath} is held by another writer (${holder ?? 'unreadable'}); try again. If no writer is running, the lock is stale: delete ${lockPath} by hand`);
+      }
+      await new Promise((done) => setTimeout(done, Math.min(20 + attempt * 10, 100)));
+      continue;
+    }
+    let identity = null;
+    try {
+      identity = typeof handle.stat === 'function' ? await handle.stat({ bigint: true }) : null;
+      await handle.writeFile(body);
+      await handle.close();
+    } catch (error) {
+      await handle.close().catch(() => {});
+      if (await isOurLock(lockPath, identity, body)) await rm(lockPath, { force: true });
+      throw error;
+    }
+    return { lockPath, body };
+  }
+}
+
+/** Whether two bigint stats name the same file; an unknown identity (null, or an ino of 0) never does. */
+const sameFile = (a, b) => a !== null && b !== null && a.ino !== 0n && a.ino === b.ino && a.dev === b.dev;
+
+/**
+ * Whether `lockPath` is still the lock this writer created: the same file (dev and ino) as its handle, AND a body
+ * that is a non-empty prefix of ours (which holds our random token). Dev and ino alone survive an in-place body
+ * replacement and inode reuse. When the identity is unknown, nothing is proven ours, so the lock is left in place.
+ */
+async function isOurLock(lockPath, identity, body) {
+  if (identity === null || identity.ino === 0n) return false;
+  if (!sameFile(identity, await lstat(lockPath, { bigint: true }).catch(() => null))) return false;
+  const text = await readText(lockPath).catch(() => null);
+  return typeof text === 'string' && text !== '' && body.startsWith(text);
+}
+
+/** Remove a lock only while it still holds what this writer wrote. */
+async function releaseLock({ lockPath, body }) {
+  if ((await readText(lockPath).catch(() => null)) === body) await rm(lockPath, { force: true });
+}
+
+/**
+ * Write `bytes` to `path` through an exclusive staging file beside it and a rename, so a reader sees all or nothing.
+ * `beforeRename`, when given, runs between the staging write and the rename.
+ */
+async function writeStaged(path, bytes, fs, beforeRename) {
+  const staging = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
   try {
     await fs.writeFile(staging, bytes, { flag: 'wx' });
-    await renameReplacing(staging, tdmsPath, fs.rename);
+    if (beforeRename) await beforeRename();
+    await renameReplacing(staging, path, fs.rename);
   } catch (error) {
     // EEXIST from the exclusive create means the file is someone else's; any later failure leaves ours behind.
     if (error?.code !== 'EEXIST') await rm(staging, { force: true });
     throw error;
   }
-  return { stationRunDir, tdmsPath, bytes: bytes.length, file };
+}
+
+/**
+ * writeStaged for a station marker: `check` runs right before the staging file is created and again before the
+ * rename. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
+ * included, it is removed only while the path still names that same file, else it is left and the error names it.
+ * A swap between the check and the create is the known limit of ADR-0008 (DRS#22).
+ */
+async function writeStagedOwned(path, bytes, openFile, renameFile, check) {
+  const staging = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+  await check();
+  // EEXIST from the exclusive create means the file is someone else's: nothing of ours to remove.
+  const handle = await openFile(staging, 'wx');
+  let identity = null;
+  try {
+    identity = typeof handle.stat === 'function' ? await handle.stat({ bigint: true }) : null;
+    await handle.writeFile(bytes);
+    await handle.close();
+    await check();
+    await renameReplacing(staging, path, renameFile);
+  } catch (error) {
+    await handle.close().catch(() => {});
+    if (sameFile(identity, await lstat(staging, { bigint: true }).catch(() => null))) {
+      await rm(staging, { force: true });
+    } else if (error instanceof Error) {
+      error.message += `; the staging file ${staging} may be left: it cannot be proven to be this writer's, so delete it by hand once no writer is running`;
+      error.stagingLeft = staging;
+    }
+    throw error;
+  }
 }
