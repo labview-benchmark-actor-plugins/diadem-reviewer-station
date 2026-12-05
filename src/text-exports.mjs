@@ -344,7 +344,7 @@ export function parseIoTraceXml(source, file) {
       XML_ENTITY.lastIndex = amp;
       const m = XML_ENTITY.exec(raw);
       const code = m === null || m[1] ? null : Number.parseInt(m[2] ?? m[3], m[2] ? 10 : 16);
-      if (m === null || (code !== null && !isXmlChar(code))) fail(`an entity the converter does not know, or a reference to a character XML 1.0 does not allow, at ${JSON.stringify(raw.slice(amp, amp + 12))}`, position);
+      if (m === null || (code !== null && !isXmlChar(code))) fail(`an entity the converter does not know, or a reference to a character XML 1.0 does not allow, at ${JSON.stringify(raw.slice(amp, amp + 12))}`, position + amp);
       add(m[1] ? XML_NAMED[m[1]] : String.fromCodePoint(code));
       from = XML_ENTITY.lastIndex;
     }

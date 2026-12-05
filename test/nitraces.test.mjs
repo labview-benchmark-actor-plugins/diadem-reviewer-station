@@ -217,6 +217,8 @@ test('the XML parser refuses character references and literal characters outside
     await writeFile(join(s.nitraces, 'invented-capture.xml'), inParameter(reference));
     await refusal(convert(s, { utcOffset: 0 }), 'bad-export', /line 6: an entity the converter does not know, or a reference to a character XML 1\.0 does not allow/);
   }
+  await writeFile(join(s.nitraces, 'invented-capture.xml'), inParameter('valid\n&bad;'));
+  await refusal(convert(s, { utcOffset: 0 }), 'bad-export', /line 7: an entity the converter does not know, or a reference to a character XML 1\.0 does not allow/);
   for (const [literal, code] of [['\u0001', 'U+0001'], ['\uffff', 'U+FFFF'], ['\u001f', 'U+001F']]) {
     await writeFile(join(s.nitraces, 'invented-capture.xml'), inParameter(literal));
     await refusal(convert(s, { utcOffset: 0 }), 'bad-export', new RegExp(`line 6: a character ${code.replace('+', '\\+')} that XML 1\\.0 does not allow`));
