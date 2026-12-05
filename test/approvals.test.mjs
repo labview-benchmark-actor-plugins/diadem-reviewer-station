@@ -69,6 +69,20 @@ test('text approval reports mismatches and removes stale received output on a ma
   }
 });
 
+test('web-text normalizes browser refs in standalone and compound attributes only', (t) => {
+  const name = 'harness-web-missing';
+  const path = join(approvals, `${name}.received.txt`);
+  try {
+    assert.throws(() => verifyApproval(t, name,
+      '- link "ref=e42" [ref=e42]\r\n- heading "x" [level=1, ref=e123, other=true]', { kind: 'web-text' }),
+    /baseline missing/);
+    assert.equal(readFileSync(path, 'utf8'),
+      '- link "ref=e42" [ref]\n- heading "x" [level=1, ref, other=true]\n');
+  } finally {
+    rmSync(path, { force: true });
+  }
+});
+
 test('approval command lists without changing files and rejects invalid names', () => {
   const result = spawnSync(process.execPath, ['tools/approve.mjs', '../escape'], { cwd: root, encoding: 'utf8' });
   assert.notEqual(result.status, 0);
