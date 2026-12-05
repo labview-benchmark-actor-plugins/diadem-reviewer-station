@@ -50,6 +50,13 @@
    Each command's exit code and its one line of cause are the whole
    interface. LBA reads nothing else back, so ADR-0016's one-way flow stands.
 4. **Releases.** Each station release is one archive with `SHA256SUMS`.
+   - From the repository root, `python3 -m tools.package_release --commit <full-commit-hash> --out <new-directory>`
+     builds and checks the candidate locally; it neither tags nor publishes.
+     The commit's `package.json` supplies `X.Y.Z` for `diadem-reviewer-station-vX.Y.Z.zip`.
+     ZIP entries are regular files at repository-relative paths, without an enclosing directory.
+     `SHA256SUMS` has one LF-terminated line: lowercase SHA-256, two spaces, and the ZIP name.
+     The builder reads an explicit runtime allowlist from the selected commit, never the working tree.
+     If a required entrypoint or dependency is not yet committed, packaging must wait for it.
    - LBA pins one release by version and SHA-256 (LBA ADR-0097).
    - A station release never waits on LBA, and no LBA release gate needs
      DIAdem.
