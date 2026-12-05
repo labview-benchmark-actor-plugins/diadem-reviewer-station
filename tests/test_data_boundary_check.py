@@ -178,6 +178,18 @@ class DataBoundaryCheckTest(unittest.TestCase):
         self.commit(repo, {APPROVED: (APPROVED_HEADER + "<!-- a note -->\n" + row + "\n").encode()}, "row")
         self.assert_passes(repo)
 
+    def test_a_comment_closing_inside_a_fence_does_not_expose_fenced_rows(self) -> None:
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        row = f"| `{path}` | {VALID_LINK} | Example |"
+        repro = f"Type <!-- to open a comment.\n\n```text\n-->\n{row}\n```\n"
+        self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + repro).encode()}, "hidden row")
+        self.assert_fails_naming(repo, path)
+        # A <!-- inside a fence is text: it hides nothing after the fence.
+        fenced = f"```text\nType <!-- to open a comment.\n```\n\n{row}\n"
+        self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + fenced).encode()}, "row")
+        self.assert_passes(repo)
+
     def test_a_symlink_target_in_the_index_is_scanned(self) -> None:
         repo = self.make_repo({})
         cases = {

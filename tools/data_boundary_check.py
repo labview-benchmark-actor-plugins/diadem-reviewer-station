@@ -41,7 +41,6 @@ APPROVAL_LINK = re.compile(
 URL = re.compile(r"https?://[^\s<>()\[\]]+")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 SYMLINK_MODE = b"120000"
-COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 INDENTED_CODE = re.compile(r"(?: {4}|\t| {1,3}\t)")
 RUN_UUID_BYTES = re.compile(RUN_UUID.pattern.encode("ascii"), re.IGNORECASE)
 # UTF-32 comes first: the UTF-32 LE mark begins with the UTF-16 LE mark.
@@ -105,19 +104,30 @@ def read_approvals(root: Path, links: dict[str, bytes]) -> tuple[set[str], set[s
     text = plain_utf8(file.read_bytes())
     if text is None:
         return approved, unlinked, rows  # refused by its content scan; it waives nothing
-    # HTML comments, even over several lines, hold no rows; blanking them keeps the line numbers.
-    text = COMMENT.sub(lambda comment: "\n" * comment.group().count("\n"), text)
     fence: str | None = None
+    in_comment = False
     for number, line in enumerate(text.splitlines(), 1):
+        # Fences and comments are tracked in one pass, and a row counts only outside both (fail closed). Fence
+        # lines are tracked even inside a comment; inside a fence, <!-- and --> are text. Outside a fence, <!--
+        # hides every row up to the next --> outside a fence. A line holding any part of a comment is no row.
         marker = FENCE.match(line)
-        if fence is None and marker:
-            fence = marker.group(1)
-            continue
         if fence is not None:
             # A fence closes only on a run of its own character, at least as long, with nothing after it.
             if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) \
                     and not marker.group(2).strip():
                 fence = None
+            continue
+        if marker:
+            fence = marker.group(1)
+            continue
+        if in_comment:
+            end = line.find("-->")
+            if end >= 0:
+                rest = line[end + 3:]
+                in_comment = "<!--" in rest and "-->" not in rest[rest.rfind("<!--") + 4:]
+            continue
+        if "<!--" in line:
+            in_comment = "-->" not in line[line.rfind("<!--") + 4:]
             continue
         stripped = line.strip()
         if INDENTED_CODE.match(line) or not stripped.startswith("|"):
