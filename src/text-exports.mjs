@@ -2,7 +2,8 @@
 // and NI I/O Trace's XML and CSV exports. Their times are local times of day with no date and no offset:
 //   - the DETT pair states the UTC offset (each row's local time of day against its event's UTC time in the .det);
 //   - otherwise the operator gives it with --utc-offset; the converting machine's time zone is never used;
-//   - a time of day takes the date that puts it within 12 hours of T0 in local time.
+//   - a time of day takes the date that puts it within 12 hours of T0 in local time; I/O Trace calls are first
+//     measured in the order recorded, and only the first is dated that way, the others following it.
 // Each export is read like a .det (src/bounded-read.mjs): stat first, then a read bounded by TEXT_EXPORT_MAX_MIB.
 
 import { join } from 'node:path';
@@ -529,29 +530,45 @@ export function parseIoTraceCsv(text, file) {
 }
 
 /**
- * Date the calls' local times of day (ADR-0005, decision 4): each start takes the date that puts it within 12 hours of
- * T0 in local time, and its end follows its start; both become UTC with `offsetMinutes`. Calls whose starts and ends
- * span more than 12 hours are refused.
+ * Date the calls' local times of day (ADR-0005, decision 4 and amendment 1, item 6). The calls are in chronological
+ * order, so the span is measured on their times of day as recorded: a start more than 12 hours before the previous one
+ * has crossed midnight and is a day later, a smaller step back is a call out of order, and a step back of exactly 12
+ * hours is ambiguous and refused. Each end follows its start. Calls whose starts and ends span more than 12 hours are
+ * refused. Only then does the first start take the date that puts it within 12 hours of T0 in local time; the others
+ * keep their distance from it. All become UTC with `offsetMinutes`.
  * Returns the calls with epochUs (BigInt Unix microseconds) in place of timeOfDayNs and the end.
  */
 export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
   const offsetNs = BigInt(offsetMinutes) * NS_PER_MIN;
   const t0Local = t0Ns + offsetNs;
   const t0TimeOfDay = mod(t0Local, DAY_NS);
+  // Each start and end as local ns from the first call's midnight, midnight crossings unwrapped.
+  let previous = null;
   let first = null;
   let last = null;
-  const dated = calls.map(({ timeOfDayNs, endTimeOfDayNs, endTime, ...call }) => {
-    const local = t0Local + wrapHalfDay(timeOfDayNs - t0TimeOfDay);
-    const end = endTimeOfDayNs === undefined ? local : local + mod(endTimeOfDayNs - timeOfDayNs, DAY_NS);
-    if (first === null || local < first.local) first = { local, time: call.time };
-    if (last === null || end > last.local) last = { local: end, time: endTime ?? call.time };
-    const utcNs = local - offsetNs;
-    return { ...call, epochUs: (utcNs - mod(utcNs, 1000n)) / 1000n };
+  const unwrapped = calls.map((call, k) => {
+    let start = previous === null ? call.timeOfDayNs : previous - mod(previous, DAY_NS) + call.timeOfDayNs;
+    if (previous !== null) {
+      const back = previous - start;
+      if (back === HALF_DAY_NS) {
+        refuse('time-span', `${file}: call ${k} at ${call.time} is exactly 12 hours before the call before it, so it may be either side of midnight (ADR-0005)`);
+      }
+      if (back > HALF_DAY_NS) start += DAY_NS;
+    }
+    previous = start;
+    const end = call.endTimeOfDayNs === undefined ? start : start + mod(call.endTimeOfDayNs - call.timeOfDayNs, DAY_NS);
+    if (first === null || start < first.local) first = { local: start, time: call.time };
+    if (last === null || end > last.local) last = { local: end, time: call.endTime ?? call.time };
+    return start;
   });
   if (first !== null && last.local - first.local > HALF_DAY_NS) {
-    refuse('time-span', `${file}: its times span more than 12 hours (from ${first.time} to ${last.time} around T0), so their dates would be ambiguous (ADR-0005)`);
+    refuse('time-span', `${file}: its times span more than 12 hours (from ${first.time} to ${last.time} in the order recorded), so their dates would be ambiguous (ADR-0005)`);
   }
-  return dated;
+  const shift = calls.length === 0 ? 0n : t0Local + wrapHalfDay(calls[0].timeOfDayNs - t0TimeOfDay) - unwrapped[0];
+  return calls.map(({ timeOfDayNs, endTimeOfDayNs, endTime, ...call }, k) => {
+    const utcNs = unwrapped[k] + shift - offsetNs;
+    return { ...call, epochUs: (utcNs - mod(utcNs, 1000n)) / 1000n };
+  });
 }
 
 /**

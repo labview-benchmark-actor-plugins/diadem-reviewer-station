@@ -152,6 +152,51 @@ test('T-008.5: text exports whose times span more than 12 hours are refused', as
   assert.deepEqual(visaTimesUs(tdms), within.run.visaCalls.map((c) => c.epochUs), 'calls within 12 hours, their ends included, are converted');
 });
 
+test('T-008.5: the span is that of the chronological times, midnight crossings unwrapped and call ends included, in the XML, the CSV and the DETT pair', async () => {
+  const utcUs = (day, h, m = 0) => BigInt(Date.UTC(2031, 2, day, h, m, 0)) * 1000n;
+  const midnight = Date.UTC(2031, 2, 15, 0, 0, 0);
+  const noon = Date.UTC(2031, 2, 15, 12, 0, 0);
+  const evening = Date.UTC(2031, 2, 15, 18, 0, 0);
+  for (const format of ['xml', 'csv']) {
+    const file = new RegExp(`invented-capture\\.${format}: its times span more than 12 hours`);
+    const io = async (startMs, offsetsUs, durations = []) => {
+      const s = await syntheticRun({ startMs, dett: false, visa: { offsetsUs }, iotrace: { format, offsetMinutes: 0 } });
+      if (durations.length > 0) {
+        const calls = s.run.visaCalls.map((c, k) => ({ ...c, durationS: durations[k] ?? c.durationS }));
+        const exported = format === 'xml' ? ioTraceXmlExport(calls) : ioTraceCsvExport(calls);
+        await writeFile(join(s.run.runDir, 'NITraces', `invented-capture.${format}`), exported);
+      }
+      return convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 });
+    };
+    // 09:00 then 22:00 with T0 at 00:00 span 13 hours; dating each alone would put 22:00 a day early and see 11 hours.
+    await refusal(io(midnight, [9 * HOUR_US, 22 * HOUR_US]), 'time-span', file);
+    // 23:00 then 01:00 with T0 at 12:00 cross midnight and span 2 hours: 01:00 is the next day, not 11 hours before T0.
+    const crossing = read(await io(noon, [11 * HOUR_US, 13 * HOUR_US]));
+    assert.deepEqual(visaTimesUs(crossing), [utcUs(15, 23), utcUs(16, 1)], format);
+    // A call a millisecond earlier than the one before it is out of order, not a day later (VisaCalls is in time order).
+    const reordered = read(await io(noon, [HOUR_US, HOUR_US - 1000]));
+    assert.deepEqual(visaTimesUs(reordered), [utcUs(15, 13) - 1000n, utcUs(15, 13)], format);
+    // A step back of exactly 12 hours may be either side of midnight: refused.
+    await refusal(io(noon, [HOUR_US, -11 * HOUR_US]), 'time-span', /call 1 at 01:00:00\.0000 is exactly 12 hours before the call before it/);
+    // Call ends extend the span: 09:00 and 20:00 span 11 hours, but a 2-hour second call ends at 22:00.
+    await io(midnight, [9 * HOUR_US, 20 * HOUR_US], [0.001, 0.001]);
+    await refusal(io(midnight, [9 * HOUR_US, 20 * HOUR_US], [0.001, 2 * 3600]), 'time-span', file);
+    // Across midnight too: 18:00 then 05:00 span 11 hours; a 2-hour second call ends at 07:00, 13 hours after 18:00.
+    const across = read(await io(evening, [0, 11 * HOUR_US], [0.001, 0.001]));
+    assert.deepEqual(visaTimesUs(across), [utcUs(15, 18), utcUs(16, 5)], format);
+    await refusal(io(evening, [0, 11 * HOUR_US], [0.001, 2 * 3600]), 'time-span', file);
+  }
+  const dett = await syntheticRun({ startMs: midnight, dett: { offsetsUs: [9 * HOUR_US, 22 * HOUR_US] }, dettText: { offsetMinutes: 0 } });
+  await refusal(convert(dett), 'time-span', /invented-trace\.txt: its times span more than 12 hours/);
+  // 23:30 then 00:30 the next day: the join crosses midnight.
+  const dettCrossing = await syntheticRun({ startMs: Date.UTC(2031, 2, 15, 23, 0, 0), dett: { offsetsUs: [HOUR_US / 2, 3 * HOUR_US / 2] }, dettText: { offsetMinutes: 0 } });
+  const tdms = read(await convert(dettCrossing));
+  assert.deepEqual([tdms.properties.utc_offset_minutes, tdms.properties.utc_offset_source], [0, 'dett-pair']);
+  const events = tdms.groups.get('DettEvents').channels.get('Event').values;
+  assert.equal(events.length, 2);
+  assert.ok(events.every((e) => e !== ''), 'the rows across midnight are joined');
+});
+
 test('T-008.5: a DETT export whose first row is at 00:00:00 is refused as possibly relative unless --utc-offset confirms the pair', async () => {
   // The first event at 12:00:00 UTC: an export in relative time, written as a clock, joins at +12:00 with no residual.
   const startMs = Date.UTC(2031, 2, 14, 12, 0, 0);

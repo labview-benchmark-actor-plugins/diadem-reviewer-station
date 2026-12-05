@@ -84,6 +84,18 @@ The operator decided to fail closed:
 5. **Call ends in the span.** Decision 4's 12-hour span includes each NI I/O
    Trace call's end as well as its start: the XML's output time, and the
    CSV's start time plus its call duration. The end is dated from its start.
+6. **Chronological dating of I/O Trace calls.** Dating each call alone can
+   hide a long export: with `T0` at 00:00, calls at 09:00 and 22:00 would be
+   dated +9 h and -2 h, an 11-hour span, and the second a day early. The
+   calls are in the order recorded, so the span is measured first on their
+   times of day in that order. A start more than 12 hours before the previous
+   call's has crossed midnight and is a day later. A smaller step back is a
+   call out of order. A step back of exactly 12 hours could be either, and is
+   refused. Each call's end is included, and a span over 12 hours is refused
+   with `time-span`. Only then does the first call take the date that puts it
+   within 12 hours of `T0` in local time; the others keep their distance from
+   it. The DETT export needs no such rule: its rows are dated by the `.det`'s
+   UTC times, whose span is checked directly.
 
 ## Consequences
 
