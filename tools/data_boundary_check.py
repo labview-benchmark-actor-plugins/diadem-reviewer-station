@@ -15,7 +15,9 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   --batch, not the working tree. A blob that cannot be read and a submodule (gitlink)
   are findings, and so are Git LFS content (a blob that is an LFS pointer) and a path with any
   filter attribute (read from the index's .gitattributes by one git check-attr call), since
-  the committed bytes then are not the content. An APPROVED.md row never waives these
+  the committed bytes then are not the content. As git check-attr prints a driver named
+  "unset" or "unspecified" like its sentinels, a filter=unset or filter=unspecified in any
+  indexed .gitattributes (macros included) is a repository-wide finding. An APPROVED.md row never waives these
   structural findings: a row naming such a path is a finding of its own. A tracked symbolic link is never followed: its target text is scanned.
   test/fixtures/APPROVED.md itself must be tracked as a regular file (mode 100644),
   with no ancestor that is a symbolic link, hold only printable ASCII, tab, CR and LF,
@@ -56,6 +58,8 @@ SYMLINK_MODE = "120000"
 GITLINK_MODE = "160000"
 REGULAR_MODE = "100644"
 LFS_POINTER = b"version https://git-lfs.github.com/spec/"
+# check-attr prints values verbatim, so these driver names would read as "no filter"; matched in any token position.
+AMBIGUOUS_FILTER = re.compile(rb"(?<![^ \t])filter=(unset|unspecified)(?![^ \t\r\n])")
 LINE_END = re.compile(r"\r\n|\r|\n")
 # APPROVED.md must be printable ASCII, tab, CR or LF: no control, line separator or Unicode space can shape it.
 NOT_PRINTABLE_ASCII = re.compile("[^\x20-\x7e\t\r\n]")
@@ -89,6 +93,13 @@ class Index:
         self.entries = entries or {}
         self.filters = filters or {}  # path -> its filter attribute, for paths where it is set
         self.attr_error = attr_error  # why the filter attributes could not be read, if they could not
+        self.ambiguous = [  # .gitattributes entries naming a filter driver "unset" or "unspecified"
+            f"{path}: refused: filter driver name is ambiguous with git's sentinels (filter={match.group(1).decode()})"
+            for path, stages in self.entries.items() if path.rsplit("/", 1)[-1] == ".gitattributes"
+            for _, data in stages if data
+            for match in AMBIGUOUS_FILTER.finditer(data)
+        ]
+        self.ambiguous = list(dict.fromkeys(self.ambiguous))
 
     @property
     def paths(self) -> list[str]:
@@ -193,7 +204,7 @@ def approval_list_problem(root: Path, index: Index) -> str | None:
         return f"it is not tracked as a regular file (mode {REGULAR_MODE})"
     if stages[0][1] is None:
         return "it cannot be read"
-    if APPROVED_PATH in index.filters or index.attr_error is not None:
+    if APPROVED_PATH in index.filters or index.attr_error is not None or index.ambiguous:
         return "its filter attribute is set or cannot be read"
     if stages[0][1].startswith(LFS_POINTER):
         return "Git LFS content cannot be checked"
@@ -374,6 +385,7 @@ def check(root: Path, paths: list[str], index: Index) -> tuple[list[str], int]:
     findings: list[str] = []
     if index.attr_error is not None:
         findings.append(f"git check-attr: refused: the filter attributes cannot be read ({index.attr_error})")
+    findings.extend(index.ambiguous)
     problem = approval_list_problem(root, index)
     if problem is None:
         approved, unlinked, rows = read_approvals(index.entries[APPROVED_PATH][0][1] or b"")

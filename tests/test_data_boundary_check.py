@@ -400,6 +400,25 @@ class DataBoundaryCheckTest(unittest.TestCase):
             stage_blob(repo, "docs/notes.txt", b"clean\n")
             self.assert_passes(repo)
 
+    def test_a_filter_driver_named_like_a_sentinel_is_a_finding(self) -> None:
+        path = "fixtures/resources.jsonl"
+        cases = {
+            "filter=unset": {".gitattributes": b"*.txt filter=unset\n"},
+            "filter=unspecified": {".gitattributes": b"*.txt filter=unspecified -text\n"},
+            "macro unset": {".gitattributes": b"[attr]raw filter=unset\n*.txt raw\n"},
+            "macro unspecified": {".gitattributes": b"[attr]raw -text filter=unspecified\n*.txt raw\n"},
+            "nested": {"docs/.gitattributes": b"*.txt filter=unset\n"},
+        }
+        for case, files in cases.items():
+            with self.subTest(case=case):
+                repo = self.make_repo({**files, "docs/notes.txt": b"clean\n", path: b'{"t": 0}\n'})
+                self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
+                result = run_check(repo)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("filter driver name is ambiguous with git's sentinels", result.stdout)
+                self.assertIn(f"FAIL: {APPROVED}: refused: ", result.stdout)
+                self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
+
     def test_an_approval_never_waives_content_that_was_not_scanned(self) -> None:
         pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 4096\n"
         for path in ("vendor/sub", "docs/lost.md", "fixtures/resources.jsonl"):

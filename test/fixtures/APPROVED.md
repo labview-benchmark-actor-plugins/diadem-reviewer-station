@@ -9,6 +9,7 @@ A row waives one file and has three cells: Path, Approval link and Description.
 
 A row never waives a submodule (gitlink), a blob that cannot be read, Git LFS content or a path with a
 filter attribute: the check cannot scan their content, so it reports them, and the row, as findings.
+A filter driver named `unset` or `unspecified` in any tracked `.gitattributes` makes this file waive nothing.
 
 The **Path** cell holds the file's exact path from the repository root, with forward slashes, in backticks, and
 nothing else. A directory, a glob or a prefix waives nothing.

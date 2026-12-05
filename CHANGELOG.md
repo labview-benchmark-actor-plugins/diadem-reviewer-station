@@ -73,7 +73,7 @@ All notable changes to this repository are recorded here. The format follows
   tracked `.det`, `.nitrace`, `.tdms`, `.tdms_index`, `.png`, `.jsonl`, `capture.json` or `ring.json`, and on a path
   or text holding `run-` and a UUID, unless `test/fixtures/APPROVED.md` lists the file's exact path with the link of
   its approval item on ecosystem discussion #25. It reads the content git will commit (the index blobs), not the
-  working tree, and refuses submodules, Git LFS pointers and paths with a `filter` attribute. An `APPROVED.md` row never waives these. The `data-boundary` workflow runs the check and its tests on every
+  working tree, and refuses submodules, Git LFS pointers and paths with a `filter` attribute. An `APPROVED.md` row never waives these. A filter driver named `unset` or `unspecified` is refused. The `data-boundary` workflow runs the check and its tests on every
   pull request and every push to `develop` and `main`. `test/fixtures/APPROVED.md` defines the row format and lists
   no fixture yet.
 
