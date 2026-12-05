@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { NrbfError } from '../vendor/lba-dett/nrbf.mjs';
-import { DettLimitError, readDett } from '../src/dett.mjs';
+import { open, stat } from 'node:fs/promises';
+import { DettLimitError, readDett, readDettFile } from '../src/dett.mjs';
 import { TRACE_NAME, verifiedPublicTrace } from './lba-public-trace.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -106,4 +107,69 @@ test('drs-convert: usage errors exit 2, and converting a run is not implemented 
   const run = spawnSync(process.execPath, [CLI, 'runDir', 'stationRoot', '--dett-max-mib', '512'], { encoding: 'utf8' });
   assert.equal(run.status, 1);
   assert.match(run.stderr, /not implemented/);
+});
+
+const KIB_AS_MIB = 1 / 1024;
+
+function workFile(name, bytes) {
+  mkdirSync(WORK, { recursive: true });
+  const path = join(WORK, name);
+  writeFileSync(path, Buffer.alloc(bytes, 0x5a));
+  return path;
+}
+
+async function fileRefusal(promise) {
+  try {
+    await promise;
+  } catch (error) {
+    assert.ok(error instanceof DettLimitError, String(error));
+    return error;
+  }
+  return assert.fail('the .det was not refused');
+}
+
+test('readDettFile refuses a .det over --dett-max-mib from its size, before opening or decoding it', async () => {
+  const det = workFile('over-limit.det', 2048);
+  const opened = [];
+  const { calls, reader } = spy();
+  const fs = { stat, open: async (...args) => { opened.push(args[0]); return open(...args); } };
+  const error = await fileRefusal(readDettFile(det, { dettMaxMib: KIB_AS_MIB, reader, fs }));
+  assert.deepEqual(opened, [], 'the file is never opened');
+  assert.deepEqual(calls, [], 'the reader is never called');
+  assert.equal(error.code, 'limit-input');
+  assert.ok(error.message.startsWith(`${det}: `), 'names the .det');
+  assert.match(error.message, /limit-input \(2048 bytes\); the limit is 0\.0009765625 MiB \(1024 bytes\)/);
+  assertBothRemedies(error.message, '--dett-max-mib');
+});
+
+test('readDettFile refuses a .det that grows past the limit after its size was checked, reading at most limit + 1 bytes', async () => {
+  const det = workFile('grows.det', 4096);
+  const asked = [];
+  const { calls, reader } = spy();
+  const fs = {
+    stat: async (path) => ({ ...(await stat(path)), size: 512 }),
+    open: async (...args) => {
+      const handle = await open(...args);
+      return {
+        read: (buffer, offset, length, position) => {
+          asked.push(length);
+          return handle.read(buffer, offset, length, position);
+        },
+        close: () => handle.close(),
+      };
+    },
+  };
+  const error = await fileRefusal(readDettFile(det, { dettMaxMib: KIB_AS_MIB, reader, fs }));
+  assert.deepEqual(calls, [], 'the reader is never called');
+  assert.equal(error.code, 'limit-input');
+  assert.match(error.message, /the file grew while it was read/);
+  assertBothRemedies(error.message, '--dett-max-mib');
+  assert.ok(asked.reduce((a, b) => a + b, 0) <= 1025, `asked for ${asked} bytes`);
+});
+
+test('readDettFile reads a .det at exactly the limit', async () => {
+  const det = workFile('at-limit.det', 1024);
+  let seen = null;
+  await readDettFile(det, { dettMaxMib: KIB_AS_MIB, reader: (bytes) => { seen = bytes.length; return {}; } });
+  assert.equal(seen, 1024);
 });

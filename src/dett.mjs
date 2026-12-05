@@ -1,6 +1,6 @@
 // The converter's DETT reader: LBA's vendored readDettTrace with the limits of ADR-0003, decision 5.
 
-import { readFile } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { readDettTrace as lbaReadDettTrace } from '../vendor/lba-dett/dett-events.mjs';
 import { NrbfError } from '../vendor/lba-dett/nrbf.mjs';
 
@@ -56,14 +56,7 @@ export function readDett(bytes, { file = 'the .det trace', dettMaxMib, dettMaxRe
     return reader(bytes, limits);
   } catch (error) {
     if (error instanceof NrbfError && error.code === 'limit-input') {
-      throw new DettLimitError({
-        file,
-        code: error.code,
-        limit: dettMaxMib ?? DETT_DEFAULT_MAX_MIB,
-        unit: `MiB (${limits.maxInputBytes} bytes)`,
-        option: '--dett-max-mib',
-        detail: `${bytes.length} bytes`,
-      });
+      throw inputLimitError(file, dettMaxMib, limits, `${bytes.length} bytes`);
     }
     if (error instanceof NrbfError && error.code === 'limit-records') {
       throw new DettLimitError({
@@ -79,7 +72,44 @@ export function readDett(bytes, { file = 'the .det trace', dettMaxMib, dettMaxRe
   }
 }
 
-/** Read and decode a .det file; refusals name it by the path given. */
+function inputLimitError(file, dettMaxMib, limits, detail) {
+  return new DettLimitError({
+    file,
+    code: 'limit-input',
+    limit: dettMaxMib ?? DETT_DEFAULT_MAX_MIB,
+    unit: `MiB (${limits.maxInputBytes} bytes)`,
+    option: '--dett-max-mib',
+    detail,
+  });
+}
+
+const READ_CHUNK_BYTES = 1024 * 1024;
+
+/**
+ * Read and decode a .det file; refusals name it by the path given. The input limit is checked against the file's
+ * size before it is opened, and the read stops after limit + 1 bytes, so a trace that grows after the check is
+ * refused too and never more than the limit is held. `fs` replaces node:fs/promises' stat and open in tests.
+ */
 export async function readDettFile(path, options = {}) {
-  return readDett(await readFile(path), { ...options, file: path });
+  const { fs = { stat, open }, ...rest } = options;
+  const limits = dettLimits(rest);
+  const max = limits.maxInputBytes;
+  const { size } = await fs.stat(path);
+  if (size > max) throw inputLimitError(path, rest.dettMaxMib, limits, `${size} bytes`);
+  const chunks = [];
+  let total = 0;
+  const handle = await fs.open(path, 'r');
+  try {
+    while (total <= max) {
+      const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, max + 1 - total));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      chunks.push(bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead));
+      total += bytesRead;
+    }
+  } finally {
+    await handle.close();
+  }
+  if (total > max) throw inputLimitError(path, rest.dettMaxMib, limits, `more than ${max} bytes; the file grew while it was read`);
+  return readDett(Buffer.concat(chunks, total), { ...rest, file: path });
 }
