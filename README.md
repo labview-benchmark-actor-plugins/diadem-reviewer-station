@@ -22,7 +22,8 @@ later, as CI runs.
     `diadem-reviewer-station/run@1`
     ([ADR-0002](docs/architecture/adr/ADR-0002-convert-inputs-to-station-tdms.md)) and prints the file, the rows
     per group and `absent_inputs` as JSON. It only reads the run folder; it refuses a station root inside a
-    `captures\run-*` folder before it reads anything, and refuses an LBA schema string it does not know. The DETT
+    `captures\run-*` folder or inside any LBA run folder (one holding `capture.json`, `frames.jsonl`, `NITraces` or
+    another run marker, wherever it is) before it reads anything, and refuses an LBA schema string it does not know. The DETT
     trace is the one `.det` in the run's `NITraces` folder.
   - `node bin/drs-convert.mjs --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]` decodes a `.det`
     and prints its counts, times and overflow state.

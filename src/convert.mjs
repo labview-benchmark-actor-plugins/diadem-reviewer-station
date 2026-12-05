@@ -13,7 +13,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readDettFile } from './dett.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
@@ -106,11 +106,36 @@ const isWithin = (child, parent) => {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
 
+/** What LBA writes into a run folder; a folder holding any of them is a run, whatever its name or place. */
+export const RUN_MARKERS = Object.freeze(['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', NITRACES_DIR]);
+
+async function lbaRunMarker(dir) {
+  for (const name of RUN_MARKERS) {
+    try {
+      await lstat(join(dir, name));
+      return name;
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return `${name} (unreadable: ${error.code})`;
+    }
+  }
+  return null;
+}
+
+/** The nearest folder at or above `path` that holds a run marker, or null. Fails closed on an unreadable folder. */
+async function enclosingLbaRun(path) {
+  for (let dir = path; ; dir = dirname(dir)) {
+    const marker = await lbaRunMarker(dir);
+    if (marker !== null) return { dir, marker };
+    if (dirname(dir) === dir) return null;
+  }
+}
+
 /**
  * Check a station root before any input is read (DRS-REQ-014). The root, and the folder the run would go to,
  * `<root>/<run folder name>`, are each checked by the path as given and by its real path (that of the nearest
- * existing ancestor while it does not exist): refused inside a `captures/run-*` folder (ADR-0002), and equal to or
- * inside the run folder. Returns the absolute root.
+ * existing ancestor while it does not exist): refused inside a `captures/run-*` folder (ADR-0002), equal to or
+ * inside the run folder, and equal to or inside any folder that holds an LBA run marker (RUN_MARKERS), up to the
+ * filesystem root. A station output folder (run.tdms only) holds no marker. Returns the absolute root.
  */
 export async function checkStationRoot(stationRoot, runDir) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
@@ -129,6 +154,10 @@ export async function checkStationRoot(stationRoot, runDir) {
     }
     if (runPaths.some((run) => isWithin(path, run))) {
       refuse('root-in-run', `the station root ${stationRoot} puts the run inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
+    }
+    const run = await enclosingLbaRun(path);
+    if (run !== null) {
+      refuse('root-in-run', `the station root ${stationRoot} puts the run inside the LBA run folder ${run.dir} (it holds ${run.marker}); the converter never writes inside a run (DRS-REQ-014)`);
     }
   }
   return absolute;

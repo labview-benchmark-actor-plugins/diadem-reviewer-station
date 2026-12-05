@@ -164,6 +164,50 @@ test('T-014.1: a run folder outside captures: a root inside it named ..out is re
   assert.deepEqual(listing(runDir), before);
 });
 
+async function runsOutsideCaptures(label, count) {
+  const parent = join(work.dir, label);
+  const runs = [];
+  for (let i = 0; i < count; i += 1) {
+    const generated = await writeSyntheticRun(parent);
+    const runDir = join(parent, 'runs', generated.runName);
+    mkdirSync(dirname(runDir), { recursive: true });
+    renameSync(generated.runDir, runDir);
+    runs.push({ ...generated, runDir });
+  }
+  return { parent, runs };
+}
+
+test('T-014.4: a station root that is, or is inside, another LBA run folder (outside captures) is refused, and that run stays', async () => {
+  const { runs: [first, second] } = await runsOutsideCaptures('other-run', 2);
+  mkdirSync(join(second.runDir, 'NITraces', 'sub'), { recursive: true });
+  const secondBefore = listing(second.runDir);
+  for (const stationRoot of [second.runDir, join(second.runDir, 'station'), join(second.runDir, 'NITraces', 'sub'), join(second.runDir, 'a', 'b')]) {
+    await assert.rejects(
+      convertRun({ runDir: first.runDir, stationRoot, dett: injectedDettSource(first.dettTrace) }),
+      (error) => error instanceof ConvertRefusal && error.code === 'root-in-run' && error.message.includes(second.runDir),
+      stationRoot,
+    );
+  }
+  assert.deepEqual(listing(second.runDir), secondBefore, 'no run.tdms or staging file in the other run');
+  assert.equal(existsSync(join(second.runDir, first.runName)), false);
+  assert.equal(existsSync(join(second.runDir, 'station')), false);
+  assert.equal(existsSync(join(second.runDir, 'a')), false);
+  const cli = spawnSync(process.execPath, [CLI, first.runDir, '--station-root', second.runDir], { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stderr);
+  assert.deepEqual(listing(second.runDir), secondBefore);
+});
+
+test('T-014.4: a station root that already holds earlier run-<uuid>/run.tdms outputs is not a run and is accepted', async () => {
+  const { parent, runs: [first, second] } = await runsOutsideCaptures('earlier-outputs', 2);
+  const station = join(parent, 'station');
+  const earlier = await convertRun({ runDir: first.runDir, stationRoot: station, dett: injectedDettSource(first.dettTrace) });
+  const again = await convertRun({ runDir: first.runDir, stationRoot: station, dett: injectedDettSource(first.dettTrace) });
+  assert.equal(again.tdmsPath, earlier.tdmsPath);
+  const next = await convertRun({ runDir: second.runDir, stationRoot: station, dett: injectedDettSource(second.dettTrace) });
+  assert.deepEqual(readdirSync(station).sort(), [first.runName, second.runName].sort());
+  assert.deepEqual(readdirSync(next.stationRunDir), ['run.tdms']);
+});
+
 test('T-014.3: a station root inside a captures\\run-* folder is refused before any input is read', async () => {
   const parent = join(work.dir, 'refused');
   const runDir = join(parent, 'captures', 'run-00000000-0000-4000-8000-00000000000a');

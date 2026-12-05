@@ -35,7 +35,8 @@ All notable changes to this repository are recorded here. The format follows
   `Markers` (from `capture.json` markers) and `Uniform` (empty until #14), `Time_s` and `Time` on the time axis of
   ADR-0004, the root properties of ADR-0002 and ADR-0009 with `absent_inputs`, and each group's span, the DETT
   overflow state, `late_start`, `clock_assumed` and the GPU utilization lag (DRS-REQ-013). It only reads the run
-  folder, refuses a station root inside `captures\run-*` before reading anything, and refuses LBA schema strings it
+  folder, refuses a station root inside `captures\run-*` or inside any LBA run folder (one holding a run marker such
+  as `capture.json`) before reading anything, and refuses LBA schema strings it
   does not know. Its DETT and NI I/O Trace sources are pluggable; this build reads the `.det` and no NI I/O Trace
   export (#12).
 - `src/tdms-writer.mjs`, a TDMS 2.0 writer with no dependencies, and `src/synthetic-run.mjs`, the synthetic run
