@@ -110,18 +110,22 @@ const CPU_ID = /^\d{1,9}$/;
 /**
  * Parse a DETT text export with the default columns, tab-separated and with no header (ADR-0014): number, time of
  * day, VI, event, thread ID, CPU ID and details. A time that is not an absolute time of day is refused (ADR-0005).
- * A row that does not parse is returned as { refusal } rather than thrown, so that joinDettText refuses the first bad
- * row whether it is bad to parse or to pair (DRS-REQ-009).
+ * Parsing stops at the first row that does not parse: it is returned last, as { refusal }, rather than thrown, so that
+ * joinDettText refuses the first bad row whether it is bad to parse or to pair (DRS-REQ-009).
  */
 export function parseDettText(text, file) {
-  return textLines(text).map((line, k) => {
+  const rows = [];
+  const lines = textLines(text);
+  for (const [k, line] of lines.entries()) {
     try {
-      return parseDettRow(line, `${file} row ${k} (line ${k + 1})`);
+      rows.push(parseDettRow(line, `${file} row ${k} (line ${k + 1})`));
     } catch (error) {
-      if (error instanceof ConvertRefusal) return { refusal: error };
-      throw error;
+      if (!(error instanceof ConvertRefusal)) throw error;
+      rows.push({ refusal: error, rowCount: lines.length });
+      break;
     }
-  });
+  }
+  return rows;
 }
 
 function parseDettRow(line, where) {
@@ -201,11 +205,12 @@ export function joinDettText(trace, rows, { detFile, txtFile }) {
   if (events.length !== rows.length) {
     if (rows[n]?.refusal) throw rows[n].refusal;
     const where = `${txtFile} row ${n} (line ${n + 1})`;
+    const rowCount = rows.at(-1)?.rowCount ?? rows.length;
     refuse(
       'dett-pair',
       rows.length < events.length
-        ? `${where} is missing: ${txtFile} has ${rows.length} rows and ${detFile} ${events.length} events (DRS-REQ-009)`
-        : `${where} has no event: ${txtFile} has ${rows.length} rows and ${detFile} ${events.length} events (DRS-REQ-009)`,
+        ? `${where} is missing: ${txtFile} has ${rowCount} rows and ${detFile} ${events.length} events (DRS-REQ-009)`
+        : `${where} has no event: ${txtFile} has ${rowCount} rows and ${detFile} ${events.length} events (DRS-REQ-009)`,
     );
   }
   if (n > 0) {

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, TRACE_KINDS } from '../src/convert.mjs';
 import { dettTextExport, ioTraceCsvExport, ioTraceXmlExport, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
-import { parseIoTraceXml, readTextExport } from '../src/text-exports.mjs';
+import { parseDettText, parseIoTraceXml, readTextExport } from '../src/text-exports.mjs';
 import { readTdms } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -90,6 +90,23 @@ test('T-009.2: the first bad row is refused whether it fails to parse or to pair
   // A bad row after the last event is refused as itself, not as an extra row.
   await writeFile(join(s.nitraces, 'invented-trace.txt'), `${dettTextExport(s.run.dettTrace, { offsetMinutes: 60 })}8\t25:00:00\tvi\tevent\t1\t0\t\r\n`);
   await refusal(convert(s), 'relative-time', /row 8 \(line 9\) has the time "25:00:00"/);
+});
+
+test('T-009.2: parsing stops at the first malformed row: 100,000 blank rows are refused at row 1 with one pending refusal', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 60 } });
+  const [first] = dettTextExport(s.run.dettTrace, { offsetMinutes: 60 }).split('\r\n');
+  const text = `${first}\r\n${'\r\n'.repeat(100_000)}`;
+  const rows = parseDettText(text, 'invented-trace.txt');
+  assert.equal(rows.length, 2, 'row 0 and the pending refusal of row 1, no more');
+  assert.equal(rows[1].refusal.code, 'bad-export');
+  await writeFile(join(s.nitraces, 'invented-trace.txt'), text);
+  await refusal(convert(s), 'bad-export', /invented-trace\.txt row 1 \(line 2\) has 1 tab-separated fields/);
+  // A renumbered row before them still wins.
+  await writeFile(join(s.nitraces, 'invented-trace.txt'), `${first.replace(/^0\t/, '3\t')}\r\n${'\r\n'.repeat(100_000)}`);
+  await refusal(convert(s), 'dett-pair', /row 0 \(line 1\) is numbered 3/);
+  // An extra malformed row after a full export still counts every row.
+  await writeFile(join(s.nitraces, 'invented-trace.txt'), `${dettTextExport(s.run.dettTrace, { offsetMinutes: 60 })}8\t${first.split('\t')[1]}\tvi\tevent\t1\t0\t\r\nbad\r\nbad\r\n`);
+  await refusal(convert(s), 'dett-pair', /row 8 \(line 9\) has no event: invented-trace\.txt has 11 rows/);
 });
 
 test('T-009.3: a matching pair fills VI, Event and Details of DettEvents row for row', async () => {
