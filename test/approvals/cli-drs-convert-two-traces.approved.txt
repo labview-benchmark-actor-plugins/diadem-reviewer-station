@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: <work>/convert-refusals/two-traces/captures/run-<uuid>/NITraces holds two .det files: a.det, b.det (ADR-0014)

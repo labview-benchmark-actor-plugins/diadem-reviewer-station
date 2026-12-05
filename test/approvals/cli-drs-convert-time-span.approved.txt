@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: invented-capture.xml: its times span more than 12 hours (from 08:26:53.0005 to 20:26:54.0020 in the order recorded), so their dates would be ambiguous (ADR-0005)

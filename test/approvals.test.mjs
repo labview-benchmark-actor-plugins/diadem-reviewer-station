@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { encodeJson, verifyApproval } from './helpers/approvals.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const approvals = join(root, 'test', 'approvals');
+
+test('canonical JSON sorts keys and preserves special numbers, integers and TDMS time', () => {
+  assert.equal(encodeJson({ z: -0, a: [NaN, Infinity, -Infinity, 42n], time: { seconds: 2082844801n, fraction: 0n } }),
+    '{\n  "a": [\n    "NaN",\n    "Infinity",\n    "-Infinity",\n    "42"\n  ],\n  "time": "1000000000",\n  "z": "-0"\n}\n');
+  assert.equal(encodeJson({ 2: 2, 10: 10 }), '{\n  "10": 10,\n  "2": 2\n}\n');
+});
+
+test('long TDMS channels retain their type, properties, ends, length and canonical hash', () => {
+  const values = Array.from({ length: 65 }, (_, i) => i);
+  const input = { groups: new Map([['G', { channels: new Map([['C', { type: 'int32', properties: {}, values }]]) }]]) };
+  const channel = JSON.parse(encodeJson(input)).groups.G.channels.C;
+  assert.equal(channel.length, 65);
+  assert.deepEqual(channel.values, {
+    length: 65, first: values.slice(0, 8), last: values.slice(-8),
+    sha256: createHash('sha256').update(encodeJson(values)).digest('hex'),
+  });
+  assert.equal(channel.type, 'int32');
+  assert.deepEqual(channel.properties, {});
+  input.groups.get('G').channels.get('C').values = values.slice(0, 64);
+  const short = JSON.parse(encodeJson(input)).groups.G.channels.C;
+  assert.equal(short.length, 64);
+  assert.deepEqual(short.values, values.slice(0, 64));
+});
+
+test('missing approval writes received output and names its first differing line', (t) => {
+  const name = 'harness-missing';
+  const path = join(approvals, `${name}.received.txt`);
+  try {
+    assert.throws(() => verifyApproval(t, name, 'line one\r\nline two', { kind: 'text' }),
+      /baseline missing; first difference at line 1\napproved: <EOF>\nreceived: line one/);
+    assert.equal(readFileSync(path, 'utf8'), 'line one\nline two\n');
+    assert.throws(() => verifyApproval(t, '../escape', {}, {}), /approval name/);
+    assert.throws(() => verifyApproval(t, name, '', { kind: 'other' }), /unknown approval kind/);
+  } finally {
+    rmSync(path, { force: true });
+  }
+});
+
+test('text approval reports mismatches and removes stale received output on a match', (t) => {
+  const name = 'harness-lifecycle';
+  const path = join(approvals, `${name}.received.txt`);
+  const approved = 'first\nsecond\n\nfourth\n';
+  try {
+    for (const [value, diagnostic] of [
+      ['first\nsecond\n\nchanged\n', 'first difference at line 4\napproved: fourth\nreceived: changed'],
+      ['first\nsecond\n', 'first difference at line 4\napproved: fourth\nreceived: <EOF>'],
+      ['first\nsecond\n\nfourth\n\nfifth\n', 'first difference at line 6\napproved: <EOF>\nreceived: fifth'],
+    ]) {
+      assert.throws(() => verifyApproval(t, name, value, { kind: 'text' }),
+        (error) => error.message === `${name}: ${diagnostic}`);
+      assert.equal(readFileSync(path, 'utf8'), value);
+    }
+    verifyApproval(t, name, approved, { kind: 'text' });
+    assert.equal(existsSync(path), false);
+  } finally {
+    rmSync(path, { force: true });
+  }
+});
+
+test('approval command lists without changing files and rejects invalid names', () => {
+  const result = spawnSync(process.execPath, ['tools/approve.mjs', '../escape'], { cwd: root, encoding: 'utf8' });
+  assert.notEqual(result.status, 0);
+  const path = join(approvals, 'harness-list.received.txt');
+  writeFileSync(path, 'not promoted\n');
+  try {
+    const listed = spawnSync(process.execPath, ['tools/approve.mjs'], { cwd: root, encoding: 'utf8' });
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.match(listed.stdout, /harness-list\.received\.txt/);
+    assert.equal(readFileSync(path, 'utf8'), 'not promoted\n');
+  } finally {
+    rmSync(path, { force: true });
+  }
+  const ci = spawnSync(process.execPath, ['tools/approve.mjs', 'example'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, CI: 'true' },
+  });
+  assert.notEqual(ci.status, 0);
+  assert.match(ci.stderr, /approving baselines in CI is not allowed/);
+});
+
+test('approval command promotes JSON and text only in an isolated directory', () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'drs-approval-'));
+  try {
+    const directory = join(sandbox, 'test', 'approvals');
+    mkdirSync(directory, { recursive: true });
+    mkdirSync(join(sandbox, 'test', 'helpers'), { recursive: true });
+    mkdirSync(join(sandbox, 'tools'), { recursive: true });
+    for (const file of ['tools/approve.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
+      copyFileSync(join(root, file), join(sandbox, file));
+    }
+    const files = {
+      'selected-json.approved.json': '{"old":true}\n',
+      'selected-json.received.json': '{\n  "new": true\n}\n',
+      'selected-text.approved.txt': 'old text\n',
+      'selected-text.received.txt': 'new text\n',
+      'unselected.approved.txt': 'untouched approved\n',
+      'unselected.received.txt': 'untouched received\n',
+    };
+    for (const [file, contents] of Object.entries(files)) writeFileSync(join(directory, file), contents);
+    const env = { ...process.env };
+    delete env.CI;
+    const result = spawnSync(process.execPath, ['tools/approve.mjs', 'selected-json', 'selected-text'], {
+      cwd: sandbox, encoding: 'utf8', env,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    for (const [name, ext] of [['selected-json', 'json'], ['selected-text', 'txt']]) {
+      assert.deepEqual(readFileSync(join(directory, `${name}.approved.${ext}`)),
+        Buffer.from(files[`${name}.received.${ext}`]));
+      assert.equal(existsSync(join(directory, `${name}.received.${ext}`)), false);
+    }
+    for (const file of ['unselected.approved.txt', 'unselected.received.txt']) {
+      assert.deepEqual(readFileSync(join(directory, file)), Buffer.from(files[file]));
+    }
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('no received files are tracked', () => {
+  const files = execFileSync('git', ['ls-files', 'test/approvals'], { cwd: root, encoding: 'utf8' });
+  assert.equal(files.split('\n').filter((file) => /\.received\./.test(file)).length, 0);
+});

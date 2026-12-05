@@ -1,0 +1,96 @@
+{
+  "schema": "ecosystem-requirements@1",
+  "scope": "public",
+  "builtAt": "2026-12-05T13:00:00Z",
+  "builder": {
+    "repository": "owner/ecosystem",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "members": [
+    {
+      "repository": "owner/repo-l0",
+      "visibility": "public",
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "tables": [],
+      "state": "read",
+      "ci": { "state": "passed", "checkRuns": 1 },
+      "rows": [{ "id": "DRS-REQ-001", "status": "Ready", "normalized": "verified", "testIds": ["T-001"] }],
+      "api": [{ "id": "API-0", "kind": "library", "name": "zero", "reqIds": [], "testIds": [], "level": "L0" }],
+      "level": "L0",
+      "distribution": { "L0": 1, "L1": 0, "L2": 0, "L3": 0, "L4": 0 },
+      "label": "heuristic",
+      "alw": { "conclusion": "none" }
+    },
+    {
+      "repository": "owner/repo-l1",
+      "visibility": "public",
+      "commit": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "tables": [],
+      "state": "read",
+      "ci": { "state": "failed", "checkRuns": 2 },
+      "rows": [{ "id": "DRS-REQ-002", "status": "Working", "normalized": "partial", "testIds": [] }],
+      "api": [{ "id": "API-1", "kind": "cli", "name": "one", "reqIds": [], "testIds": [], "level": "L1" }],
+      "level": "L1",
+      "distribution": { "L0": 0, "L1": 1, "L2": 0, "L3": 0, "L4": 0 },
+      "label": "heuristic",
+      "alw": { "conclusion": "none" }
+    },
+    {
+      "repository": "owner/repo-l2",
+      "visibility": "public",
+      "commit": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "tables": [],
+      "state": "read",
+      "ci": { "state": "pending", "checkRuns": 0 },
+      "rows": [{ "id": "DRS-REQ-003", "status": "Designed", "normalized": "specified", "testIds": ["T-003"] }],
+      "api": [{ "id": "API-2", "kind": "setting", "name": "two", "reqIds": [], "testIds": [], "level": "L2" }],
+      "level": "L2",
+      "distribution": { "L0": 0, "L1": 0, "L2": 1, "L3": 0, "L4": 0 },
+      "label": "heuristic",
+      "alw": { "conclusion": "none" }
+    },
+    {
+      "repository": "owner/repo-l3",
+      "visibility": "public",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "tables": [],
+      "state": "read",
+      "ci": { "state": "unknown", "checkRuns": 1 },
+      "rows": [{ "id": "DRS-REQ-004", "status": "Deferred", "normalized": "other", "testIds": ["T-004", "T-005"] }],
+      "api": [{ "id": "API-3", "kind": "http", "name": "three", "reqIds": [], "testIds": [], "level": "L3" }],
+      "level": "L3",
+      "distribution": { "L0": 0, "L1": 0, "L2": 0, "L3": 1, "L4": 0 },
+      "label": "heuristic",
+      "alw": { "conclusion": "none" }
+    },
+    {
+      "repository": "owner/repo-l4",
+      "visibility": "public",
+      "commit": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "tables": [],
+      "state": "read",
+      "ci": { "state": "passed", "checkRuns": 1 },
+      "rows": [],
+      "api": [{ "id": "API-4", "kind": "command", "name": "four", "reqIds": [], "testIds": [], "level": "L4" }],
+      "level": "L4",
+      "distribution": { "L0": 0, "L1": 0, "L2": 0, "L3": 0, "L4": 1 },
+      "label": "audited",
+      "alw": { "conclusion": "none" }
+    },
+    {
+      "repository": "owner/repo-unknown",
+      "visibility": "public",
+      "commit": "1111111111111111111111111111111111111111111111111111111111111111",
+      "tables": [],
+      "state": "read",
+      "ci": { "state": "none", "checkRuns": 0 },
+      "rows": [],
+      "api": [],
+      "level": "UNKNOWN",
+      "levelReason": "No API surface is declared",
+      "distribution": { "L0": 0, "L1": 0, "L2": 0, "L3": 0, "L4": 0 },
+      "label": "heuristic",
+      "alw": { "conclusion": "none" }
+    }
+  ]
+}

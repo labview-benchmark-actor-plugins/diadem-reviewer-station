@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: invented-capture.csv line 1: call 0 has 1 fields; the export has the call, its IDs, its times and its status (ADR-0014)

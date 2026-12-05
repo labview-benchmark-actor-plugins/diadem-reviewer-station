@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: capture.json has schema "unknown"; the converter knows labview-benchmark-actor/launch-capture@1

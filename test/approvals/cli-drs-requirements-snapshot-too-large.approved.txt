@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-requirements: snapshot exceeds the 33554432-byte limit (33554433 bytes)

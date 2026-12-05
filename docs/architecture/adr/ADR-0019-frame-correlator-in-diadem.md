@@ -1,0 +1,128 @@
+# ADR-0019: The frame correlator in DIAdem
+
+- Status: Proposed
+- Date: 2026-12-05
+- Traces to: DRS-REQ-023, DRS-REQ-015
+
+## Context
+
+The operator's acceptance test for DIAdem adoption is a LabVIEW frame
+correlator with extended capabilities (#35). Its baseline is LBA's correlator
+at `labview-benchmark-actor@3101cbb:experiments/mprr-capture-ring/frame-correlator.mjs`.
+Its curves and missing values are at lines 3-6 and 102-188; its cursor commands
+at lines 575-593; and its marker commands at lines 286-593. Its marker frame
+tolerance is at line 221 and `labview-benchmark-actor@3101cbb:src/captureMarkers.ts:16`.
+
+The station's one-cursor layout and causal picture are defined by ADR-0006
+and ADR-0007. ADR-0008 defines markers and trace stepping; ADR-0009 defines
+run alignment and REPORT; ADR-0010 defines frame-interval analysis.
+The proposed layout in PR #29 uses a binary search and a backward scan for
+the written frame (`b74ccb6:diadem/review.vbs:187-207`).
+
+## Decision
+
+1. **Parity.** The layout offers these capabilities on one cursor:
+
+| # | LBA's correlator does | The station does |
+| --- | --- | --- |
+| P1 | Charts the CPU, RAM and disk curves; per-disk write and read MB/s; and per GPU the utilization, dedicated memory out of the total, power and temperature. It says "not reported by this GPU" or "not sampled" where a value is missing (lines 3-6, 102-188; LBA-REQ-113). | Shows the same curves in areas 1 to 3 of ADR-0006, each in its own unit. A missing value is a gap, and the frame's text box names each curve that is not reported or not sampled. |
+| P2 | Has a red line that is dragged, or stepped with the arrow keys, Home and End (lines 575-593). | Uses the crosshair cursor. User commands step it to the previous or next written frame, to the first and to the last. |
+| P3 | Shows the captured picture at the line (lines 260-270). | Shows the latest written frame at or before the cursor (DRS-REQ-015). |
+| P4 | Adds a marker at the line with a label, lists the markers, steps through them with `[` and `]`, and removes one with Undo (lines 286-593; LBA-REQ-114, LBA-REQ-115). | Shows LBA's markers in area 6 and the channel table, and steps to the previous or next marker. It adds a station marker at the cursor, with a label of at most 80 characters, and removes it (ADR-0008). The run folder stays unchanged (DRS-REQ-014). |
+| P5 | Gives a marker its own frame, admitted within 200 ms (line 221; `src/captureMarkers.ts:16`). | Shows, in the text box beside the causal frame, the nearest frame and its distance (ADR-0007, decision 3). |
+| P6 | Opens on a chosen frame, such as the peak-write frame at STOP (`labview-benchmark-actor@3101cbb:src/extension.ts:1855-1865,1938-1950`). | Takes an optional start instant or marker id in the entry command, which puts the cursor there. |
+| P7 | Exports a clip between two markers (`labview-benchmark-actor@3101cbb:src/captureClip.ts:185-271,320-374`; LBA-REQ-105). | Makes a REPORT with one page per written frame between two markers, saved under the station's run folder. |
+
+2. **Extensions.** The layout also offers:
+
+| # | Capability | Builds on |
+| --- | --- | --- |
+| E1 | **Trace at the frame.** Shows the DETT events and NI I/O Trace calls from the shown frame up to the next written frame: their counts, plus the first VI and the first call. It updates with the picture. | ADR-0006, areas 4, 5 and 8 |
+| E2 | **Step by trace.** Steps the cursor to the previous or next DETT event of a chosen type or VI, or to the next VISA call slower than a chosen duration. The picture follows. | ADR-0008, decision 4 |
+| E3 | **Frame timing.** Shows a histogram of `Interval_s`. Every gap is an event that the cursor can step to; a gap is an unwritten frame, or an interval above twice the run's median written interval. | ADR-0010 (histogram, peak detection) |
+| E4 | **Compare runs.** Aligns two runs on an anchor and shows each run's frame at the aligned cursor, side by side. | ADR-0009, decision 2 |
+| E5 | **Report at the cursor.** Makes one REPORT page with the picture, every curve's value and the E1 list at the cursor's instant, saved under `<stationRoot>\run-<uuid>\reports\`. | ADR-0009, decision 3 |
+| E6 | **Speed.** Records the median and maximum delay from a cursor step to the new picture over 100 steps, with E1 shown. The operator sets the limit after the first real measurement. | DRS-REQ-015, criterion 3 |
+
+3. **Correlation channels.** The converter adds these channels to `Frames`.
+   Rows are 1-based, as DIAdem counts them. Every comparison here, including
+   ties, windows and `ShownRow`, uses the exact integer nanoseconds behind each
+   group's `Time` channel, not `Time_s`. Frames have millisecond instants and
+   traces have microsecond instants (`src/convert.mjs:240-248`).
+
+   From FC-INDEX on, the converter computes every group's `Time_s` as
+   `Number(instantNs - t0Ns) / 1e9`, where `instantNs` is the row's integer
+   instant and `t0Ns` is `unixMsToNs(startMs)`. This covers frames, resources,
+   GPU, markers, DETT events and I/O Trace calls, replacing the formulas at
+   `src/convert.mjs:240-242` and `:539`. Equal instants have bit-identical
+   `Time_s`, and a later instant never has a smaller `Time_s`. For a run shorter
+   than 24 hours, comparing `Time_s` gives the same order as comparing
+   instants, ties included: at 86,400 s float64 spacing is about 1.5e-11 s,
+   far below 1 ns. Cursor search and correlation channels therefore agree.
+   `Time_s` values move by at most 0.5 ns plus float rounding;
+   DRS-REQ-007's tolerances of 1e-7 s, 1e-9 s and 1 µs still hold.
+
+| Channel | Type | Value |
+| --- | --- | --- |
+| `ShownRow` | int32 | The last written row whose instant is at most this row's instant, or 0 when there is none. This is the same tie rule as `DrsFrameRows` in `diadem/review.vbs`, which keeps the last packet on a tie (`b74ccb6:diadem/review.vbs:187-207`). |
+| `PrevWrittenRow` | int32 | The last written row whose instant is strictly before `ShownRow`'s instant, or 0 when there is none or `ShownRow` is 0. |
+| `NextWrittenRow` | int32 | Of the written rows whose instant is strictly after this row's instant, the last at the earliest such instant, or 0 when there is none. |
+| `Gap` | int32 | 1 when the row is unwritten, or when it is written and its `Interval_s` is above twice the group property `interval_median_s`; otherwise 0. On a written row it is 0 when `Interval_s` or the median is NaN. |
+| `DettCount`, `VisaCount`, `MarkerCount` | int32 | On a written row, the number of rows of `DettEvents`, `VisaCalls` and `Markers` in its window, or 0 when the window is empty or the input is absent. On an unwritten row the value is -1 regardless of inputs. |
+| `FirstDettRow`, `FirstVisaRow`, `FirstMarkerRow` | int32 | On a written row, the first row of that window in its group, or 0 when the window is empty or the input is absent. On an unwritten row the value is 0 regardless of inputs. |
+
+   Only the last written row at each instant owns a window; it is the row
+   `ShownRow` and `DrsFrameRows` pick on a tie. Its window starts at its
+   instant and ends just before its `NextWrittenRow`'s instant. When
+   `NextWrittenRow` is 0, the window has no end and includes every later row.
+   An earlier written row at that instant has an empty window, so its counts
+   and first rows are all 0, not -1 (which means unwritten). The cursor never
+   reads these rows because `ShownRow` never points at them. `PrevWrittenRow`
+   and `NextWrittenRow` retain their strictly earlier and strictly later
+   instant rules for stepping. Every `DettEvents`, `VisaCalls` and `Markers`
+   row at or after the first written instant is counted in exactly one window;
+   rows before the first written instant are in no window.
+
+   Setting the cursor to `PrevWrittenRow`'s `Time_s` or `NextWrittenRow`'s
+   `Time_s`, when the value is nonzero, makes `DrsFrameRows` show that row.
+   The Node test checks this property.
+
+   The float64 `Frames` group property `interval_median_s` is the median of
+   the finite `Interval_s` values of the written rows. For an even count it is
+   the mean of the two middle values. It is NaN when there are no finite
+   values, including when there are fewer than two written rows. The first
+   written row's interval is NaN (`src/convert.mjs:319-324`).
+
+   These channels are additive. The root keeps `drs_schema` =
+   `diadem-reviewer-station/run@1`, because a reader that ignores unknown
+   channels is unaffected.
+
+4. **Cursor command.** The command finds the packet row with the binary
+   search used in PR #29 (`b74ccb6:diadem/review.vbs:187-195`). The search
+   compares `Time_s`, which by decision 3 orders rows exactly as their instants
+   do for runs shorter than 24 hours. For a cursor set to any row's `Time_s`,
+   it finds the last packet at or before that row's instant. It reads `ShownRow`
+   from the packet row, then the counts and the first rows from row `ShownRow`.
+   When `ShownRow` is 0, there is no picture and no E1 list. It does no
+   backward scan and no scan of the trace groups, so a cursor step costs
+   O(log n) plus one PNG load.
+
+   After P4 adds or removes a station marker, the layout re-runs conversion of
+   that run and reloads it, keeping the cursor instant.
+
+## Consequences
+
+- Correlation is computed in Node and tested without DIAdem.
+- DIAdem only looks values up.
+- E4 and E5 use DIAdem's own synchronization and REPORT (ADR-0009).
+- Each station marker edit costs one conversion and one reload.
+- A change to decision 3 changes approval check A3's baseline in the same PR, and the PR names it.
+- From FC-INDEX on, the `Time_s` of frames, resources, GPU and markers can move by up to about 0.5 ns. Approval baselines A1 and A3 record the new values, and the FC-INDEX PR names them.
+
+## Alternatives
+
+- **Compute everything in VBS at each cursor event.** Rejected: it scans the
+  trace groups on every step, and it can only be tested on the laptop.
+- **Keep LBA's webview and only link to DIAdem.** Rejected: the webview has no
+  DETT, NI I/O Trace, DataFinder or REPORT, and its curves share one normalized
+  axis (ADR-0006).

@@ -34,13 +34,16 @@ a DETT `TimeStamp` as readings of one clock
    DETT events agree; the station reports its verdict and does not correct for
    it.
 3. **Origin.** `T0` is `capture.json` `startMs`, the first frame's time. Every
-   group's `Time_s` is float64 seconds after `T0`:
-   - DETT: `(epochUs - 1000 * startMs) / 1e6`, from the exact microseconds;
-   - frames: `(epochMs - startMs) / 1000`;
-   - resources and GPU: `(ms - startMs) / 1000`;
-   - markers: `instantMs / 1000`;
-   - text-export rows: their local time of day, made UTC by ADR-0005, then as
-     above.
+   group's `Time_s` is float64 seconds after `T0`, computed as
+   `Number(instantNs - T0ns) / 1e9`, where `T0ns` is `T0` in integer
+   nanoseconds and `instantNs` is the row's integer nanoseconds:
+   - DETT and I/O Trace: from the exact microseconds;
+   - frames, resources and GPU: `epochMs` rounded to the nearest nanosecond;
+   - markers: `T0` plus `instantMs` rounded to the nearest nanosecond;
+   - text-export rows: their instant after ADR-0005, as above.
+
+   Amended by ADR-0019, decision 3. Before, frames, resources, GPU and markers
+   divided milliseconds by 1000; the converter keeps that until FC-INDEX lands.
 4. **No resampling of stamps.** The station stores each stamp as recorded. It
    does not shift samples to correct the known delays below. It records them
    as properties so that a reviewer reads them next to the curve.
