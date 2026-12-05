@@ -69,12 +69,16 @@ export function encodeJson(value) {
 
 export function verifyApproval(t, name, value, { kind = 'json' } = {}) {
   approvalName(name);
-  if (kind !== 'json' && kind !== 'text') throw new TypeError(`unknown approval kind: ${kind}`);
-  if (kind === 'text' && typeof value !== 'string') throw new TypeError('text approval requires a string');
+  if (!['json', 'text', 'web-text'].includes(kind)) throw new TypeError(`unknown approval kind: ${kind}`);
+  if (kind !== 'json' && typeof value !== 'string') throw new TypeError('text approval requires a string');
   const ext = kind === 'json' ? 'json' : 'txt';
   const approved = join(APPROVALS, `${name}.approved.${ext}`);
   const received = join(APPROVALS, `${name}.received.${ext}`);
-  const text = kind === 'json' ? encodeJson(value) : value.replace(/\r\n?/g, '\n').replace(/\n?$/, '\n');
+  let text = kind === 'json' ? encodeJson(value) : value.replace(/\r\n?/g, '\n').replace(/\n?$/, '\n');
+  if (kind === 'web-text') {
+    text = text.replace(/\[[^\]\n]*\](?= hint=|$)/gm,
+      (attributes) => attributes.replace(/(\[|, )ref=e\d+(?=, |\])/g, '$1ref'));
+  }
   const expected = existsSync(approved) ? readFileSync(approved, 'utf8') : null;
   if (expected === text) {
     rmSync(received, { force: true });

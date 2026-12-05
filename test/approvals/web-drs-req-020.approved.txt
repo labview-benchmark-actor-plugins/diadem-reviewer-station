@@ -1,0 +1,94 @@
+- heading "DRS-REQ-020: Ecosystem requirements snapshot to TDMS" [level=1, ref]
+- link "Permalink: DRS-REQ-020: Ecosystem requirements snapshot to TDMS" [ref]
+- heading "Status" [level=2, ref]
+- link "Permalink: Status" [ref]
+- paragraph
+  - StaticText "Proposed"
+- heading "Statement" [level=2, ref]
+- link "Permalink: Statement" [ref]
+- paragraph
+  - StaticText "The converter shall convert an "
+  - code
+    - StaticText "ecosystem-requirements@1"
+  - StaticText " snapshot to "
+  - code
+    - StaticText "requirements.tdms"
+  - StaticText " under "
+  - code
+    - StaticText "<stationRoot>"
+  - StaticText "."
+- heading "Rationale" [level=2, ref]
+- link "Permalink: Rationale" [ref]
+- paragraph
+  - StaticText "A reviewer sees each ecosystem repository's requirements status and API confidence level in DIAdem. The levels are computed by one builder in the ecosystem's CI and only shown here ("
+  - link "ADR-0018" [ref]
+  - StaticText ")."
+- heading "Acceptance Criteria" [level=2, ref]
+- link "Permalink: Acceptance Criteria" [ref]
+- list
+  - listitem [level=1]
+    - ListMarker "1. "
+    - StaticText "A file whose "
+    - code
+      - StaticText "schema"
+    - StaticText " is not "
+    - code
+      - StaticText "ecosystem-requirements@1"
+    - StaticText ", or that fails the schema, is refused with one line, before anything is written."
+  - listitem [level=1]
+    - ListMarker "2. "
+    - StaticText "A synthetic snapshot converts to one group per repository, with the root properties, group properties and channels of "
+    - link "ADR-0018" [ref] hint="in:A synthetic snapshot converts to one group pe"
+    - StaticText ", decision 2. Each value read back equals the snapshot's. An API element without a name converts to an empty string."
+  - listitem [level=1]
+    - ListMarker "3. "
+    - StaticText "Every API level below L4, and every repository level below L4, carries the label "
+    - code
+      - StaticText "heuristic"
+    - StaticText ". An "
+    - code
+      - StaticText "UNKNOWN"
+    - StaticText " level carries its reason."
+  - listitem [level=1]
+    - ListMarker "4. "
+    - StaticText "The conversion writes only under "
+    - code
+      - StaticText "<stationRoot>"
+    - StaticText " and reads nothing but the snapshot file."
+- heading "Verification" [level=2, ref]
+- link "Permalink: Verification" [ref]
+- paragraph
+  - StaticText "Test ("
+  - link "T-020" [ref]
+  - StaticText ")."
+- heading "TestID" [level=2, ref]
+- link "Permalink: TestID" [ref]
+- paragraph
+  - link "T-020" [ref]
+- heading "CodeRef" [level=2, ref]
+- link "Permalink: CodeRef" [ref]
+- paragraph
+  - StaticText "bin/drs-requirements.mjs; src/requirements.mjs; src/requirements-schema.mjs; vendor/ecosystem-requirements/; test/requirements*.test.mjs; test/fixtures/requirements/; docs/architecture/adr/ADR-0018-ecosystem-requirements-review.md"
+- heading "RTM Status" [level=2, ref]
+- link "Permalink: RTM Status" [ref]
+- paragraph
+  - StaticText "Planned"
+- paragraph
+  - strong
+    - link "Home" [ref]
+- list
+  - listitem [level=1]
+    - ListMarker "• "
+    - link "Software-Requirements-Specification" [ref]
+  - listitem [level=1]
+    - ListMarker "• "
+    - link "Requirements-Traceability-Matrix" [ref]
+  - listitem [level=1]
+    - ListMarker "• "
+    - link "Architecture-Packet" [ref]
+  - listitem [level=1]
+    - ListMarker "• "
+    - link "Test-Plan" [ref]
+  - listitem [level=1]
+    - ListMarker "• "
+    - link "ADR-Index" [ref]
