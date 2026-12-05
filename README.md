@@ -10,6 +10,22 @@ and Vibration Toolkit.
 `.det` traces (#10), converts a run folder to `run.tdms` (#11), joins the DETT `.txt` export and reads the NI I/O
 Trace exports (#12), merges the station markers into `Markers` (#13) and writes the `Uniform` waveforms (#14).
 
+## Supported DIAdem metadata
+
+`diadem-support.json`, validated against `diadem-support.schema.json`, currently names
+only DIAdem 2026 Q4, product version `26.8.0f10135`, 64-bit. The name is from NI's
+installed *DIAdem 2026 Q4 Readme* and the version is the product's file-version
+metadata; the release also appears in the
+[NI compatibility reference](docs/architecture/diadem-python-integration.md#1-which-python-versions-diadem-supports).
+This does not infer support for other builds or claim completion of frame-correlator acceptance.
+
+`src/diadem-support.mjs` exposes `detectDIAdem()`. On Windows its metadata-only probe
+reads the 64-bit `DIAdem.ToCommand` registration, the registered executable's PE
+architecture and product version. It never creates an automation object, starts
+DIAdem or reads a license. Other platforms and absent or unsupported registrations
+return `available: false` with a fix hint; unreadable metadata rejects explicitly.
+The live launcher's use of this guard remains part of DRS-REQ-018.
+
 ## Converter
 
 The converter is a Node.js command-line program that needs no NI software

@@ -128,8 +128,12 @@ function check(value, currentSchema, path, root) {
   return null;
 }
 
+export function validateJsonSchema(value, definition) {
+  return check(value, definition, '$', definition);
+}
+
 export function validateRequirementsSnapshot(value) {
-  const path = check(value, schema, '$', schema);
+  const path = validateJsonSchema(value, schema);
   return path === null ? null : `${path}: does not match ecosystem-requirements@1`;
 }
 
