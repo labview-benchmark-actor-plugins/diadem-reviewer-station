@@ -72,6 +72,38 @@ test('T-014.1 and T-014.2: a read-only run folder converts, only <stationRoot>\\
   assert.deepEqual(readdirSync(stationRun).sort(), ['markers.station.json', 'run.tdms'], 'no staging file is left');
 });
 
+function tryLink(target, path) {
+  try {
+    symlinkSync(target, path, 'junction');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('T-014.1: a destination <root>/<run folder name> that is a link into a run is refused, and the run folder stays', async (t) => {
+  const parent = join(work.dir, 'linked-destination');
+  const run = await writeSyntheticRun(parent);
+  const other = await writeSyntheticRun(parent);
+  const before = listing(run.runDir);
+  const otherBefore = listing(other.runDir);
+  for (const [n, [label, target]] of [['the run folder itself', run.runDir], ['another captures\\run-* folder', other.runDir]].entries()) {
+    const station = join(parent, `station-${n}`);
+    mkdirSync(station, { recursive: true });
+    if (!tryLink(target, join(station, run.runName))) {
+      t.skip('links cannot be made here');
+      return;
+    }
+    await assert.rejects(
+      convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace) }),
+      (error) => error instanceof ConvertRefusal && error.code === 'root-in-run',
+      label,
+    );
+  }
+  assert.deepEqual(listing(run.runDir), before, 'no run.tdms or staging file in the run folder');
+  assert.deepEqual(listing(other.runDir), otherBefore);
+});
+
 test('T-014.1: a station root that is the run folder\'s parent (captures) is refused, through the API and the CLI, and the run folder stays', async () => {
   const parent = join(work.dir, 'parent-root');
   const run = await writeSyntheticRun(parent);
@@ -141,8 +173,9 @@ test('T-014.3: a station root inside a captures\\run-* folder is refused before 
   const target = join(parent, 'captures', 'run-linked');
   mkdirSync(target, { recursive: true });
   const link = join(parent, 'linked');
-  symlinkSync(target, link, 'junction');
-  await assert.rejects(checkStationRoot(join(link, 'station')), (error) => error.code === 'root-in-run', 'a link into captures\\run-* is followed');
+  if (tryLink(target, link)) {
+    await assert.rejects(checkStationRoot(join(link, 'station')), (error) => error.code === 'root-in-run', 'a link into captures\\run-* is followed');
+  }
 
   await assert.rejects(checkStationRoot(join(parent, 'other-run-folder'), join(parent, 'other-run-folder')), ConvertRefusal);
   assert.equal(await checkStationRoot(join(parent, 'captures-archive', 'run-x-station')), join(parent, 'captures-archive', 'run-x-station'));

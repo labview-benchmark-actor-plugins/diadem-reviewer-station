@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -267,7 +267,7 @@ test('unknown schema strings are refused', async () => {
   }
 });
 
-test('a malformed line inside a JSON-lines file is refused; a cut-off last line is skipped and counted', async () => {
+test('a malformed line inside a JSON-lines file, or a malformed last line that ends with a newline, is refused; an unterminated last line is skipped and counted', async () => {
   const parent = nextDir();
   const run = await writeSyntheticRun(parent);
   const file = join(run.runDir, 'resources.jsonl');
@@ -279,6 +279,24 @@ test('a malformed line inside a JSON-lines file is refused; a cut-off last line 
   assert.equal(channelValues(tdms, 'Resources', 'Time_s').length, 30);
   writeFileSync(file, `{"ms": 12\n${lines}`);
   await refusal(convertRun({ runDir: run.runDir, stationRoot: join(parent, 'station'), dett: injectedDettSource(null) }), 'bad-json');
+  for (const ending of ['\n', '\r\n', '\n\n']) {
+    writeFileSync(file, `${lines}{"ms": 12${ending}`);
+    await refusal(convertRun({ runDir: run.runDir, stationRoot: join(parent, 'station'), dett: injectedDettSource(null) }), 'bad-json');
+  }
+});
+
+test('two concurrent conversions of one run both succeed, each with its own staging file, and leave one valid run.tdms', async () => {
+  const parent = nextDir();
+  const run = await writeSyntheticRun(parent);
+  const station = join(parent, 'station');
+  const convert = () => convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), visa: injectedVisaSource(run.visaCalls) });
+  const results = await Promise.all([convert(), convert(), convert()]);
+  const [first] = results;
+  for (const result of results) assert.equal(result.tdmsPath, first.tdmsPath);
+  assert.deepEqual(readdirSync(first.stationRunDir), ['run.tdms'], 'no staging file is left');
+  const tdms = readTdms(readFileSync(first.tdmsPath));
+  assert.equal(tdms.properties.lba_run, run.runName);
+  assert.equal(channelValues(tdms, 'Frames', 'Time_s').length, 24);
 });
 
 test('a folder not named run-<uuid>, and two .det files in NITraces, are refused', async () => {

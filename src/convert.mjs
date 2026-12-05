@@ -11,6 +11,7 @@
 //   - visa: async (same context) => ({ calls, file } | null), each call { epochUs, durationS, statusCode, processId,
 //     threadId, call, type, statusName }. The default reads nothing yet: the NI I/O Trace exports come with #12.
 
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -150,20 +151,22 @@ function parseJson(textValue, name) {
   }
 }
 
-/** The records of a JSON-lines file; a cut-off last line (an interrupted capture) is skipped and counted. */
+/**
+ * The records of a JSON-lines file. Only an unterminated final line (a capture cut off mid-write) is skipped and
+ * counted; a malformed line that ends with a newline is refused.
+ */
 function parseJsonLines(textValue, name) {
   const lines = textValue.split(/\r?\n/);
-  let last = lines.length - 1;
-  while (last >= 0 && lines[last].trim() === '') last -= 1;
+  const unterminated = lines.length - 1;
   const records = [];
   let partialLines = 0;
-  for (let i = 0; i <= last; i += 1) {
+  for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim();
     if (line === '') continue;
     try {
       records.push({ line: i + 1, value: JSON.parse(line) });
     } catch {
-      if (i !== last) refuse('bad-json', `${name} line ${i + 1} is not JSON`);
+      if (i !== unterminated) refuse('bad-json', `${name} line ${i + 1} is not JSON`);
       partialLines += 1;
     }
   }
@@ -455,6 +458,18 @@ function markersGroup(capture, t0Ns) {
   ], { marker_count: { type: 'int32', value: sorted.length } });
 }
 
+// Windows refuses a rename onto a file that another rename is replacing at that moment; that is transient.
+async function renameReplacing(from, to) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+      await new Promise((done) => setTimeout(done, 10 + attempt * 10));
+    }
+  }
+}
+
 /**
  * Convert one run folder. Returns { stationRunDir, tdmsPath, file } where file is what was encoded.
  *
@@ -541,13 +556,18 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
 
   const stationRunDir = join(root, lbaRun);
   await mkdir(stationRunDir, { recursive: true });
+  // Checked again now that the destination exists: it may have become a link into a run while the inputs were read.
+  await checkStationRoot(stationRoot, runDir);
   const tdmsPath = join(stationRunDir, RUN_FILE);
-  const staging = `${tdmsPath}.${process.pid}.tmp`;
+  const staging = `${tdmsPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+  let staged = false;
   try {
-    await writeFile(staging, bytes);
-    await rename(staging, tdmsPath);
+    await writeFile(staging, bytes, { flag: 'wx' });
+    staged = true;
+    await renameReplacing(staging, tdmsPath);
+    staged = false;
   } finally {
-    await rm(staging, { force: true });
+    if (staged) await rm(staging, { force: true });
   }
   return { stationRunDir, tdmsPath, bytes: bytes.length, file };
 }
