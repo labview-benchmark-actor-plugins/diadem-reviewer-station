@@ -225,9 +225,11 @@ const XML_ELEMENTS = Object.freeze({
   buffer: { parents: ['input', 'output'], attributes: ['name'], text: true },
 });
 const XML_NAME = /[A-Za-z_][-\w.]*/y;
-const XML_ATTRIBUTE = /\s+([A-Za-z_][-\w.:]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
-const XML_TAG_END = /\s*(\/?)>/y;
-const XML_CLOSE_END = /\s*>/y;
+// S of XML 1.0 (section 2.3) is space, tab, CR and LF only, not JavaScript's \s (which takes U+00A0 and others).
+const XML_ATTRIBUTE = /[ \t\r\n]+([A-Za-z_][-\w.:]*)[ \t\r\n]*=[ \t\r\n]*(?:"([^"<]*)"|'([^'<]*)')/y;
+const XML_TAG_END = /[ \t\r\n]*(\/?)>/y;
+const XML_CLOSE_END = /[ \t\r\n]*>/y;
+const XML_NOT_S = /[^ \t\r\n]/;
 // The Char production of XML 1.0 (section 2.2): what a document and its character references may hold.
 const isXmlChar = (c) => c === 0x9 || c === 0xa || c === 0xd || (c >= 0x20 && c <= 0xd7ff) || (c >= 0xe000 && c <= 0xfffd) || (c >= 0x10000 && c <= 0x10ffff);
 const XML_NOT_CHAR = /[^\t\n\r\x20-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
@@ -266,9 +268,12 @@ function parseStatusCode(text) {
  * buffers are left out, as they may hold instrument data. A DTD, an unknown element, text where no text belongs or a
  * missing attribute is refused (ADR-0014, decision 4), and so is what XML 1.0 does not allow: a character outside
  * its Char production, a literal `]]>` outside CDATA, a comment holding `--` or ending in `-`, and an XML declaration
- * that is not at the start of the file, does not match its grammar or names an encoding other than UTF-8.
+ * that is not at the start of the file, does not match its grammar or names an encoding other than UTF-8; outside the
+ * root element only S may stand, and no CDATA section. Line ends and attribute values are normalised as XML 1.0 does.
  */
-export function parseIoTraceXml(text, file) {
+export function parseIoTraceXml(source, file) {
+  // End-of-line handling (XML 1.0 section 2.11): CRLF and a lone CR become LF, in CDATA too; &#13; stays a CR.
+  const text = source.replace(/\r\n?/g, '\n');
   let i = 0;
   const lineAt = (position) => {
     let line = 1;
@@ -302,7 +307,7 @@ export function parseIoTraceXml(text, file) {
   const addText = (value, position) => {
     const top = stack[stack.length - 1];
     if (top !== undefined && XML_ELEMENTS[top.name].text) top.text += value;
-    else if (/\S/.test(value)) fail(top === undefined ? 'text outside <iotracelog>' : `text in <${top.name}>`, position);
+    else if (XML_NOT_S.test(value)) fail(top === undefined ? 'text outside <iotracelog>' : `text in <${top.name}>`, position);
   };
   const open = (name, attributes, position) => {
     const rule = Object.hasOwn(XML_ELEMENTS, name) ? XML_ELEMENTS[name] : null;
@@ -325,6 +330,8 @@ export function parseIoTraceXml(text, file) {
     const lt = text.indexOf('<', i);
     const end = lt === -1 ? text.length : lt;
     if (end > i) {
+      // Outside the root only S may stand, before any reference is decoded: &#32; there is not white space.
+      if (stack.length === 0 && XML_NOT_S.test(text.slice(i, end))) fail('text outside <iotracelog>', i + text.slice(i, end).search(XML_NOT_S));
       addText(unescape(text.slice(i, end), i), i);
       i = end;
       continue;
@@ -338,6 +345,7 @@ export function parseIoTraceXml(text, file) {
     } else if (text.startsWith('<![CDATA[', i)) {
       const closeAt = text.indexOf(']]>', i + 9);
       if (closeAt === -1) fail('a CDATA section that does not end');
+      if (stack.length === 0) fail('a CDATA section outside <iotracelog>');
       addText(text.slice(i + 9, closeAt), i);
       i = closeAt + 3;
     } else if (text.startsWith('<?', i)) {
@@ -369,7 +377,8 @@ export function parseIoTraceXml(text, file) {
         const a = XML_ATTRIBUTE.exec(text);
         if (a === null) break;
         if (Object.hasOwn(attributes, a[1])) fail(`<${name}> with two ${a[1]} attributes`);
-        attributes[a[1]] = unescape(a[2] ?? a[3], XML_ATTRIBUTE.lastIndex - 1 - (a[2] ?? a[3]).length);
+        // Attribute-value normalisation (XML 1.0 section 3.3.3): a literal tab or line end is a space; a reference is kept.
+        attributes[a[1]] = unescape((a[2] ?? a[3]).replace(/[\t\n]/g, ' '), XML_ATTRIBUTE.lastIndex - 1 - (a[2] ?? a[3]).length);
         p = XML_ATTRIBUTE.lastIndex;
       }
       XML_TAG_END.lastIndex = p;

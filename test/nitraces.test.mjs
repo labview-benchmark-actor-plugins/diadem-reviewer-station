@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, TRACE_KINDS } from '../src/convert.mjs';
 import { dettTextExport, ioTraceCsvExport, ioTraceXmlExport, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
-import { readTextExport } from '../src/text-exports.mjs';
+import { parseIoTraceXml, readTextExport } from '../src/text-exports.mjs';
 import { readTdms } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -203,6 +203,52 @@ test('the XML parser refuses a literal ]]>, a malformed comment and a malformed 
     const tdms = readTdms(readFileSync((await convert(s, { utcOffset: 0 })).tdmsPath));
     if (call !== null) assert.ok(values(tdms, 'VisaCalls', 'Call')[0].includes(call));
   }
+});
+
+test('the XML parser reads S, line ends and attribute values as XML 1.0 does, and refuses text or CDATA outside the root', async () => {
+  const s = await syntheticRun({ dett: false, iotrace: { format: 'xml', offsetMinutes: 0 } });
+  const good = ioTraceXmlExport(s.run.visaCalls);
+  const parse = (text) => parseIoTraceXml(text, 'invented-capture.xml');
+  const calls = parse(good);
+  assert.equal(calls.length, s.run.visaCalls.length);
+  assert.deepEqual(calls.map((c) => c.call), s.run.visaCalls.map((c) => c.call), 'the real-shaped export yields the same calls');
+  assert.deepEqual(parse(good.replace(/\r\n/g, '\n')), calls, 'LF line ends yield identical calls');
+  assert.deepEqual(parse(good.replace(/\r\n/g, '\r')), calls, 'lone CR line ends yield identical calls');
+
+  const inParameter = (value) => good.replace('<parameter name="&amp;param0">', `<parameter name="&amp;param0">${value}`);
+  assert.ok(parse(inParameter('a\r\nb\rc'))[0].call.includes('a\nb\nc'), 'CRLF and a lone CR become LF');
+  assert.ok(parse(inParameter('<![CDATA[d\r\ne\rf]]>'))[0].call.includes('d\ne\nf'), 'in CDATA too');
+  assert.ok(parse(inParameter('x&#13;y&#xD;z'))[0].call.includes('x\ry\rz'), 'a CR from a reference stays a CR');
+
+  const viWrite = (description) => good.replace('description="viWrite"', `description="${description}"`);
+  assert.ok(good.includes('description="viWrite"'));
+  const written = (text) => parse(text).map((c) => c.call).find((c) => /^vi\sWrite/.test(c));
+  assert.match(written(viWrite('vi\tWrite')), /^vi Write \(/, 'a literal tab in an attribute value is a space');
+  assert.match(written(viWrite('vi\r\nWrite')), /^vi Write \(/, 'a literal CRLF in an attribute value is one space');
+  assert.match(written(viWrite('vi&#9;Write')), /^vi\tWrite \(/, 'a tab from a reference stays a tab');
+  assert.match(written(viWrite('vi&#10;Write')), /^vi\nWrite \(/, 'a line feed from a reference stays a line feed');
+
+  const refused = [
+    [good.replace('<iotracelog> ', '<iotracelog\u00a0>'), /line 2: a malformed <iotracelog> tag/],
+    [good.replace('</iotracelog>', '<iotracelog\u00a0/>'), /a malformed <iotracelog> tag/],
+    [good.replace(' thread="', '\u00a0thread="'), /a malformed <call> tag/],
+    [good.replace('</input>', '</input\u00a0>'), /a malformed end tag/],
+    [good.replace('</iotracelog>', '</iotracelog>\u00a0'), /text outside <iotracelog>/],
+    [good.replace('<iotracelog> ', '&#32;<iotracelog> '), /line 2: text outside <iotracelog>/],
+    [good.replace('</iotracelog>', '</iotracelog>&#x9;'), /text outside <iotracelog>/],
+    [good.replace('<iotracelog> ', '<![CDATA[]]><iotracelog> '), /line 2: a CDATA section outside <iotracelog>/],
+    [good.replace('<iotracelog> ', '<![CDATA[ ]]><iotracelog> '), /line 2: a CDATA section outside <iotracelog>/],
+    [good.replace('</iotracelog>', '</iotracelog><![CDATA[x]]>'), /a CDATA section outside <iotracelog>/],
+  ];
+  for (const [text, pattern] of refused) assert.throws(() => parse(text), (error) => error instanceof ConvertRefusal && error.code === 'bad-export' && pattern.test(error.message), pattern.source);
+
+  // Line numbers count CRLF, LF and a lone CR as one line end each.
+  const unknown = good.replace('</input>', '<invented-element />\r\n\t\t</input>');
+  for (const text of [unknown, unknown.replace(/\r\n/g, '\n'), unknown.replace(/\r\n/g, '\r')]) {
+    assert.throws(() => parse(text), /invented-capture\.xml line 8: an element <invented-element>/);
+  }
+  await writeFile(join(s.nitraces, 'invented-capture.xml'), inParameter('a\r\nb'));
+  assert.ok(values(read(await convert(s, { utcOffset: 0 })), 'VisaCalls', 'Call').some((c) => c.includes('a\nb')));
 });
 
 test('a text export over the read limit is refused from its size with limit-input, naming it', async () => {
