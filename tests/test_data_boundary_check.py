@@ -154,6 +154,15 @@ class DataBoundaryCheckTest(unittest.TestCase):
                            f"| `{untracked}` | {VALID_LINK} | Not tracked |\n")
         self.assert_fails_naming(repo, APPROVED)
 
+    def test_paths_limits_the_scan_not_the_tracked_paths_that_masks_follow(self) -> None:
+        path = f"captures/{RUN_NAME}/notes.txt"
+        repo = self.make_repo({path: b"invented notes\n"})
+        self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
+        result = subprocess.run([sys.executable, "-B", str(TOOL), "--root", str(repo), "--paths", APPROVED],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("data-boundary: PASS: 1 files checked", result.stdout)
+
     def test_the_approval_list_never_waives_itself(self) -> None:
         repo = self.make_repo({})
         self.approve(repo, f"Captured in {RUN_NAME}.\n\n| `{APPROVED}` | {VALID_LINK} | Itself |\n")
@@ -416,6 +425,8 @@ class DataBoundaryCheckTest(unittest.TestCase):
             "leading whitespace": {".gitattributes": b" \t\r*.txt filter=unset\n"},
             "quoted pattern": {".gitattributes": b'"a b.txt" filter=unset\n'},
             "macro through a macro": {".gitattributes": b"[attr]a filter=unset\n[attr]b a\n*.txt b\n"},
+            "unset before a NUL": {".gitattributes": b"*.txt filter=unset\0ignored\n"},
+            "unspecified before a NUL": {".gitattributes": b"*.txt filter=unspecified\0x\n"},
         }
         for case, files in cases.items():
             with self.subTest(case=case):
@@ -429,8 +440,9 @@ class DataBoundaryCheckTest(unittest.TestCase):
 
     def test_a_sentinel_filter_name_in_a_gitattributes_comment_is_no_finding(self) -> None:
         path = "fixtures/resources.jsonl"
-        # git check-attr reports filter "unspecified" for all three: git reads each whole LF line as a comment.
-        for attributes in (b"# Avoid filter=unset\n", b"  \t# filter=unset\n", b"#x\rfilter=unset\n"):
+        # git check-attr reports no filter for each: a whole LF line is a comment, and nothing after a NUL is read.
+        for attributes in (b"# Avoid filter=unset\n", b"  \t# filter=unset\n", b"#x\rfilter=unset\n",
+                           b"*.txt -text\0\n*.txt filter=unset\n"):
             with self.subTest(attributes=attributes):
                 repo = self.make_repo({".gitattributes": attributes, "docs/notes.txt": b"clean\n",
                                        path: b'{"t": 0}\n'})

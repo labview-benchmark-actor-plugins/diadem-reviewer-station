@@ -82,9 +82,10 @@ BOMS = (
 def attribute_lines(data: bytes) -> list[bytes]:
     """Return a .gitattributes blob's non-comment lines as git's attr.c reads them.
 
-    git splits on LF only, skips leading space, tab, CR and LF, and ignores an empty line or one starting with "#".
+    git reads the blob as a C string, so nothing after its first NUL byte counts; it splits on LF only, skips leading
+    space, tab, CR and LF, and ignores an empty line or one starting with "#".
     """
-    lines = (line.lstrip(b" \t\r\n") for line in data.split(b"\n"))
+    lines = (line.lstrip(b" \t\r\n") for line in data.split(b"\0", 1)[0].split(b"\n"))
     return [line for line in lines if line and not line.startswith(b"#")]
 
 
@@ -404,7 +405,8 @@ def check(root: Path, paths: list[str], index: Index) -> tuple[list[str], int]:
         approved, unlinked, rows = set(), set(), {}
         if problem:
             findings.append(f"{APPROVED_PATH}: refused: {problem}; it waives nothing")
-    tracked = set(paths)
+    # Masks follow what is tracked, not which paths this run selects (--paths only limits what is scanned).
+    tracked = set(index.entries)
     # An approved row's path cell may hold a run folder name; it is masked only when that path is tracked.
     masks = {number: cell for number, (listed, cell) in rows.items() if listed in tracked}
     waived = 0
