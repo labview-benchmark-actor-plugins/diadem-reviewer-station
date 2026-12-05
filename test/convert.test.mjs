@@ -94,7 +94,7 @@ test('T-005.1: run.tdms holds the seven groups and drs_schema', async (t) => {
 test('T-005.2: every group but Uniform has float64 Time_s and timestamp Time as long as its channels, Time_s never decreasing', async () => {
   const { tdms } = await convertSynthetic();
   const expectedChannels = {
-    Frames: ['FrameIndex', 'Stream', 'Written', 'ArrivalTimed', 'Interval_s', 'Image'],
+    Frames: ['FrameIndex', 'Stream', 'Written', 'ArrivalTimed', 'Interval_s', 'Image', 'ShownRow', 'PrevWrittenRow', 'NextWrittenRow', 'Gap', 'DettCount', 'VisaCount', 'MarkerCount', 'FirstDettRow', 'FirstVisaRow', 'FirstMarkerRow'],
     Resources: ['CpuPct', 'RamMb', 'DiskPct', 'Disk0WriteMBs', 'Disk0ReadMBs', 'Disk1WriteMBs', 'Disk1ReadMBs', 'Counter_handles', 'Counter_threads'],
     Gpu: ['Gpu0UtilizationPct', 'Gpu0MemoryUsedMb', 'Gpu0PowerW', 'Gpu0TemperatureC', 'Gpu0MemoryTotalMb', 'Gpu1UtilizationPct'],
     DettEvents: ['Index', 'EventType', 'EvtSubType', 'ThreadID', 'CallChainID', 'CpuId', 'VI', 'Event', 'Details'],
@@ -114,6 +114,10 @@ test('T-005.2: every group but Uniform has float64 Time_s and timestamp Time as 
     const times = channels.get('Time_s').values;
     for (let i = 1; i < times.length; i += 1) assert.ok(times[i] >= times[i - 1], `${name} Time_s at ${i}`);
   }
+  assert.deepEqual([...tdms.groups.get('Frames').channels.keys()].slice(2), expectedChannels.Frames);
+  assert.equal(channelValues(tdms, 'Frames', 'ShownRow')[6], 6);
+  assert.equal(channelValues(tdms, 'Frames', 'DettCount')[6], -1);
+  assert.ok(Number.isFinite(tdms.groups.get('Frames').properties.interval_median_s));
   assert.deepEqual(channelValues(tdms, 'Resources', 'Disk0WriteMBs').length, 30);
   assert.equal(tdms.groups.get('Resources').channels.get('Disk0WriteMBs').properties.disk_name, 'Invented Disk 0');
   assert.equal(tdms.groups.get('Gpu').channels.get('Gpu1UtilizationPct').properties.gpu_name, 'Invented GPU Beta');
@@ -182,6 +186,10 @@ test('T-005.4: a run without traces, GPU or resources names them in absent_input
     assert.ok(Number.isNaN(group.properties.span_first_s), name);
   }
   assert.deepEqual([tdms.properties.dett_event_count, tdms.properties.visa_call_count], [0, 0]);
+  for (const name of ['DettCount', 'VisaCount']) {
+    assert.deepEqual(channelValues(tdms, 'Frames', name), channelValues(tdms, 'Frames', 'Written').map((written) => written ? 0 : -1));
+  }
+  for (const name of ['FirstDettRow', 'FirstVisaRow']) assert.ok(channelValues(tdms, 'Frames', name).every((row) => row === 0));
   const noFrames = await convertSynthetic({ frames: false });
   assert.equal(noFrames.tdms.properties.absent_inputs, 'frames.jsonl, dett-txt');
   assert.equal(noFrames.tdms.properties.frame_clock, '');
