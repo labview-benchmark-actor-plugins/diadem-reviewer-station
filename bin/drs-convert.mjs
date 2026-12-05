@@ -1,22 +1,25 @@
 #!/usr/bin/env node
-// drs-convert: the station converter (ADR-0002, ADR-0003). For now it only reads a DETT .det trace (#10);
-// converting a run folder comes with #11 to #14.
+// drs-convert: the station converter (ADR-0002, ADR-0003).
 //
+//   drs-convert <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>]
 //   drs-convert --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]
-//   drs-convert <runDir> <stationRoot> [options]          (not implemented yet)
 //
+// A run folder becomes <dir>/<run folder name>/run.tdms (layout diadem-reviewer-station/run@1); the run folder is
+// only read. The summary printed is JSON: the TDMS path, the row count per group and absent_inputs.
 // --read-det prints the trace's counts, first and last time and overflow state as JSON, never a name or path.
-// Exit codes: 0 done, 1 refused or not implemented, 2 usage error.
+// Exit codes: 0 done, 1 refused, 2 usage error.
 
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { summarizeDett } from '../vendor/lba-dett/dett-events.mjs';
-import { DETT_DEFAULT_MAX_MIB, DETT_DEFAULT_MAX_RECORDS, readDettFile } from '../src/dett.mjs';
+import { ConvertRefusal, convertRun } from '../src/convert.mjs';
+import { DETT_DEFAULT_MAX_MIB, DETT_DEFAULT_MAX_RECORDS, DettLimitError, readDettFile } from '../src/dett.mjs';
 
 const USAGE = `usage: drs-convert --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]
-       drs-convert <runDir> <stationRoot> [--dett-max-mib <n>] [--dett-max-records <n>]
+       drs-convert <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>]
 
+  --station-root <dir>     where <run folder name>/run.tdms is written (never inside captures\run-*)
   --read-det <file>        decode a DETT .det trace and print its summary
   --dett-max-mib <n>       the DETT reader's input limit in MiB (default ${DETT_DEFAULT_MAX_MIB})
   --dett-max-records <n>   the DETT reader's record limit (default ${DETT_DEFAULT_MAX_RECORDS})
@@ -33,7 +36,7 @@ function positiveNumber(text, option, integer) {
   return value;
 }
 
-/** Parse the command line into { help, readDet, positionals, dettMaxMib, dettMaxRecords }. Throws UsageError. */
+/** Parse the command line into { help, readDet, stationRoot, positionals, dettMaxMib, dettMaxRecords }. Throws UsageError. */
 export function parseCommandLine(argv) {
   let parsed;
   try {
@@ -44,6 +47,7 @@ export function parseCommandLine(argv) {
       options: {
         help: { type: 'boolean', short: 'h' },
         'read-det': { type: 'string' },
+        'station-root': { type: 'string' },
         'dett-max-mib': { type: 'string' },
         'dett-max-records': { type: 'string' },
       },
@@ -55,6 +59,7 @@ export function parseCommandLine(argv) {
   return {
     help: values.help === true,
     readDet: values['read-det'],
+    stationRoot: values['station-root'],
     positionals,
     dettMaxMib: positiveNumber(values['dett-max-mib'], '--dett-max-mib', false),
     dettMaxRecords: positiveNumber(values['dett-max-records'], '--dett-max-records', true),
@@ -65,10 +70,10 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
   let options;
   try {
     options = parseCommandLine(argv);
-    if (!options.help && options.readDet === undefined && options.positionals.length !== 2) {
-      throw new UsageError('give --read-det <trace.det>, or a run folder and a station root');
+    if (!options.help && options.readDet === undefined && (options.positionals.length !== 1 || options.stationRoot === undefined)) {
+      throw new UsageError('give a run folder and --station-root <dir>, or --read-det <trace.det>');
     }
-    if (options.readDet !== undefined && options.positionals.length > 0) {
+    if (options.readDet !== undefined && (options.positionals.length > 0 || options.stationRoot !== undefined)) {
       throw new UsageError('--read-det takes no run folder or station root');
     }
   } catch (error) {
@@ -81,8 +86,16 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
     return 0;
   }
   if (options.readDet === undefined) {
-    stderr.write('drs-convert: converting a run is not implemented yet (#11 to #14); only --read-det is.\n');
-    return 1;
+    try {
+      const result = await convertRun({ runDir: options.positionals[0], stationRoot: options.stationRoot, dettLimits: options });
+      const groups = Object.fromEntries(result.file.groups.map((g) => [g.name, g.channels.length > 0 ? g.channels[0].values.length : 0]));
+      stdout.write(`${JSON.stringify({ tdms: result.tdmsPath, bytes: result.bytes, groups, absent_inputs: result.file.properties.absent_inputs }, null, 1)}\n`);
+      return 0;
+    } catch (error) {
+      if (!(error instanceof ConvertRefusal || error instanceof DettLimitError)) throw error;
+      stderr.write(`drs-convert: ${error.message}\n`);
+      return 1;
+    }
   }
   try {
     const trace = await readDettFile(options.readDet, options);

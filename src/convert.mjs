@@ -1,0 +1,547 @@
+// The station converter (ADR-0002, ADR-0004, ADR-0009, ADR-0014): one LBA run folder and its traces become one
+// `<stationRoot>/run-<uuid>/run.tdms` in the layout `diadem-reviewer-station/run@1`.
+//
+// It reads the run folder and never writes to it (DRS-REQ-014). It refuses a station root inside a `captures/run-*`
+// folder or inside the run folder before it reads any input, and refuses a schema string it does not know.
+//
+// The DETT trace and the NI I/O Trace calls come from pluggable sources:
+//   - dett: async ({ runDir, nitracesDir, nitraceFiles }) => ({ trace, file } | null), where trace is what
+//     readDettTrace gives ({ isOverflowed, startIndex, messageCount, events: [{ index, eventType, evtSubType,
+//     threadID, callChainID, epochUs }] }). The default, detFileDettSource(), reads the one `.det` in `NITraces`.
+//   - visa: async (same context) => ({ calls, file } | null), each call { epochUs, durationS, statusCode, processId,
+//     threadId, call, type, statusName }. The default reads nothing yet: the NI I/O Trace exports come with #12.
+
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path';
+import { readDettFile } from './dett.mjs';
+import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
+
+export const RUN_SCHEMA = 'diadem-reviewer-station/run@1';
+export const RUN_FILE = 'run.tdms';
+export const NITRACES_DIR = 'NITraces';
+export const LBA_SCHEMAS = Object.freeze({
+  capture: 'labview-benchmark-actor/launch-capture@1',
+  ring: 'labview-benchmark-actor/capture-ring@1',
+  gpu: 'labview-benchmark-actor/gpu-series@v1',
+});
+export const FRAME_CLOCKS = Object.freeze(['recorder', 'arrival', 'recording']);
+/** LBA's run folder name (ext-v2.0.1:src/captureMarkers.ts:17). */
+export const RUN_DIRECTORY = /^run-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+/** GPU utilization lag per capture plane, in seconds (ext-v2.0.1:src/gpuSamples.ts:69-76). */
+export const GPU_UTILIZATION_LAG_S = Object.freeze({ WIN: { min: 0.45, max: 0.45 }, LINUX: { min: 0.18, max: 0.38 } });
+/** The names absent_inputs uses, in its order. */
+export const INPUT_NAMES = Object.freeze(['frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'dett-det', 'dett-txt', 'iotrace-export']);
+export const GROUP_NAMES = Object.freeze(['Frames', 'Resources', 'Gpu', 'DettEvents', 'VisaCalls', 'Markers', 'Uniform']);
+const GPU_FIELDS = Object.freeze([
+  ['utilizationPct', 'UtilizationPct', '%'],
+  ['memoryUsedMb', 'MemoryUsedMb', 'MiB'],
+  ['powerW', 'PowerW', 'W'],
+  ['temperatureC', 'TemperatureC', '°C'],
+  ['memoryTotalMb', 'MemoryTotalMb', 'MiB'],
+]);
+
+export class ConvertRefusal extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'ConvertRefusal';
+    this.code = code;
+  }
+}
+
+const refuse = (code, message) => {
+  throw new ConvertRefusal(code, message);
+};
+
+/** The default DETT source: the one `.det` in the run's `NITraces` folder, read with the reader limits of ADR-0003. */
+export function detFileDettSource(limits = {}) {
+  return async ({ nitracesDir, nitraceFiles }) => {
+    const dets = nitraceFiles.filter((name) => /\.det$/i.test(name));
+    if (dets.length === 0) return null;
+    if (dets.length > 1) refuse('two-traces', `${nitracesDir} holds two .det files: ${dets.join(', ')} (ADR-0014)`);
+    return { trace: await readDettFile(join(nitracesDir, dets[0]), limits), file: dets[0] };
+  };
+}
+
+/** A DETT source that gives an already decoded trace, or none when `trace` is null. */
+export function injectedDettSource(trace, file = 'injected') {
+  return async () => (trace ? { trace, file } : null);
+}
+
+/** The default NI I/O Trace source of this build: none. */
+export const noVisaSource = async () => null;
+
+/** A NI I/O Trace source that gives already parsed calls, or none when `calls` is null. */
+export function injectedVisaSource(calls, file = 'injected') {
+  return async () => (calls ? { calls, file } : null);
+}
+
+async function realpathOfExisting(path) {
+  let head = path;
+  const tail = [];
+  for (;;) {
+    try {
+      return join(await realpath(head), ...tail);
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      const parent = dirname(head);
+      if (parent === head) return path;
+      tail.unshift(basename(head));
+      head = parent;
+    }
+  }
+}
+
+function insideCapturesRun(path) {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  for (let i = 0; i + 1 < parts.length; i += 1) {
+    if (/^captures$/i.test(parts[i]) && /^run-/i.test(parts[i + 1])) return true;
+  }
+  return false;
+}
+
+const isWithin = (child, parent) => {
+  const rel = relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+};
+
+/**
+ * Check a station root before any input is read: refused inside a `captures/run-*` folder (ADR-0002), and inside
+ * the run folder (DRS-REQ-014), by the path as given and by its real path. Returns the absolute root.
+ */
+export async function checkStationRoot(stationRoot, runDir) {
+  if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
+  const absolute = resolve(stationRoot);
+  const real = await realpathOfExisting(absolute);
+  for (const path of new Set([absolute, real])) {
+    if (insideCapturesRun(path)) {
+      refuse('root-in-run', `the station root ${stationRoot} is inside a captures${'\\'}run-* folder; the converter never writes there (ADR-0002)`);
+    }
+  }
+  if (runDir !== undefined) {
+    const runReal = await realpathOfExisting(resolve(runDir));
+    if (isWithin(absolute, resolve(runDir)) || isWithin(real, runReal)) {
+      refuse('root-in-run', `the station root ${stationRoot} is inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
+    }
+  }
+  return absolute;
+}
+
+async function readText(file) {
+  try {
+    return await readFile(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function parseJson(textValue, name) {
+  try {
+    return JSON.parse(textValue);
+  } catch (error) {
+    return refuse('bad-json', `${name} is not JSON: ${error.message}`);
+  }
+}
+
+/** The records of a JSON-lines file; a cut-off last line (an interrupted capture) is skipped and counted. */
+function parseJsonLines(textValue, name) {
+  const lines = textValue.split(/\r?\n/);
+  let last = lines.length - 1;
+  while (last >= 0 && lines[last].trim() === '') last -= 1;
+  const records = [];
+  let partialLines = 0;
+  for (let i = 0; i <= last; i += 1) {
+    const line = lines[i].trim();
+    if (line === '') continue;
+    try {
+      records.push({ line: i + 1, value: JSON.parse(line) });
+    } catch {
+      if (i !== last) refuse('bad-json', `${name} line ${i + 1} is not JSON`);
+      partialLines += 1;
+    }
+  }
+  return { records, partialLines };
+}
+
+const finite = (value) => typeof value === 'number' && Number.isFinite(value);
+const numberOrNaN = (value) => (finite(value) ? value : Number.NaN);
+const fileName = (value) => (typeof value === 'string' ? value.split(/[\\/]/).pop() : '');
+
+/** Stable sort by a numeric or BigInt key: equal keys keep their source order (ADR-0002). */
+function stableByTime(rows, key) {
+  return rows
+    .map((row, position) => ({ row, position }))
+    .sort((a, b) => {
+      const x = key(a.row);
+      const y = key(b.row);
+      return x < y ? -1 : x > y ? 1 : a.position - b.position;
+    })
+    .map(({ row }) => row);
+}
+
+function msInstant(ms, startMs) {
+  return { timeS: (ms - startMs) / 1000, timeNs: unixMsToNs(ms), key: ms };
+}
+
+function usInstant(epochUs, t0Ns) {
+  if (typeof epochUs !== 'bigint') refuse('bad-input', 'a trace instant must be a BigInt of Unix microseconds');
+  const timeNs = epochUs * 1000n;
+  return { timeS: Number(timeNs - t0Ns) / 1e9, timeNs, key: epochUs };
+}
+
+const channel = (name, type, values, properties) => ({ name, type, values, ...(properties ? { properties } : {}) });
+
+/** A group with Time_s, Time and its value channels, all as long as its rows, and its span (DRS-REQ-013). */
+function timedGroup(name, rows, columns, properties = {}) {
+  const span = rows.length > 0 ? { first: rows[0].timeS, last: rows[rows.length - 1].timeS } : { first: Number.NaN, last: Number.NaN };
+  return {
+    name,
+    properties: { ...properties, span_first_s: span.first, span_last_s: span.last },
+    channels: [
+      channel('Time_s', 'float64', rows.map((r) => r.timeS), { unit_string: 's', description: 'seconds after t0_utc (ADR-0004)' }),
+      channel('Time', 'timestamp', rows.map((r) => r.timeNs), { description: 'the same instant in UTC' }),
+      ...columns.map((c) => channel(c.name, c.type, rows.map(c.get), c.properties)),
+    ],
+  };
+}
+
+function readCapture(textValue) {
+  const capture = parseJson(textValue, 'capture.json');
+  if (capture === null || typeof capture !== 'object') refuse('bad-input', 'capture.json is not a JSON object');
+  if (capture.schema !== LBA_SCHEMAS.capture) {
+    refuse('unknown-schema', `capture.json has schema ${JSON.stringify(capture.schema)}; the converter knows ${LBA_SCHEMAS.capture}`);
+  }
+  if (!finite(capture.startMs)) refuse('bad-input', 'capture.json has no finite startMs');
+  const meta = capture.meta && typeof capture.meta === 'object' ? capture.meta : {};
+  if (meta.frameClock !== undefined && !FRAME_CLOCKS.includes(meta.frameClock)) {
+    refuse('unknown-schema', `capture.json meta.frameClock ${JSON.stringify(meta.frameClock)} is not one of ${FRAME_CLOCKS.join(', ')}`);
+  }
+  if (capture.gpu && typeof capture.gpu === 'object' && capture.gpu.schema !== undefined && capture.gpu.schema !== LBA_SCHEMAS.gpu) {
+    refuse('unknown-schema', `capture.json gpu has schema ${JSON.stringify(capture.gpu.schema)}; the converter knows ${LBA_SCHEMAS.gpu}`);
+  }
+  return { capture, meta };
+}
+
+/** ArrivalTimed by capture.json meta (ADR-0004): 1 or 0 per frame, NaN when the capture names no frame clock. */
+function arrivalTimed(meta) {
+  if (meta.frameClock === 'arrival') {
+    const from = meta.frameClockFallbackFrame;
+    return finite(from) ? (frameIndex) => (frameIndex >= from ? 1 : 0) : () => 1;
+  }
+  if (meta.frameClock === 'recorder' || meta.frameClock === 'recording') return () => 0;
+  return () => Number.NaN;
+}
+
+function framesGroup(textValue, startMs, meta) {
+  const streams = [];
+  const rows = [];
+  let partialLines = 0;
+  if (textValue !== null) {
+    const parsed = parseJsonLines(textValue, 'frames.jsonl');
+    partialLines = parsed.partialLines;
+    for (const { line, value } of parsed.records) {
+      if (value === null || typeof value !== 'object') refuse('bad-input', `frames.jsonl line ${line} is not an object`);
+      if (value.record !== undefined) {
+        if (value.record !== 'stream') refuse('unknown-schema', `frames.jsonl line ${line} has record ${JSON.stringify(value.record)}; the converter knows "stream"`);
+        streams.push(value);
+        continue;
+      }
+      if (!Number.isSafeInteger(value.frameIndex) || !finite(value.epochMs)) {
+        refuse('bad-input', `frames.jsonl line ${line} is neither a stream header nor a frame packet with frameIndex and epochMs`);
+      }
+      rows.push({
+        ...msInstant(value.epochMs, startMs),
+        frameIndex: value.frameIndex,
+        stream: Number.isSafeInteger(value.stream) ? value.stream : -1,
+        written: value.written === true,
+        image: value.written === true ? fileName(value.file) : '',
+      });
+    }
+  }
+  const sorted = stableByTime(rows, (r) => r.key);
+  let previousWritten = null;
+  for (const row of sorted) {
+    row.intervalS = previousWritten === null ? Number.NaN : row.timeS - previousWritten;
+    if (row.written) previousWritten = row.timeS;
+  }
+  const arrival = arrivalTimed(meta);
+  const properties = {
+    frame_count: { type: 'int32', value: sorted.length },
+    written_count: { type: 'int32', value: sorted.filter((r) => r.written).length },
+    stream_count: { type: 'int32', value: streams.length },
+    partial_lines: { type: 'int32', value: partialLines },
+  };
+  for (const s of streams) {
+    properties[`stream_${s.stream}_format`] = `${s.width}x${s.height}, bit depth ${s.bitDepth}, colour type ${s.colourType}, interlace ${s.interlace}`;
+  }
+  return timedGroup('Frames', sorted, [
+    { name: 'FrameIndex', type: 'int32', get: (r) => r.frameIndex },
+    { name: 'Stream', type: 'int32', get: (r) => r.stream },
+    { name: 'Written', type: 'int32', get: (r) => (r.written ? 1 : 0) },
+    { name: 'ArrivalTimed', type: 'float64', get: (r) => arrival(r.frameIndex) },
+    { name: 'Interval_s', type: 'float64', get: (r) => r.intervalS, properties: { unit_string: 's' } },
+    { name: 'Image', type: 'string', get: (r) => r.image },
+  ], properties);
+}
+
+function resourcesGroup(textValue, startMs) {
+  const rows = [];
+  let partialLines = 0;
+  if (textValue !== null) {
+    const parsed = parseJsonLines(textValue, 'resources.jsonl');
+    partialLines = parsed.partialLines;
+    for (const { line, value } of parsed.records) {
+      let ms = value?.ms;
+      if (!finite(ms)) refuse('bad-input', `resources.jsonl line ${line} has no finite ms`);
+      // LBA reads a stamp of 1e15 or more as nanoseconds (ext-v2.0.1:src/captureAssemble.ts:24-28).
+      if (ms >= 1e15) ms = Math.round(ms / 1e6);
+      rows.push({ ...msInstant(ms, startMs), sample: value });
+    }
+  }
+  const sorted = stableByTime(rows, (r) => r.key);
+  const diskNames = [...new Set(sorted.flatMap((r) => (Array.isArray(r.sample.disks) ? r.sample.disks.filter((d) => d && d.name != null).map((d) => String(d.name)) : [])))].sort();
+  const counterKeys = [...new Set(sorted.flatMap((r) => (r.sample.counters && typeof r.sample.counters === 'object' ? Object.keys(r.sample.counters) : [])))].sort();
+  const disk = (r, name) => (Array.isArray(r.sample.disks) ? r.sample.disks.find((d) => d && String(d.name) === name) : undefined);
+  const columns = [
+    { name: 'CpuPct', type: 'float64', get: (r) => numberOrNaN(r.sample.cpuPct), properties: { unit_string: '%' } },
+    { name: 'RamMb', type: 'float64', get: (r) => numberOrNaN(r.sample.ramMb), properties: { unit_string: 'MB' } },
+    { name: 'DiskPct', type: 'float64', get: (r) => numberOrNaN(r.sample.diskPct), properties: { unit_string: '%' } },
+  ];
+  diskNames.forEach((name, n) => {
+    columns.push(
+      { name: `Disk${n}WriteMBs`, type: 'float64', get: (r) => numberOrNaN(disk(r, name)?.writeMBs), properties: { unit_string: 'MB/s', disk_name: name } },
+      { name: `Disk${n}ReadMBs`, type: 'float64', get: (r) => numberOrNaN(disk(r, name)?.readMBs), properties: { unit_string: 'MB/s', disk_name: name } },
+    );
+  });
+  for (const key of counterKeys) {
+    columns.push({ name: `Counter_${key}`, type: 'float64', get: (r) => numberOrNaN(r.sample.counters?.[key]), properties: { counter_key: key } });
+  }
+  return timedGroup('Resources', sorted, columns, {
+    sample_count: { type: 'int32', value: sorted.length },
+    partial_lines: { type: 'int32', value: partialLines },
+  });
+}
+
+function gpuGroup(headerText, samplesText, startMs, plane) {
+  let header = null;
+  if (headerText !== null) {
+    header = parseJson(headerText, 'gpu.json');
+    if (header?.schema !== LBA_SCHEMAS.gpu) refuse('unknown-schema', `gpu.json has schema ${JSON.stringify(header?.schema)}; the converter knows ${LBA_SCHEMAS.gpu}`);
+  }
+  const available = header === null ? samplesText !== null : header.available === true;
+  const rows = [];
+  let partialLines = 0;
+  if (available && samplesText !== null) {
+    const parsed = parseJsonLines(samplesText, 'gpu.jsonl');
+    partialLines = parsed.partialLines;
+    for (const { line, value } of parsed.records) {
+      if (!finite(value?.ms) || !Array.isArray(value.gpus)) refuse('bad-input', `gpu.jsonl line ${line} has no finite ms and gpus`);
+      rows.push({ ...msInstant(value.ms, startMs), gpus: value.gpus });
+    }
+  }
+  const sorted = stableByTime(rows, (r) => r.key);
+  const names = new Map((Array.isArray(header?.gpus) ? header.gpus : []).map((g) => [g.index, String(g.name ?? '')]));
+  const indices = [...new Set(sorted.flatMap((r) => r.gpus.map((g) => g?.index).filter(Number.isSafeInteger)))].sort((a, b) => a - b);
+  const columns = [];
+  for (const index of indices) {
+    const reading = (r) => r.gpus.find((g) => g?.index === index);
+    for (const [field, suffix, unit] of GPU_FIELDS) {
+      if (!sorted.some((r) => reading(r) && field in reading(r))) continue;
+      columns.push({
+        name: `Gpu${index}${suffix}`,
+        type: 'float64',
+        get: (r) => numberOrNaN(reading(r)?.[field]),
+        properties: { unit_string: unit, gpu_index: { type: 'int32', value: index }, gpu_name: names.get(index) ?? '' },
+      });
+    }
+  }
+  const lag = GPU_UTILIZATION_LAG_S[plane];
+  const group = timedGroup('Gpu', sorted, columns, {
+    sample_count: { type: 'int32', value: sorted.length },
+    partial_lines: { type: 'int32', value: partialLines },
+    gpu_available: available,
+    utilization_lag_s: lag ? lag.max : Number.NaN,
+    utilization_lag_min_s: lag ? lag.min : Number.NaN,
+    utilization_lag_max_s: lag ? lag.max : Number.NaN,
+  });
+  return { group, present: available && samplesText !== null };
+}
+
+function lateStart(rows, firstFrameS) {
+  return rows.length > 0 && rows[0].timeS > firstFrameS;
+}
+
+function dettGroup(source, t0Ns, firstFrameS) {
+  const trace = source?.trace;
+  const events = Array.isArray(trace?.events) ? trace.events : [];
+  const rows = stableByTime(events.map((e) => ({ ...usInstant(e.epochUs, t0Ns), event: e })), (r) => r.key);
+  const properties = {
+    event_count: { type: 'int32', value: rows.length },
+    late_start: lateStart(rows, firstFrameS),
+  };
+  if (typeof trace?.isOverflowed === 'boolean') properties.isOverflowed = trace.isOverflowed;
+  if (Number.isSafeInteger(trace?.startIndex)) properties.startIndex = { type: 'int32', value: trace.startIndex };
+  if (Number.isSafeInteger(trace?.messageCount)) properties.messageCount = { type: 'int32', value: trace.messageCount };
+  return timedGroup('DettEvents', rows, [
+    { name: 'Index', type: 'int32', get: (r) => r.event.index },
+    { name: 'EventType', type: 'int32', get: (r) => r.event.eventType },
+    { name: 'EvtSubType', type: 'int32', get: (r) => r.event.evtSubType },
+    { name: 'ThreadID', type: 'int64', get: (r) => r.event.threadID },
+    { name: 'CallChainID', type: 'int64', get: (r) => r.event.callChainID },
+    { name: 'CpuId', type: 'int32', get: (r) => (Number.isSafeInteger(r.event.cpuId) ? r.event.cpuId : -1), properties: { description: 'the CPU of the event; -1 when the trace does not give it' } },
+    { name: 'VI', type: 'string', get: (r) => (typeof r.event.vi === 'string' ? r.event.vi : '') },
+    { name: 'Event', type: 'string', get: (r) => (typeof r.event.event === 'string' ? r.event.event : '') },
+    { name: 'Details', type: 'string', get: (r) => (typeof r.event.details === 'string' ? r.event.details : '') },
+  ], properties);
+}
+
+function visaGroup(source, t0Ns, firstFrameS) {
+  const calls = Array.isArray(source?.calls) ? source.calls : [];
+  const rows = stableByTime(calls.map((c) => ({ ...usInstant(c.epochUs, t0Ns), call: c })), (r) => r.key);
+  const str = (value) => (typeof value === 'string' ? value : '');
+  const int = (value) => (Number.isSafeInteger(value) ? value : 0);
+  return timedGroup('VisaCalls', rows, [
+    { name: 'Duration_s', type: 'float64', get: (r) => numberOrNaN(r.call.durationS), properties: { unit_string: 's' } },
+    { name: 'StatusCode', type: 'int64', get: (r) => int(r.call.statusCode) },
+    { name: 'ProcessId', type: 'int64', get: (r) => int(r.call.processId) },
+    { name: 'ThreadId', type: 'int64', get: (r) => int(r.call.threadId) },
+    { name: 'Call', type: 'string', get: (r) => str(r.call.call) },
+    { name: 'Type', type: 'string', get: (r) => str(r.call.type) },
+    { name: 'StatusName', type: 'string', get: (r) => str(r.call.statusName) },
+  ], {
+    call_count: { type: 'int32', value: rows.length },
+    clock_assumed: 'host-local',
+    late_start: lateStart(rows, firstFrameS),
+  });
+}
+
+function markersGroup(capture, t0Ns) {
+  const markers = Array.isArray(capture.markers) ? capture.markers : [];
+  const rows = markers.map((m, i) => {
+    if (m === null || typeof m !== 'object' || !finite(m.instantMs)) refuse('bad-input', `capture.json markers[${i}] has no finite instantMs`);
+    const grab = m.imageGrab && typeof m.imageGrab === 'object' ? m.imageGrab : {};
+    const source = m.source && typeof m.source === 'object' ? m.source : {};
+    return {
+      timeS: m.instantMs / 1000,
+      timeNs: t0Ns + BigInt(Math.round(m.instantMs * 1e6)),
+      key: m.instantMs,
+      id: typeof m.id === 'string' ? m.id : '',
+      kind: typeof m.kind === 'string' ? m.kind : '',
+      label: typeof m.label === 'string' ? m.label : '',
+      frameIndex: numberOrNaN(m.frameIndex),
+      grabDeltaMs: numberOrNaN(grab.deltaMs),
+      grabAdmitted: typeof grab.admitted === 'boolean' ? (grab.admitted ? 1 : 0) : Number.NaN,
+      sourceKind: typeof source.kind === 'string' ? source.kind : '',
+      sourceSampleMs: numberOrNaN(source.sampleMs),
+    };
+  });
+  const sorted = stableByTime(rows, (r) => r.key);
+  return timedGroup('Markers', sorted, [
+    { name: 'Id', type: 'string', get: (r) => r.id },
+    { name: 'Kind', type: 'string', get: (r) => r.kind },
+    { name: 'Label', type: 'string', get: (r) => r.label },
+    { name: 'FrameIndex', type: 'float64', get: (r) => r.frameIndex },
+    { name: 'GrabDeltaMs', type: 'float64', get: (r) => r.grabDeltaMs, properties: { unit_string: 'ms' } },
+    { name: 'GrabAdmitted', type: 'float64', get: (r) => r.grabAdmitted },
+    { name: 'SourceKind', type: 'string', get: (r) => r.sourceKind },
+    { name: 'SourceSampleMs', type: 'float64', get: (r) => r.sourceSampleMs, properties: { unit_string: 'ms' } },
+  ], { marker_count: { type: 'int32', value: sorted.length } });
+}
+
+/**
+ * Convert one run folder. Returns { stationRunDir, tdmsPath, file } where file is what was encoded.
+ *
+ * @param {object} options
+ * @param {string} options.runDir the LBA run folder, named run-<uuid>
+ * @param {string} options.stationRoot the station root; the run goes to <stationRoot>/<run folder name>/run.tdms
+ * @param {Function} [options.dett] the DETT source (default detFileDettSource(dettLimits))
+ * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
+ * @param {Function} [options.visa] the NI I/O Trace source (default noVisaSource)
+ */
+export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource }) {
+  const root = await checkStationRoot(stationRoot, runDir);
+  const runPath = resolve(runDir);
+  const lbaRun = basename(runPath);
+  if (!RUN_DIRECTORY.test(lbaRun)) refuse('bad-run-folder', `${runDir} is not an LBA run folder (run-<uuid>)`);
+  const info = await stat(runPath).catch(() => null);
+  if (!info?.isDirectory()) refuse('bad-run-folder', `${runDir} is not a folder`);
+
+  const captureText = await readText(join(runPath, 'capture.json'));
+  if (captureText === null) refuse('bad-run-folder', `${runDir} has no capture.json`);
+  const { capture, meta } = readCapture(captureText);
+  const ringText = await readText(join(runPath, 'ring.json'));
+  if (ringText !== null) {
+    const ring = parseJson(ringText, 'ring.json');
+    if (ring?.schema !== LBA_SCHEMAS.ring) refuse('unknown-schema', `ring.json has schema ${JSON.stringify(ring?.schema)}; the converter knows ${LBA_SCHEMAS.ring}`);
+  }
+  const startMs = capture.startMs;
+  const t0Ns = unixMsToNs(startMs);
+  const absent = new Set();
+
+  const framesText = await readText(join(runPath, 'frames.jsonl'));
+  if (framesText === null) absent.add('frames.jsonl');
+  const frames = framesGroup(framesText, startMs, meta);
+  const resourcesText = await readText(join(runPath, 'resources.jsonl'));
+  if (resourcesText === null) absent.add('resources.jsonl');
+  const resources = resourcesGroup(resourcesText, startMs);
+  const plane = typeof capture.plane === 'string' ? capture.plane : meta.plane;
+  const gpu = gpuGroup(await readText(join(runPath, 'gpu.json')), await readText(join(runPath, 'gpu.jsonl')), startMs, plane);
+  if (!gpu.present) absent.add('gpu.jsonl');
+
+  const nitracesDir = join(runPath, NITRACES_DIR);
+  const nitraceFiles = existsSync(nitracesDir) ? (await readdir(nitracesDir, { withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name) : [];
+  const context = { runDir: runPath, nitracesDir, nitraceFiles };
+  const dettSource = await (dett ?? detFileDettSource(dettLimits))(context);
+  if (dettSource === null) absent.add('dett-det');
+  if (!nitraceFiles.some((name) => /\.txt$/i.test(name))) absent.add('dett-txt');
+  const visaSource = await visa(context);
+  if (visaSource === null) absent.add('iotrace-export');
+
+  const firstFrameS = frames.channels[0].values.length > 0 ? frames.channels[0].values[0] : 0;
+  const dettEvents = dettGroup(dettSource, t0Ns, firstFrameS);
+  const visaCalls = visaGroup(visaSource, t0Ns, firstFrameS);
+  const markers = markersGroup(capture, t0Ns);
+  const uniform = { name: 'Uniform', properties: {}, channels: [] };
+  const groups = [frames, resources, gpu.group, dettEvents, visaCalls, markers, uniform];
+
+  const frameSpan = frames.properties.span_last_s - frames.properties.span_first_s;
+  const count = (group) => ({ type: 'int32', value: group.channels[0].values.length });
+  const file = {
+    properties: {
+      name: lbaRun,
+      drs_schema: RUN_SCHEMA,
+      lba_run: lbaRun,
+      lba_run_dir: runPath,
+      t0_utc: { type: 'timestamp', value: t0Ns },
+      t0_unix_ms: startMs,
+      utc_offset_minutes: Number.NaN,
+      utc_offset_source: 'none',
+      reference_clock: 'DETT',
+      frame_clock: typeof meta.frameClock === 'string' ? meta.frameClock : '',
+      absent_inputs: INPUT_NAMES.filter((n) => absent.has(n)).join(', '),
+      duration_s: Number.isFinite(frameSpan) ? frameSpan : finite(capture.durationMs) ? capture.durationMs / 1000 : Number.NaN,
+      frame_count: count(frames),
+      dett_event_count: count(dettEvents),
+      visa_call_count: count(visaCalls),
+      marker_count: count(markers),
+      workload: typeof capture.workload === 'string' ? capture.workload : '',
+      plane: typeof plane === 'string' ? plane : '',
+      source: typeof capture.source === 'string' ? capture.source : '',
+    },
+    groups,
+  };
+  const bytes = encodeTdms(file);
+
+  const stationRunDir = join(root, lbaRun);
+  await mkdir(stationRunDir, { recursive: true });
+  const tdmsPath = join(stationRunDir, RUN_FILE);
+  const staging = `${tdmsPath}.${process.pid}.tmp`;
+  try {
+    await writeFile(staging, bytes);
+    await rename(staging, tdmsPath);
+  } finally {
+    await rm(staging, { force: true });
+  }
+  return { stationRunDir, tdmsPath, bytes: bytes.length, file };
+}

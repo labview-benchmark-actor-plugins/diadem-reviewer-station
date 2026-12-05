@@ -7,7 +7,8 @@ and Vibration Toolkit.
 
 **Status:** design, and the first part of the converter. The design pass is
 [#1](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/1); the converter reads DETT
-`.det` traces (#10) and converts no run yet.
+`.det` traces (#10) and converts a run folder to `run.tdms` (#11). The DETT `.txt` join and NI I/O Trace exports
+(#12), the station markers (#13) and the `Uniform` waveforms (#14) come next.
 
 ## Converter
 
@@ -15,13 +16,33 @@ The converter is a Node.js command-line program that needs no NI software
 ([ADR-0003](docs/architecture/adr/ADR-0003-converter-in-node-reusing-lba-dett-reader.md),
 [ADR-0013](docs/architecture/adr/ADR-0013-where-it-runs.md)). It has no runtime dependencies and needs Node.js 24 or
 later, as CI runs.
-- `bin/drs-convert.mjs`: the CLI. For now it only decodes a `.det` and prints its counts, times and overflow state:
-  `node bin/drs-convert.mjs --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]`. Converting a run
-  folder comes with #11 to #14.
+- `bin/drs-convert.mjs`: the CLI.
+  - `node bin/drs-convert.mjs <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>]`
+    converts an LBA run folder (`captures\run-<uuid>`) to `<dir>\run-<uuid>\run.tdms` in the layout
+    `diadem-reviewer-station/run@1`
+    ([ADR-0002](docs/architecture/adr/ADR-0002-convert-inputs-to-station-tdms.md)) and prints the file, the rows
+    per group and `absent_inputs` as JSON. It only reads the run folder; it refuses a station root inside a
+    `captures\run-*` folder before it reads anything, and refuses an LBA schema string it does not know. The DETT
+    trace is the one `.det` in the run's `NITraces` folder.
+  - `node bin/drs-convert.mjs --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]` decodes a `.det`
+    and prints its counts, times and overflow state.
+  - Exit codes: 0 done, 1 refused, 2 usage error.
+- `src/convert.mjs`: the converter. Every group but `Uniform` has `Time_s`, seconds after `capture.json` `startMs`,
+  and `Time`, the same instant in UTC
+  ([ADR-0004](docs/architecture/adr/ADR-0004-dett-reference-time-base.md)). The root property `absent_inputs` names,
+  from `frames.jsonl`, `resources.jsonl`, `gpu.jsonl`, `dett-det`, `dett-txt` and `iotrace-export`, each input the
+  run did not have.
+- `src/tdms-writer.mjs`: a TDMS 2.0 writer in one segment, with no dependencies.
+- `src/synthetic-run.mjs`: the synthetic run generator of
+  [ADR-0015](docs/architecture/adr/ADR-0015-fixtures-and-data-boundary.md): an LBA run folder with
+  invented content, written by the tests at test time and never committed.
 - `src/dett.mjs`: the DETT reader, with the limits 256 MiB and 8,000,000 records unless the options set others.
 - `vendor/lba-dett/`: LBA's reader, vendored unchanged; see its [`VENDORED.md`](vendor/lba-dett/VENDORED.md).
 
-`npm test` runs the tests with `node:test`. T-006 fetches LBA's public trace and its expected decode from GitHub at
+`npm test` runs the tests with `node:test`. They read each `run.tdms` back with their own TDMS reader
+(`test/helpers/tdms-read.mjs`). When a Python with `npTDMS` is found (`DRS_NPTDMS_PYTHON`, else `python3` or
+`python`), one more test checks the file with npTDMS; otherwise it is skipped, and CI installs no Python packages for
+it. T-006 fetches LBA's public trace and its expected decode from GitHub at
 test time, from `ext-v2.0.1` pinned by its commit, so it needs network access; the trace is never committed
 (ADR-0015). To run offline, put `dett-1.6.7.det` and `dett-1.6.7.expected.json` from LBA's
 `experiments/dett-timing/fixtures/` in a folder outside the repository and set `DRS_LBA_FIXTURES` to it; the SHA-256

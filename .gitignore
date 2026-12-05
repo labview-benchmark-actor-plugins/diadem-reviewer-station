@@ -3,3 +3,5 @@ __pycache__/
 node_modules/
 # Scratch folder of the CLI tests; removed after each run.
 test/.work/
+# Scratch folders of the converter tests (synthetic runs, run.tdms); each is removed after its test file.
+test/.runs/
