@@ -459,10 +459,10 @@ function markersGroup(capture, t0Ns) {
 }
 
 // Windows refuses a rename onto a file that another rename is replacing at that moment; that is transient.
-async function renameReplacing(from, to) {
+async function renameReplacing(from, to, renameFile = rename) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await rename(from, to);
+      return await renameFile(from, to);
     } catch (error) {
       if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
       await new Promise((done) => setTimeout(done, 10 + attempt * 10));
@@ -479,8 +479,9 @@ async function renameReplacing(from, to) {
  * @param {Function} [options.dett] the DETT source (default detFileDettSource(dettLimits))
  * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
  * @param {Function} [options.visa] the NI I/O Trace source (default noVisaSource)
+ * @param {object} [options.fs] replaces node:fs/promises' writeFile and rename for the output in tests
  */
-export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource }) {
+export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, fs = { writeFile, rename } }) {
   const root = await checkStationRoot(stationRoot, runDir);
   const runPath = resolve(runDir);
   const lbaRun = basename(runPath);
@@ -560,14 +561,13 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   await checkStationRoot(stationRoot, runDir);
   const tdmsPath = join(stationRunDir, RUN_FILE);
   const staging = `${tdmsPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
-  let staged = false;
   try {
-    await writeFile(staging, bytes, { flag: 'wx' });
-    staged = true;
-    await renameReplacing(staging, tdmsPath);
-    staged = false;
-  } finally {
-    if (staged) await rm(staging, { force: true });
+    await fs.writeFile(staging, bytes, { flag: 'wx' });
+    await renameReplacing(staging, tdmsPath, fs.rename);
+  } catch (error) {
+    // EEXIST from the exclusive create means the file is someone else's; any later failure leaves ours behind.
+    if (error?.code !== 'EEXIST') await rm(staging, { force: true });
+    throw error;
   }
   return { stationRunDir, tdmsPath, bytes: bytes.length, file };
 }
