@@ -15,6 +15,8 @@ A row waives one file and has three cells:
    link. A row without such a link waives nothing.
 3. **Description**: what the file is and how it was derived (truncated, times shifted, names replaced).
 
+This file must be UTF-8 text with no NUL byte; otherwise the check refuses it and it waives nothing.
+
 For example:
 
 ```markdown

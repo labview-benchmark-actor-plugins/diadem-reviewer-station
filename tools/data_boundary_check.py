@@ -6,8 +6,11 @@ lists its exact path with the link of its approval item on ecosystem discussion 
 
 - a file of a refused kind: .det, .nitrace, .tdms, .tdms_index, .png, .jsonl,
   or a file named capture.json or ring.json;
-- a path, or a text file's content, holding a full LBA run folder name:
-  ``run-`` followed by a UUID (8-4-4-4-12 hex digits, any case).
+- a path, or a file's content, holding a full LBA run folder name:
+  ``run-`` followed by a UUID (8-4-4-4-12 hex digits, any case). Content is read
+  as text by its byte order mark or as UTF-8; content with no mark is also
+  searched as raw bytes and as UTF-16 and UTF-32 text, so a NUL byte hides nothing.
+  test/fixtures/APPROVED.md itself must be UTF-8 text with no NUL byte.
 
 Exit 0 with a one-line summary when clean; exit 1 with one line per finding;
 exit 2 when the tracked files cannot be listed. Python standard library only.
@@ -33,7 +36,8 @@ APPROVAL_LINK = re.compile(
 )
 URL = re.compile(r"https?://[^\s<>()\[\]]+")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
-BINARY_PROBE_BYTES = 8192
+RUN_UUID_BYTES = re.compile(RUN_UUID.pattern.encode("ascii"), re.IGNORECASE)
+UNMARKED_ENCODINGS = ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be")
 # UTF-32 comes first: the UTF-32 LE mark begins with the UTF-16 LE mark.
 BOMS = (
     (codecs.BOM_UTF32_LE, "utf-32-le"),
@@ -76,8 +80,11 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
     file = root / APPROVED_PATH
     if not file.is_file():
         return approved, unlinked, rows
+    text = plain_utf8(file.read_bytes())
+    if text is None:
+        return approved, unlinked, rows  # refused by its content scan; it waives nothing
     fence: str | None = None
-    for number, line in enumerate(file.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+    for number, line in enumerate(text.splitlines(), 1):
         marker = FENCE.match(line)
         if fence is None and marker:
             fence = marker.group(1)
@@ -107,18 +114,33 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
     return approved, unlinked, rows
 
 
-def decode_text(data: bytes) -> str | None:
-    """Decode text by its byte order mark, else as UTF-8; return None for binary data."""
+def plain_utf8(data: bytes) -> str | None:
+    """Return data as text if it is strict UTF-8 with no NUL byte, else None."""
+    if b"\0" in data:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def decode_text(data: bytes) -> tuple[str, bool]:
+    """Decode by the byte order mark, else as UTF-8; return (text, whether a mark was found)."""
     for bom, encoding in BOMS:
         if data.startswith(bom):
-            return data[len(bom):].decode(encoding, "replace")
-    if b"\0" in data[:BINARY_PROBE_BYTES]:
-        return None
-    return data.decode("utf-8", "replace")
+            return data[len(bom):].decode(encoding, "replace"), True
+    return data.decode("utf-8", "replace"), False
+
+
+def hidden_run_name(data: bytes) -> bool:
+    """Search bytes with no byte order mark as raw bytes and as UTF-16 and UTF-32 text without a mark."""
+    if RUN_UUID_BYTES.search(data):
+        return True
+    return any(RUN_UUID.search(data.decode(encoding, "ignore")) for encoding in UNMARKED_ENCODINGS)
 
 
 def content_findings(root: Path, path: str, masks: dict[int, str]) -> list[str]:
-    """Scan a text file for run folder names; masks maps a line number to a text to blank out on that line."""
+    """Scan a file's content for run folder names; masks maps a line number to a text to blank out on that line."""
     file = root / path
     if not file.is_file():
         return []
@@ -126,17 +148,23 @@ def content_findings(root: Path, path: str, masks: dict[int, str]) -> list[str]:
         data = file.read_bytes()
     except OSError as error:
         return [f"{path}: cannot be read ({error.strerror})"]
-    text = decode_text(data)
-    if text is None:
-        return []  # binary: only its kind and path are checked
+    if path == APPROVED_PATH:
+        text = plain_utf8(data)
+        if text is None:
+            return [f"{path}: refused: the approval list must be UTF-8 text with no NUL byte"]
+        marked = True  # plain UTF-8: the line scan below sees all of it
+    else:
+        text, marked = decode_text(data)
     lines = [
         str(number)
         for number, line in enumerate(text.splitlines(), 1)
         if RUN_UUID.search(line.replace(masks[number], "", 1) if number in masks else line)
     ]
-    if not lines:
-        return []
-    return [f"{path}: text holds a run folder name with a UUID (line {', '.join(lines)})"]
+    if lines:
+        return [f"{path}: text holds a run folder name with a UUID (line {', '.join(lines)})"]
+    if not marked and hidden_run_name(data):
+        return [f"{path}: content holds a run folder name with a UUID (raw bytes or UTF-16/UTF-32 text)"]
+    return []
 
 
 def check(root: Path, paths: list[str]) -> tuple[list[str], int]:

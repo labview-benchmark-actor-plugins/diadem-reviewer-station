@@ -160,12 +160,41 @@ class DataBoundaryCheckTest(unittest.TestCase):
                 self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
                 self.assert_passes(repo)
 
-    def test_a_short_run_name_and_binary_content_pass(self) -> None:
+    def test_a_short_run_name_passes(self) -> None:
         repo = self.make_repo({
             "docs/adr.md": b"The canonical capture run-a79502ec holds all of these kinds.\n",
-            "assets/blob.bin": b"\x00\x01" + RUN_NAME.encode(),
+            "assets/blob.bin": b"\x00\x01\xff\xfe" + b"run-a79502ec" + bytes(range(256)),
         })
         self.assert_passes(repo)
+
+    def test_a_nul_byte_does_not_hide_a_run_name(self) -> None:
+        cases = {
+            "docs/stray-nul.md": b"\0notes\n" + RUN_NAME.encode() + b"\n",
+            "assets/blob.bin": b"\x00\x01" + RUN_NAME.encode(),
+            "exports/utf-16le-no-bom.txt": f"Captured in {RUN_NAME}.\n".encode("utf-16-le"),
+            "exports/utf-16be-no-bom.txt": f"Captured in {RUN_NAME}.\n".encode("utf-16-be"),
+            "exports/utf-32le-no-bom.txt": f"Captured in {RUN_NAME}.\n".encode("utf-32-le"),
+            "exports/utf-32be-no-bom.txt": f"Captured in {RUN_NAME}.\n".encode("utf-32-be"),
+        }
+        for path, data in cases.items():
+            with self.subTest(path=path):
+                repo = self.make_repo({path: data})
+                self.assert_fails_naming(repo, path)
+                self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
+                self.assert_passes(repo)
+
+    def test_an_approval_list_with_a_nul_byte_is_refused(self) -> None:
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        rows = f"| `{path}` | {VALID_LINK} | Invented test data |\n"
+        for data in ((APPROVED_HEADER + rows + f"\0{RUN_NAME}\n").encode(),
+                     (APPROVED_HEADER + rows).encode() + b"\xff\n"):
+            with self.subTest(data=data[-40:]):
+                self.commit(repo, {APPROVED: data}, "approval list")
+                result = run_check(repo)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"FAIL: {APPROVED}: refused: ", result.stdout)
+                self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
 
     def test_the_repository_passes(self) -> None:
         result = run_check(REPO)
