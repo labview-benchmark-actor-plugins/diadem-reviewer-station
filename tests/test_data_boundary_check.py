@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import subprocess
 import sys
 import tempfile
@@ -141,6 +142,23 @@ class DataBoundaryCheckTest(unittest.TestCase):
             with self.subTest(fenced=fenced):
                 self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + fenced).encode()}, "example")
                 self.assert_fails_naming(repo, path)
+
+    def test_text_with_a_byte_order_mark_is_scanned(self) -> None:
+        text = f"Captured in {RUN_NAME}.\n"
+        encodings = {
+            "utf-8-sig": text.encode("utf-8-sig"),
+            "utf-16-le": codecs.BOM_UTF16_LE + text.encode("utf-16-le"),
+            "utf-16-be": codecs.BOM_UTF16_BE + text.encode("utf-16-be"),
+            "utf-32-le": codecs.BOM_UTF32_LE + text.encode("utf-32-le"),
+            "utf-32-be": codecs.BOM_UTF32_BE + text.encode("utf-32-be"),
+        }
+        for encoding, data in encodings.items():
+            with self.subTest(encoding=encoding):
+                path = f"exports/notes-{encoding}.txt"
+                repo = self.make_repo({path: data})
+                self.assert_fails_naming(repo, path)
+                self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
+                self.assert_passes(repo)
 
     def test_a_short_run_name_and_binary_content_pass(self) -> None:
         repo = self.make_repo({

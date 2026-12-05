@@ -16,6 +16,7 @@ exit 2 when the tracked files cannot be listed. Python standard library only.
 from __future__ import annotations
 
 import argparse
+import codecs
 import re
 import subprocess
 import sys
@@ -33,6 +34,14 @@ APPROVAL_LINK = re.compile(
 URL = re.compile(r"https?://[^\s<>()\[\]]+")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 BINARY_PROBE_BYTES = 8192
+# UTF-32 comes first: the UTF-32 LE mark begins with the UTF-16 LE mark.
+BOMS = (
+    (codecs.BOM_UTF32_LE, "utf-32-le"),
+    (codecs.BOM_UTF32_BE, "utf-32-be"),
+    (codecs.BOM_UTF8, "utf-8"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
+)
 
 
 def tracked_files(root: Path) -> list[str]:
@@ -98,6 +107,16 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
     return approved, unlinked, rows
 
 
+def decode_text(data: bytes) -> str | None:
+    """Decode text by its byte order mark, else as UTF-8; return None for binary data."""
+    for bom, encoding in BOMS:
+        if data.startswith(bom):
+            return data[len(bom):].decode(encoding, "replace")
+    if b"\0" in data[:BINARY_PROBE_BYTES]:
+        return None
+    return data.decode("utf-8", "replace")
+
+
 def content_findings(root: Path, path: str, masks: dict[int, str]) -> list[str]:
     """Scan a text file for run folder names; masks maps a line number to a text to blank out on that line."""
     file = root / path
@@ -107,11 +126,12 @@ def content_findings(root: Path, path: str, masks: dict[int, str]) -> list[str]:
         data = file.read_bytes()
     except OSError as error:
         return [f"{path}: cannot be read ({error.strerror})"]
-    if b"\0" in data[:BINARY_PROBE_BYTES]:
+    text = decode_text(data)
+    if text is None:
         return []  # binary: only its kind and path are checked
     lines = [
         str(number)
-        for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1)
+        for number, line in enumerate(text.splitlines(), 1)
         if RUN_UUID.search(line.replace(masks[number], "", 1) if number in masks else line)
     ]
     if not lines:
