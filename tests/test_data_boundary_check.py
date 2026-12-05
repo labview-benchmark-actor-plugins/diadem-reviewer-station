@@ -410,6 +410,12 @@ class DataBoundaryCheckTest(unittest.TestCase):
             "nested": {"docs/.gitattributes": b"*.txt filter=unset\n"},
             "CR separator": {".gitattributes": b"*.txt\rfilter=unset\n"},
             "CR separator in a macro": {".gitattributes": b"[attr]m\rfilter=unspecified\n*.txt m\n"},
+            "CRLF": {".gitattributes": b"*.txt filter=unset\r\n"},
+            "two CRs": {".gitattributes": b"*.txt\r\rfilter=unset\n"},
+            "no trailing newline": {".gitattributes": b"*.txt filter=unspecified"},
+            "leading whitespace": {".gitattributes": b" \t\r*.txt filter=unset\n"},
+            "quoted pattern": {".gitattributes": b'"a b.txt" filter=unset\n'},
+            "macro through a macro": {".gitattributes": b"[attr]a filter=unset\n[attr]b a\n*.txt b\n"},
         }
         for case, files in cases.items():
             with self.subTest(case=case):
@@ -420,6 +426,16 @@ class DataBoundaryCheckTest(unittest.TestCase):
                 self.assertIn("filter driver name is ambiguous with git's sentinels", result.stdout)
                 self.assertIn(f"FAIL: {APPROVED}: refused: ", result.stdout)
                 self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
+
+    def test_a_sentinel_filter_name_in_a_gitattributes_comment_is_no_finding(self) -> None:
+        path = "fixtures/resources.jsonl"
+        # git check-attr reports filter "unspecified" for all three: git reads each whole LF line as a comment.
+        for attributes in (b"# Avoid filter=unset\n", b"  \t# filter=unset\n", b"#x\rfilter=unset\n"):
+            with self.subTest(attributes=attributes):
+                repo = self.make_repo({".gitattributes": attributes, "docs/notes.txt": b"clean\n",
+                                       path: b'{"t": 0}\n'})
+                self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
+                self.assert_passes(repo)
 
     def test_an_approval_never_waives_content_that_was_not_scanned(self) -> None:
         pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 4096\n"

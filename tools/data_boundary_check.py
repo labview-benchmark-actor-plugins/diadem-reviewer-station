@@ -58,8 +58,8 @@ SYMLINK_MODE = "120000"
 GITLINK_MODE = "160000"
 REGULAR_MODE = "100644"
 LFS_POINTER = b"version https://git-lfs.github.com/spec/"
-# check-attr prints values verbatim, so these driver names would read as "no filter"; matched in any token position
-# of the raw blob (git separates attributes by space, tab and CR as well as LF), never on split lines.
+# check-attr prints values verbatim, so these driver names would read as "no filter". Matched in any token position of
+# a non-comment line: git separates attributes by space, tab and CR as well as LF.
 AMBIGUOUS_FILTER = re.compile(rb"(?<![^ \t\r\n])filter=(unset|unspecified)(?![^ \t\r\n])")
 LINE_END = re.compile(r"\r\n|\r|\n")
 # APPROVED.md must be printable ASCII, tab, CR or LF: no control, line separator or Unicode space can shape it.
@@ -77,6 +77,15 @@ BOMS = (
     (codecs.BOM_UTF16_LE, "utf-16-le"),
     (codecs.BOM_UTF16_BE, "utf-16-be"),
 )
+
+
+def attribute_lines(data: bytes) -> list[bytes]:
+    """Return a .gitattributes blob's non-comment lines as git's attr.c reads them.
+
+    git splits on LF only, skips leading space, tab, CR and LF, and ignores an empty line or one starting with "#".
+    """
+    lines = (line.lstrip(b" \t\r\n") for line in data.split(b"\n"))
+    return [line for line in lines if line and not line.startswith(b"#")]
 
 
 def git(root: Path, *args: str) -> bytes:
@@ -98,7 +107,8 @@ class Index:
             f"{path}: refused: filter driver name is ambiguous with git's sentinels (filter={match.group(1).decode()})"
             for path, stages in self.entries.items() if path.rsplit("/", 1)[-1] == ".gitattributes"
             for _, data in stages if data
-            for match in AMBIGUOUS_FILTER.finditer(data)
+            for line in attribute_lines(data)
+            for match in AMBIGUOUS_FILTER.finditer(line)
         ]
         self.ambiguous = list(dict.fromkeys(self.ambiguous))
 
