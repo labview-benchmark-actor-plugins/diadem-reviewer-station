@@ -18,9 +18,9 @@ DRS-REQ-001 to DRS-REQ-004 hold the repository standard that every ecosystem
 member meets
 ([#2](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/2),
 ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
-(ADR-0002 to ADR-0015). DRS-REQ-018 to DRS-REQ-022 hold the station's part of the
+(ADR-0002 to ADR-0015). DRS-REQ-018 to DRS-REQ-023 hold the station's part of the
 ecosystem's DIAdem adoption, under the operator's grant G25 (ADR-0017,
-ADR-0018). DRS-REQ-017 is reserved by
+ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
 [#28](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/28).
 
 ---
@@ -139,7 +139,7 @@ ADR-0018). DRS-REQ-017 is reserved by
 - Statement: The converter shall put every LBA marker, DETT user-defined event and station marker of a run into the `Markers` group at its instant on the shared time axis.
 - Rationale: A tag set in LBA, in the traced VI or in DIAdem becomes one kind of event for the cursor and every search (ADR-0008).
 - Acceptance Criteria:
-  1. A synthetic `capture.json` with a user marker, an agent cue and a GPU-edge cue gives one row each, in time order, at `Time_s` = `instantMs` / 1000, with ADR-0008's fields (empty or NaN when missing).
+  1. A synthetic `capture.json` with a user marker, an agent cue and a GPU-edge cue gives one row each, in time order, at `Time_s` within 1e-9 s of `instantMs` / 1000 (ADR-0019, decision 3, computes it from the instant's integer nanoseconds), with ADR-0008's fields (empty or NaN when missing).
   2. Each DETT User Defined event gives a row of kind `dett-user-event` at its DETT time, with its details text as the label.
   3. Each entry of `markers.station.json` in the station's run folder gives a row of kind `station-marker` at its `instantMs`, and a second conversion gives the same rows.
 - Verification: Test (T-010).
@@ -269,3 +269,16 @@ ADR-0018). DRS-REQ-017 is reserved by
   2. It exits 0 only after DIAdem reports the sheet built. Otherwise it exits with a documented non-zero code and prints one line that names the cause and a fix hint. The causes are those of DRS-REQ-018, criterion 2, with a refused snapshot in place of a failed conversion of a run.
   3. With DIAdem stubbed, each cause of criterion 2 gives its code and its line, and the snapshot file stays unchanged.
 - Verification: Test (T-022).
+
+### DRS-REQ-023: Frame correlator
+
+- Status: Proposed
+- Statement: The review layout shall act as the frame correlator of a LabVIEW-launch capture. On one cursor it shall offer every capability of LBA's frame correlator, and the extensions of ADR-0019.
+- Rationale: The operator's acceptance test for the DIAdem adoption (grant G25) is a DIAdem-based LabVIEW frame correlator with extended capabilities (#35). The station already shows the frame at the cursor (DRS-REQ-015); this requirement makes it a full correlator (ADR-0019).
+- Acceptance Criteria:
+  1. On the laptop, for a converted synthetic run with a gap, an unwritten frame, two markers, DETT events of two types and NI I/O Trace calls, each parity capability P1 to P7 of ADR-0019 gives its known answer.
+  2. On the same run, each extension E1 to E5 of ADR-0019 gives its known answer.
+  3. The `Frames` group holds the correlation channels of ADR-0019, decision 3. For the synthetic run, each value equals its known answer, and a run without a trace gives the values ADR-0019 names for that case.
+  4. The median and maximum delay from a cursor step to the new picture, with E1's text shown, are recorded over 100 steps (E6).
+  5. In the operator's acceptance run, on one real LabVIEW-launch capture opened from LBA 3.0.0 (DRS-REQ-018), each of P1 to E6 has a verdict. Only the verdicts, the timings and the notes are recorded, with no run data (DRS-REQ-016).
+- Verification: Test (T-023), and Demonstration (the operator's acceptance run).
