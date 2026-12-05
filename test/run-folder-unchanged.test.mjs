@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { open as openAsync, rename as renameAsync, rm as rmAsync } from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -249,6 +249,7 @@ test('T-014.1: a station root swapped while the staged file is removed is report
     const moved = join(parent, 'station-moved');
     const stagingName = '.run.tdms.00000000000000ff.staging';
     let linked = false;
+    let restored = false;
     const swap = () => {
       renameSync(station, moved);
       linked = tryLink(dirname(run.runDir), station);
@@ -260,8 +261,10 @@ test('T-014.1: a station root swapped while the staged file is removed is report
       } finally {
         if (when === 'after') swap();
         if (when === 'around' && linked) {
-          rmdirSync(station);
+          // rmSync removes the link itself on both systems; rmdirSync refuses a symlink on Linux (ENOTDIR).
+          rmSync(station);
           renameSync(moved, station);
+          restored = true;
         }
       }
     };
@@ -275,6 +278,7 @@ test('T-014.1: a station root swapped while the staged file is removed is report
     assert.equal(outcome.abandonedStaging, join(station, run.runName, stagingName), label);
     assert.deepEqual(listing(run.runDir), before, `${label}: the run folder is unchanged`);
     assert.equal(readFileSync(join(run.runDir, 'decoy.txt'), 'utf8'), 'decoy, part of the run', label);
+    assert.equal(restored, when === 'around', `${label}: the root was swapped back as the test meant`);
     const left = when === 'around' ? join(station, run.runName, stagingName) : join(moved, run.runName, stagingName);
     assert.equal(existsSync(left), when !== 'after', `${label}: the staged file is where it was left`);
   }
