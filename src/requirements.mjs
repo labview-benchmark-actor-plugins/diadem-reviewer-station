@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { open, lstat, mkdir, rename, rm } from 'node:fs/promises';
+import { open, lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { TextDecoder } from 'node:util';
 import { readBounded } from './bounded-read.mjs';
@@ -110,11 +110,27 @@ export async function convertRequirements({
       refuse('output-outside-root', `requirements output directory is outside the canonical station root: ${directory}`);
     }
   };
+  const checkSnapshotIsNotOutput = async () => {
+    const outputIdentity = await lstat(tdmsPath, { bigint: true }).catch((error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (outputIdentity === null) return;
+    const [snapshotRealpath, outputRealpath, snapshotIdentity] = await Promise.all([
+      realpathOfExisting(resolve(snapshotPath)),
+      realpathOfExisting(resolve(tdmsPath)),
+      stat(snapshotPath, { bigint: true }),
+    ]);
+    if (snapshotRealpath === outputRealpath || sameFile(snapshotIdentity, outputIdentity)) {
+      refuse('snapshot-is-output', `requirements output would overwrite the input snapshot: ${snapshotPath}`);
+    }
+  };
   await checkContainment();
+  await checkSnapshotIsNotOutput();
   await writeFs.mkdir(directory, { recursive: true });
   await checkContainment();
   const directoryIdentity = await lstat(directory, { bigint: true });
-  if (!directoryIdentity.isDirectory() || !sameFile(directoryIdentity, directoryIdentity)) {
+  if (!directoryIdentity.isDirectory() || directoryIdentity.ino === 0n) {
     refuse('output-directory-changed', `cannot establish requirements output directory identity: ${directory}`);
   }
   const staging = join(directory, stagingName ?? `.requirements.tdms.${randomBytes(8).toString('hex')}.staging`);
@@ -136,6 +152,7 @@ export async function convertRequirements({
     }
     // A swap between this check and the rename remains the known race tracked in #22.
     await recheck();
+    await checkSnapshotIsNotOutput();
     if (!sameFile(identity, await lstat(staging, { bigint: true }).catch(() => null))) {
       refuse('staging-file-changed', `requirements staging file changed: ${staging}`);
     }

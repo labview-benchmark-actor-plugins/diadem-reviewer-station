@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { open, rename, rm, stat, mkdir } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -125,12 +125,81 @@ for (const name of ['public.json', 'local-private-unread.json']) {
     assertSnapshotReadBack(snapshot, readTdms(readFileSync(result.tdmsPath)), sourceBytes);
     assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
 
+    const originalOutput = readFileSync(result.tdmsPath);
+    writeFileSync(result.tdmsPath, 'sentinel');
     const again = await convertRequirements({ snapshotPath, stationRoot });
     assert.equal(again.tdmsPath, result.tdmsPath);
-    assert.deepEqual(readFileSync(again.tdmsPath), readFileSync(result.tdmsPath));
+    assert.deepEqual(readFileSync(again.tdmsPath), originalOutput);
     assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
   });
 }
+
+test('refuses when the snapshot path is the derived output path', async () => {
+  const sourceBytes = readFileSync(fixture('public.json'));
+  const sha = createHash('sha256').update(sourceBytes).digest('hex');
+  const stationRoot = join(work.dir, 'snapshot-output-station');
+  const snapshotPath = join(stationRoot, `requirements-20261205T130000Z-${sha.slice(0, 8)}`, 'requirements.tdms');
+  mkdirSync(dirname(snapshotPath), { recursive: true });
+  writeFileSync(snapshotPath, sourceBytes);
+  await assert.rejects(convertRequirements({ snapshotPath, stationRoot }),
+    (error) => error instanceof ConvertRefusal && error.code === 'snapshot-is-output');
+  assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
+});
+
+test('refuses when a snapshot symlink points to the derived output path', async (t) => {
+  const sourceBytes = readFileSync(fixture('public.json'));
+  const sha = createHash('sha256').update(sourceBytes).digest('hex');
+  const stationRoot = join(work.dir, 'snapshot-symlink-station');
+  const outputPath = join(stationRoot, `requirements-20261205T130000Z-${sha.slice(0, 8)}`, 'requirements.tdms');
+  const snapshotPath = join(work.dir, 'snapshot-symlink.json');
+  mkdirSync(dirname(outputPath), { recursive: true });
+  writeFileSync(outputPath, sourceBytes);
+  try {
+    symlinkSync(outputPath, snapshotPath, 'file');
+  } catch {
+    t.skip('symbolic links cannot be made here');
+    return;
+  }
+  await assert.rejects(convertRequirements({ snapshotPath, stationRoot }),
+    (error) => error instanceof ConvertRefusal && error.code === 'snapshot-is-output');
+  assert.deepEqual(readFileSync(outputPath), sourceBytes);
+  assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
+});
+
+test('refuses when the snapshot and derived output are hard links', async (t) => {
+  const sourceBytes = readFileSync(fixture('public.json'));
+  const sha = createHash('sha256').update(sourceBytes).digest('hex');
+  const stationRoot = join(work.dir, 'snapshot-hardlink-station');
+  const outputPath = join(stationRoot, `requirements-20261205T130000Z-${sha.slice(0, 8)}`, 'requirements.tdms');
+  const snapshotPath = join(work.dir, 'snapshot-hardlink.json');
+  mkdirSync(dirname(outputPath), { recursive: true });
+  writeFileSync(snapshotPath, sourceBytes);
+  try {
+    linkSync(snapshotPath, outputPath);
+  } catch {
+    t.skip('hard links cannot be made here');
+    return;
+  }
+  await assert.rejects(convertRequirements({ snapshotPath, stationRoot }),
+    (error) => error instanceof ConvertRefusal && error.code === 'snapshot-is-output');
+  assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
+  assert.deepEqual(readFileSync(outputPath), sourceBytes);
+});
+
+test('rejects deeply nested malformed TestIDs without throwing a stack overflow', async () => {
+  const source = readFileSync(fixture('public.json'), 'utf8');
+  const nested = `${'['.repeat(100_000)}"T-001"${']'.repeat(100_000)}`;
+  const bytes = Buffer.from(source.replace('"testIds": ["T-001"]', `"testIds": [${nested}]`), 'utf8');
+  const snapshotPath = join(work.dir, 'deep-test-id.json');
+  const stationRoot = join(work.dir, 'deep-test-id-station');
+  writeFileSync(snapshotPath, bytes);
+  await assert.rejects(convertRequirements({ snapshotPath, stationRoot }),
+    (error) => error instanceof ConvertRefusal
+      && error.code === 'invalid-snapshot'
+      && error.message === '$.members[0].rows[0].testIds[0]: does not match ecosystem-requirements@1');
+  assert.deepEqual(readFileSync(snapshotPath), bytes);
+  assert.equal(existsSync(stationRoot), false);
+});
 
 test('conversion reads only the snapshot and writes only below station root', async () => {
   const snapshotPath = fixture('public.json');

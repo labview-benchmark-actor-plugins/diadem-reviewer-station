@@ -57,18 +57,18 @@ function check(value, currentSchema, path, root) {
   }
   if (typeof value === 'number' && currentSchema.minimum !== undefined && value < currentSchema.minimum) return path;
   if (Array.isArray(value)) {
+    if (currentSchema.items !== undefined) {
+      for (let i = 0; i < value.length; i += 1) {
+        const errorPath = check(value[i], currentSchema.items, `${path}[${i}]`, root);
+        if (errorPath !== null) return errorPath;
+      }
+    }
     if (currentSchema.uniqueItems === true) {
       const seen = new Set();
       for (let i = 0; i < value.length; i += 1) {
         const key = canonicalJson(value[i]);
         if (seen.has(key)) return `${path}[${i}]`;
         seen.add(key);
-      }
-    }
-    if (currentSchema.items !== undefined) {
-      for (let i = 0; i < value.length; i += 1) {
-        const errorPath = check(value[i], currentSchema.items, `${path}[${i}]`, root);
-        if (errorPath !== null) return errorPath;
       }
     }
   }

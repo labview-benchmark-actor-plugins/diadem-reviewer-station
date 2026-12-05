@@ -28,6 +28,18 @@ test('the schema validator reports the first failing JSON path', () => {
   assert.equal(validateRequirementsSnapshot(snapshot), '$.members[0].level: does not match ecosystem-requirements@1');
 });
 
+test('a deeply nested invalid TestID reports its JSON path without overflowing', () => {
+  const source = readFileSync(join(FIXTURES, 'public.json'), 'utf8');
+  const nested = `${'['.repeat(100_000)}"T-001"${']'.repeat(100_000)}`;
+  const text = source.replace('"testIds": ["T-001"]', `"testIds": [${nested}]`);
+  assert.notEqual(text, source);
+  const snapshot = JSON.parse(text);
+  assert.equal(
+    validateRequirementsSnapshot(snapshot),
+    '$.members[0].rows[0].testIds[0]: does not match ecosystem-requirements@1',
+  );
+});
+
 const conditionalCases = [
   ['public scope excludes private members', 'local-private-unread.json', (s) => { s.scope = 'public'; }, '$.members[0].visibility'],
   ['unknown state needs a reason', 'local-private-unread.json', (s) => { delete s.members[1].stateReason; }, '$.members[1].stateReason'],
