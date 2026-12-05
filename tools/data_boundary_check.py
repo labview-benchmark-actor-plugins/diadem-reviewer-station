@@ -54,7 +54,7 @@ LINE_END = re.compile(r"\r\n|\r|\n")
 NOT_PRINTABLE_ASCII = re.compile("[^\x20-\x7e\t\r\n]")
 BLANK = " \t"  # the only whitespace that decides indentation, cells or fences
 # A list item or block quote can hold a fence or a table that GitHub shows differently, so neither is allowed.
-CONTAINER = re.compile(r" {0,3}(?:[-*+](?:[ \t]|$)|[0-9]{1,9}[.)]|>)")
+CONTAINER = re.compile(r" {0,3}(?:(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]|$)|>)")
 DELIMITER_ROW = re.compile(r"\|(?:[ \t]*:?-+:?[ \t]*\|){3}[ \t]*")
 RUN_UUID_BYTES = re.compile(RUN_UUID.pattern.encode("ascii"), re.IGNORECASE)
 # UTF-32 comes first: the UTF-32 LE mark begins with the UTF-16 LE mark.

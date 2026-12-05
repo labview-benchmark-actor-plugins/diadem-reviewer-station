@@ -260,6 +260,15 @@ class DataBoundaryCheckTest(unittest.TestCase):
         self.commit(repo, {APPROVED: f"# Approved fixtures\n\n{table}{row}\n".encode()}, "a real table")
         self.assert_passes(repo)
 
+    def test_a_date_prefixed_prose_line_is_not_a_list(self) -> None:
+        # GitHub renders "2026.12.05 approved" as a paragraph (gh api markdown -f mode=gfm).
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        table = f"| Path | Approval link | Description |\n| --- | --- | --- |\n| `{path}` | {VALID_LINK} | x |\n"
+        text = f"# Approved fixtures\n\n2026.12.05 approved\n2026)05 noted\n\n{table}"
+        self.commit(repo, {APPROVED: text.encode()}, "prose")
+        self.assert_passes(repo)
+
     def test_an_approval_list_with_a_list_or_a_block_quote_is_refused(self) -> None:
         path = "fixtures/resources.jsonl"
         repo = self.make_repo({path: b'{"t": 0}\n'})
@@ -269,6 +278,9 @@ class DataBoundaryCheckTest(unittest.TestCase):
             "ordered fence": f"# Approved fixtures\n\n1. ```text\n   {row}\n   ```\n",
             "quoted row": f"# Approved fixtures\n\n> {row}\n",
             "list item after the table": f"{APPROVED_HEADER}{row}\n\n2) Note\n",
+            "1. x": f"{APPROVED_HEADER}{row}\n\n1. x\n",
+            "1) at the end of a line": f"{APPROVED_HEADER}{row}\n\n1)\n",
+            "1. and a tab": f"{APPROVED_HEADER}{row}\n\n1.\tx\n",
         }
         for name, text in cases.items():
             with self.subTest(case=name):
