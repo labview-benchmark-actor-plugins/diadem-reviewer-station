@@ -1,0 +1,10 @@
+{
+  "schema": "diadem-support@1",
+  "releases": [
+    {
+      "product": "DIAdem 2026 Q4",
+      "productVersion": "26.8.0f10135",
+      "bitness": 64
+    }
+  ]
+}
