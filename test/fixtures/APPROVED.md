@@ -19,7 +19,8 @@ The **Description** cell says what the file is and how it was derived (truncated
 
 This file must be tracked as a regular file (git mode 100644), with no symbolic link in its path, and hold only
 printable ASCII characters, tabs and line ends (CR, LF). It must not contain a less-than sign at all (so no raw
-HTML, no HTML comment and no autolink), a list or a block quote; otherwise the check refuses it and it waives
+HTML, no HTML comment and no autolink), a backslash, an ampersand (so no character reference), a list or a block
+quote; otherwise the check refuses it and it waives
 nothing. A row counts only in the table below: it starts with `|` at column 0, in the block of contiguous lines
 that starts with the header row and the delimiter row after a blank line, outside fenced code blocks.
 

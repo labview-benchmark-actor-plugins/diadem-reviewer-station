@@ -253,6 +253,27 @@ class DataBoundaryCheckTest(unittest.TestCase):
                               result.stdout)
                 self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
 
+    def test_an_approval_list_with_an_escape_or_a_character_reference_is_refused(self) -> None:
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        row = f"| `{path}` | {VALID_LINK} | Example only |"
+        cases = {
+            "escaped pipe in the header": (
+                f"# Approved fixtures\n\n| Path \\| Approval link | Description |\n| --- | --- | --- |\n{row}\n",
+                "backslashes"),
+            "&#124; in a cell": (f"{APPROVED_HEADER}{row}\n| `other.txt` | x &#124; y | z |\n",
+                                 "character references"),
+            "&vert; in a cell": (f"{APPROVED_HEADER}| `{path}` &vert; x | {VALID_LINK} | Example |\n",
+                                 "character references"),
+        }
+        for name, (text, reason) in cases.items():
+            with self.subTest(case=name):
+                self.commit(repo, {APPROVED: text.encode()}, name)
+                result = run_check(repo)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"FAIL: {APPROVED}: refused: APPROVED.md must not contain {reason}", result.stdout)
+                self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
+
     def test_a_symlink_target_in_the_index_is_scanned(self) -> None:
         repo = self.make_repo({})
         cases = {

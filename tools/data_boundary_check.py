@@ -14,8 +14,9 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   A tracked symbolic link is never followed: its target text is scanned instead.
   test/fixtures/APPROVED.md itself must be tracked as a regular file (mode 100644),
   with no ancestor that is a symbolic link, hold only printable ASCII, tab, CR and LF,
-  and no "<" (so no raw HTML), no list and no block quote. A row counts only at column 0
-  in a table (header row, delimiter row, rows) outside fenced code blocks.
+  and no "<" (so no raw HTML), backslash or "&", no list and no block quote. A row counts
+  only at column 0 in a table (a 3-cell header row, a 3-cell delimiter row, 3-cell rows)
+  outside fenced code blocks.
 
 Exit 0 with a one-line summary when clean; exit 1 with one line per finding;
 exit 2 when the tracked files cannot be listed. Python standard library only.
@@ -146,7 +147,8 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
     except OSError:
         return approved, unlinked, rows
     lines = None if text is None else split_lines(text)
-    if lines is None or "<" in text or NOT_PRINTABLE_ASCII.search(text) or any(map(CONTAINER.match, lines)):
+    if lines is None or any(char in text for char in "<\\&") or NOT_PRINTABLE_ASCII.search(text) \
+            or any(map(CONTAINER.match, lines)):
         return approved, unlinked, rows  # refused by its content scan; it waives nothing
     fence: str | None = None
     # A row counts only in a table: after a blank line, a column-0 header row of three cells, then a column-0
@@ -252,6 +254,10 @@ def content_findings(root: Path, path: str, masks: dict[int, str], links: dict[s
             return [f"{path}: refused: APPROVED.md must not contain raw HTML or `<`"]
         if any(map(CONTAINER.match, split_lines(text))):
             return [f"{path}: refused: APPROVED.md must not contain lists or block quotes"]
+        if "\\" in text:  # an escaped pipe does not split cells for GitHub
+            return [f"{path}: refused: APPROVED.md must not contain backslashes"]
+        if "&" in text:  # an entity such as &#124; renders as a pipe without splitting cells
+            return [f"{path}: refused: APPROVED.md must not contain character references"]
     else:
         text = decode_text(data)
     lines = [
