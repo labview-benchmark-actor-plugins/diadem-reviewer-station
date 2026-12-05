@@ -47,6 +47,13 @@ for g in f.groups():
         'properties': {k: plain(v) for k, v in g.properties.items()},
         'channels': {c.name: {'dtype': str(c.dtype), 'values': [plain(v) for v in c[:]]} for c in g.channels()},
     }
+    for c in g.channels():
+        if 'wf_increment' in c.properties and len(c) > 1:
+            rel = c.time_track()
+            out['groups'][g.name]['channels'][c.name]['time_track'] = {
+                'first': float(rel[0]), 'step': float(rel[1] - rel[0]), 'last': float(rel[-1]),
+                'first_absolute': plain(c.time_track(absolute_time=True, accuracy='us')[0]),
+            }
 print(json.dumps(out))
 `;
 
@@ -76,6 +83,7 @@ function assertWithinOneUs(text, ns, where) {
 }
 
 test('npTDMS reads run.tdms as the test reader does', { skip: PYTHON === null && 'no Python with nptdms (set DRS_NPTDMS_PYTHON)' }, async () => {
+  let checkedWaveforms = 0;
   for (const [label, options] of [['full', {}], ['no-traces', { dett: false, visa: false, gpu: false }]]) {
     const parent = join(work.dir, label);
     const run = await writeSyntheticRun(parent, options);
@@ -100,7 +108,24 @@ test('npTDMS reads run.tdms as the test reader does', { skip: PYTHON === null &&
         } else {
           assert.deepEqual(values, channel.values.map(plain), where);
         }
+        const p = channel.properties;
+        if ('wf_increment' in p) {
+          // npTDMS builds the waveform's time track from wf_start_offset, wf_increment and wf_start_time.
+          const track = other.channels[channelName].time_track;
+          assert.ok(track, `${where} has a time track`);
+          assert.ok(Math.abs(track.first - p.wf_start_offset) < 1e-9, `${where} first ${track.first}`);
+          assert.ok(Math.abs(track.step - p.wf_increment) < 1e-9, `${where} step ${track.step}`);
+          assert.ok(Math.abs(track.last - (p.wf_start_offset + (channel.values.length - 1) * p.wf_increment)) < 1e-6, `${where} last ${track.last}`);
+          // npTDMS's absolute time track is wf_start_time plus the relative track. ADR-0010 and ADR-0012 make
+          // wf_start_time the first point's own instant (the viewer's absolute start) and wf_start_offset its Time_s
+          // (DIAdem's relative start), so npTDMS's absolute start is that instant plus wf_start_offset.
+          const offsetNs = BigInt(Math.round(p.wf_start_offset * 1e9));
+          assertWithinOneUs(track.first_absolute, tdmsTimeToUnixNs(p.wf_start_time) + offsetNs, `${where} absolute start`);
+          assert.equal(tdmsTimeToUnixNs(p.wf_start_time), run.t0Us * 1000n + offsetNs, `${where} wf_start_time is T0 plus wf_start_offset`);
+          checkedWaveforms += 1;
+        }
       }
     }
   }
+  assert.ok(checkedWaveforms > 0, 'the Uniform waveforms were checked');
 });

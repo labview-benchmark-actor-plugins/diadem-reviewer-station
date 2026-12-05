@@ -88,6 +88,10 @@ utilization reports compute about 0.18 to 0.45 s late
 - The 1 ms bin is a choice, not the accuracy of the stamps. DETT and NI I/O
   Trace document no stamp latency, so a feature near the bin width is not
   trusted.
+- The bins cost 400 bytes per 0.1 s per event-rate channel, so a trace far
+  from its capture would need gigabytes. The converter estimates the group
+  before it builds it and refuses one over 512 MiB, naming the span and the
+  remedy `--uniform-max-mib` (#14).
 
 ## Alternatives
 

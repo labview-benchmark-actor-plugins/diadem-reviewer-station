@@ -32,7 +32,7 @@ All notable changes to this repository are recorded here. The format follows
 - The run converter (#11, DRS-REQ-005 criteria 1 to 4, DRS-REQ-007, DRS-REQ-013, DRS-REQ-014): `drs-convert
   <runFolder> --station-root <dir>` writes `<dir>\run-<uuid>\run.tdms` in the layout
   `diadem-reviewer-station/run@1` (ADR-0002) with the groups `Frames`, `Resources`, `Gpu`, `DettEvents`, `VisaCalls`,
-  `Markers` (from `capture.json` markers) and `Uniform` (empty until #14), `Time_s` and `Time` on the time axis of
+  `Markers` (from `capture.json` markers) and `Uniform` (#14), `Time_s` and `Time` on the time axis of
   ADR-0004, the root properties of ADR-0002 and ADR-0009 with `absent_inputs`, and each group's span, the DETT
   overflow state, `late_start`, `clock_assumed` and the GPU utilization lag (DRS-REQ-013). It only reads the run
   folder, refuses a station root inside `captures\run-*` or inside any LBA run folder (one holding a run marker such
@@ -59,6 +59,12 @@ All notable changes to this repository are recorded here. The format follows
   reads the file, never writes it, and
   refuses one that breaks the rules.
   T-010 covers it, and T-014.2 converts with a station marker.
+- The `Uniform` group (#14, DRS-REQ-011, DRS-REQ-012, ADR-0010, ADR-0011): `src/uniform.mjs` writes each CPU, RAM,
+  disk and GPU curve on a 0.1 s grid (linear interpolation, NaN outside the samples and in gaps over 0.5 s) and
+  counts DETT events, per event type, and NI I/O Trace calls in 1 ms bins, as waveforms on one grid with
+  `wf_start_offset`, `wf_start_time`, `wf_increment` and `wf_samples`. A group over 512 MiB is refused before it is
+  built, naming its span and the option `--uniform-max-mib`. The TDMS writer takes typed arrays. T-011 and T-012
+  check the values on synthetic runs, and the npTDMS cross-check reads each waveform's time track.
 
 ### Changed
 

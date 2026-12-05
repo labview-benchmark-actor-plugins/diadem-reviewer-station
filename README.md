@@ -7,8 +7,8 @@ and Vibration Toolkit.
 
 **Status:** design, and the first part of the converter. The design pass is
 [#1](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/1); the converter reads DETT
-`.det` traces (#10), converts a run folder to `run.tdms` (#11) and merges the station markers into `Markers` (#13).
-The DETT `.txt` join and NI I/O Trace exports (#12) and the `Uniform` waveforms (#14) come next.
+`.det` traces (#10), converts a run folder to `run.tdms` (#11), merges the station markers into `Markers` (#13)
+and writes the `Uniform` waveforms (#14). The DETT `.txt` join and NI I/O Trace exports (#12) come next.
 
 ## Converter
 
@@ -17,7 +17,8 @@ The converter is a Node.js command-line program that needs no NI software
 [ADR-0013](docs/architecture/adr/ADR-0013-where-it-runs.md)). It has no runtime dependencies and needs Node.js 24 or
 later, as CI runs.
 - `bin/drs-convert.mjs`: the CLI.
-  - `node bin/drs-convert.mjs <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>]`
+  - `node bin/drs-convert.mjs <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>]
+    [--uniform-max-mib <n>]`
     converts an LBA run folder (`captures\run-<uuid>`) to `<dir>\run-<uuid>\run.tdms` in the layout
     `diadem-reviewer-station/run@1`
     ([ADR-0002](docs/architecture/adr/ADR-0002-convert-inputs-to-station-tdms.md)) and prints the file, the rows
@@ -62,6 +63,14 @@ later, as CI runs.
   Handle-relative creation through a native helper (`NtCreateFile` relative to a verified directory handle, or
   `openat` with `O_NOFOLLOW`) fixes both;
   [DRS#22](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/22) tracks it.
+- `src/uniform.mjs`: the `Uniform` group
+  ([ADR-0010](docs/architecture/adr/ADR-0010-sv-analyses-that-fit.md)): each CPU, RAM, disk and GPU curve on a
+  0.1 s grid by linear interpolation, NaN before the first sample, after the last and in a gap of more than 0.5 s;
+  DETT events (all, and per event type) and NI I/O Trace calls counted in 1 ms bins (`DettEventsPerMs`,
+  `DettEventsPerMs_Type<n>`, `VisaCallsPerMs`). Every channel is a waveform (`wf_start_offset` on `Time_s`,
+  `wf_start_time` in UTC, `wf_increment`, `wf_samples`) on one grid that starts at a multiple of 0.1 s at or before
+  the first sample, event or call, so 100 bins sum to one 0.1 s point. A group over 512 MiB is refused before it is
+  built (`--uniform-max-mib`).
 - `src/tdms-writer.mjs`: a TDMS 2.0 writer in one segment, with no dependencies.
 - `src/synthetic-run.mjs`: the synthetic run generator of
   [ADR-0015](docs/architecture/adr/ADR-0015-fixtures-and-data-boundary.md): an LBA run folder with

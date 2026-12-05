@@ -6,6 +6,7 @@
 //
 // The station's own markers live in `<stationRoot>/run-<uuid>/markers.station.json` (ADR-0008): addStationMarker
 // writes one there, and every conversion merges the file into `Markers` without changing it.
+// The `Uniform` group, the 0.1 s curves and 1 ms event-rate bins of ADR-0010, comes from src/uniform.mjs.
 //
 // The DETT trace and the NI I/O Trace calls come from pluggable sources:
 //   - dett: async ({ runDir, nitracesDir, nitraceFiles }) => ({ trace, file } | null), where trace is what
@@ -20,6 +21,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writ
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readDettFile } from './dett.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
+import { MIB, UNIFORM_DEFAULT_MAX_MIB, UniformLimitError, uniformGroup } from './uniform.mjs';
 
 export const RUN_SCHEMA = 'diadem-reviewer-station/run@1';
 export const RUN_FILE = 'run.tdms';
@@ -579,9 +581,13 @@ async function renameReplacing(from, to, renameFile = rename) {
  * @param {Function} [options.dett] the DETT source (default detFileDettSource(dettLimits))
  * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
  * @param {Function} [options.visa] the NI I/O Trace source (default noVisaSource)
+ * @param {number} [options.uniformMaxMib] the most channel data of the Uniform group, in MiB (default 512)
  * @param {object} [options.fs] replaces node:fs/promises' writeFile and rename for the output in tests
  */
-export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, fs = { writeFile, rename } }) {
+export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { writeFile, rename } }) {
+  if (!(typeof uniformMaxMib === 'number' && Number.isFinite(uniformMaxMib) && uniformMaxMib > 0)) {
+    throw new RangeError('--uniform-max-mib must be a positive number of MiB');
+  }
   const root = await checkStationRoot(stationRoot, runDir);
   const runPath = resolve(runDir);
   const lbaRun = basename(runPath);
@@ -624,7 +630,20 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const dettEvents = dettGroup(dettSource, t0Ns, firstFrameS);
   const visaCalls = visaGroup(visaSource, t0Ns, firstFrameS);
   const markers = markersGroup(capture, t0Ns, dettSource, await readStationMarkers(join(root, lbaRun)));
-  const uniform = { name: 'Uniform', properties: {}, channels: [] };
+  let uniform;
+  try {
+    uniform = uniformGroup({
+      t0Ns,
+      resources: resourcesText === null ? null : resources,
+      gpu: gpu.present ? gpu.group : null,
+      dett: dettSource === null ? null : dettEvents,
+      visa: visaSource === null ? null : visaCalls,
+      maxBytes: uniformMaxMib * MIB,
+    });
+  } catch (error) {
+    if (error instanceof UniformLimitError) refuse(error.code, `${runDir}: ${error.message}`);
+    throw error;
+  }
   const groups = [frames, resources, gpu.group, dettEvents, visaCalls, markers, uniform];
 
   const frameSpan = frames.properties.span_last_s - frames.properties.span_first_s;
