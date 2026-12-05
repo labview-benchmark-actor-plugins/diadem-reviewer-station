@@ -104,7 +104,9 @@ All notable changes to this repository are recorded here. The format follows
   are refused. The CSV status pattern no longer backtracks quadratically on a long status field, and a text export
   with two BOMs is refused: only one leading BOM is stripped. A quoted CSV field's `""` and an XML text's references
   are decoded in blocks rather than appended one at a time, so a 64 MiB field of either decodes within a 256 MiB heap;
-  the text of a status or buffer, which the converter discards, is checked but not kept.
+  the text of a status or buffer, which the converter discards, is checked but not kept. The XML's CRLF and lone CR
+  are made LF in blocks too, and buffers and output parameters are checked and then dropped rather than kept until
+  their call ends, so a 64 MiB export of line ends or of many buffers is also read within a 256 MiB heap.
 - T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
 
 ### Changed

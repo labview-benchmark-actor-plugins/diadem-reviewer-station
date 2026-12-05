@@ -341,21 +341,32 @@ test('a CSV status of about 1 MB that would make the status pattern backtrack is
   }
 });
 
-test('a 64 MiB CSV field of "" and a 64 MiB XML parameter of references are each decoded within a 256 MiB heap', () => {
-  // Each in a child with a small heap: decoding them a piece at a time built a chain of strings that ran out of it.
+test('64 MiB CSV and XML exports of "", references, line ends or buffers are each read within a 256 MiB heap', () => {
+  // Each in a child with a small heap: decoding them a piece at a time built a chain of strings that ran out of it,
+  // and every buffer, though discarded, was kept until the end of its call.
   const N = 64 * 2 ** 20;
   const module = JSON.stringify(new URL('../src/text-exports.mjs', import.meta.url).href);
-  const xml = (reference) => `parseIoTraceXml('<iotracelog><call type="t" description="d" process="0x1" thread="0x2"><status code="0x0" name="s"/><input time="12:00:00.0000"><parameter name="p">' + '${reference}'.repeat(${Math.floor(N / reference.length)}) + '</parameter></input><output time="12:00:00.0001"/></call></iotracelog>', 'x.xml')`;
+  const xml = (input) => `parseIoTraceXml('<iotracelog><call type="t" description="d" process="0x1" thread="0x2"><status code="0x0" name="s"/><input time="12:00:00.0000">' + ${input} + '</input><output time="12:00:00.0001"/></call></iotracelog>', 'x.xml')`;
+  const parameter = (text, count) => xml(`'<parameter name="p">' + '${text}'.repeat(${count}) + '</parameter>'`);
+  const buffer = '<buffer name="b" size="4">x</buffer>';
   for (const [parse, length] of [
     [`parseIoTraceCsv('"' + '""'.repeat(${N / 2}) + '",Process ID: 0x00000001 Thread ID: 0x00000002,Start Time: 12:00:00.0000 Call Duration 00:00:00.0001,Status: 0 (ok),\\r\\n', 'x.csv')`, N / 2],
-    [xml('&amp;'), Math.floor(N / 5) + 4],
-    [xml('&#65;'), Math.floor(N / 5) + 4],
+    [parameter('&amp;', Math.floor(N / 5)), Math.floor(N / 5) + 4],
+    [parameter('&#65;', Math.floor(N / 5)), Math.floor(N / 5) + 4],
+    [parameter('a\\r\\n', Math.floor(N / 3)), 2 * Math.floor(N / 3) + 4],
+    [xml(`'${buffer}'.repeat(${Math.floor(N / buffer.length)})`), 4],
   ]) {
     const script = `const { parseIoTraceCsv, parseIoTraceXml } = await import(${module}); console.log(${parse}[0].call.length);`;
     const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8' });
-    assert.equal(child.status, 0, `${parse.slice(0, 40)}...: ${child.stderr.slice(0, 300)}`);
-    assert.equal(Number(child.stdout), length, parse.slice(0, 40));
+    assert.equal(child.status, 0, `${parse.slice(0, 220)}...: ${child.stderr.slice(0, 300)}`);
+    assert.equal(Number(child.stdout), length, parse.slice(0, 220));
   }
+});
+
+test('a quoted CSV field of "" pairs longer than a decoding block is decoded without splitting a pair', () => {
+  const field = 'x' + '""'.repeat(40000);
+  const [call] = parseIoTraceCsv(`"${field}",Process ID: 0x00000001 Thread ID: 0x00000002,Start Time: 12:00:00.0000 Call Duration 00:00:00.0001,Status: 0 (ok),\r\n`, 'x.csv');
+  assert.equal(call.call, 'x' + '"'.repeat(40000));
 });
 
 test('a text export with two BOMs is refused as DETT .txt, CSV and XML; one BOM is accepted', async () => {

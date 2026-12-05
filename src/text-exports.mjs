@@ -307,7 +307,7 @@ function parseStatusCode(text) {
  */
 export function parseIoTraceXml(source, file) {
   // End-of-line handling (XML 1.0 section 2.11): CRLF and a lone CR become LF, in CDATA too; &#13; stays a CR.
-  const text = source.replace(/\r\n?/g, '\n');
+  const text = normaliseLineEnds(source);
   let i = 0;
   const lineAt = (position) => {
     let line = 1;
@@ -353,8 +353,9 @@ export function parseIoTraceXml(source, file) {
   const calls = [];
   let rootSeen = false;
 
-  // Only a parameter's text goes into a call; a status's or buffer's is checked and discarded.
-  const discardsText = (top) => top !== undefined && XML_ELEMENTS[top.name].text && top.name !== 'parameter';
+  // Only an input parameter's text goes into a call; a status's, buffer's or output parameter's is checked and
+  // discarded. Buffers and output parameters are not kept at all, so an export of many holds no more for them.
+  const discardsText = (top) => top !== undefined && XML_ELEMENTS[top.name].text && !top.keepsText;
   const addText = (value, position) => {
     const top = stack[stack.length - 1];
     if (top !== undefined && XML_ELEMENTS[top.name].text) {
@@ -369,14 +370,16 @@ export function parseIoTraceXml(source, file) {
     if (!rule.parents.includes(parent)) fail(`<${name}> ${parent === null ? 'as the root element' : `inside <${parent}>`}`, position);
     for (const attribute of rule.attributes) if (!Object.hasOwn(attributes, attribute)) fail(`<${name}> without its ${attribute} attribute`, position);
     if (name === 'iotracelog') rootSeen = true;
-    stack.push({ name, attributes, texts: [], children: [], position });
+    const keepsText = name === 'parameter' && parent === 'input';
+    const kept = keepsText || (name !== 'buffer' && name !== 'parameter');
+    stack.push({ name, attributes, texts: [], children: [], position, keepsText, kept });
   };
   const close = (name, position) => {
     const top = stack.pop();
     if (top === undefined || top.name !== name) fail(`</${name}> does not close ${top === undefined ? 'an element' : `<${top.name}>`}`, position);
     top.text = top.texts.join('');
     if (name === 'call') calls.push(xmlCall(top, calls.length, fail));
-    else if (name !== 'iotracelog') stack[stack.length - 1].children.push(top);
+    else if (top.kept && name !== 'iotracelog') stack[stack.length - 1].children.push(top);
   };
 
   while (i < text.length) {
@@ -486,6 +489,22 @@ function xmlCall(element, k, fail) {
 
 /** Pieces joined at a time, so a long decoded text is not built one piece at a time. */
 const JOIN_BLOCK = 1 << 12;
+
+/**
+ * The text with each CRLF and lone CR as LF, replaced in blocks that do not split a CRLF: one replace over a long text
+ * of many line ends builds a long chain of strings.
+ */
+function normaliseLineEnds(source) {
+  if (!source.includes('\r')) return source;
+  const blocks = [];
+  for (let a = 0; a < source.length;) {
+    let b = Math.min(source.length, a + (JOIN_BLOCK << 4));
+    if (source[b - 1] === '\r' && source[b] === '\n') b += 1;
+    blocks.push(source.slice(a, b).split(/\r\n?/).join('\n'));
+    a = b;
+  }
+  return blocks.join('');
+}
 
 /**
  * A quoted CSV field's text between start and end, with each "" as ". Decoded in blocks that do not split a "", since
