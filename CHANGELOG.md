@@ -46,10 +46,14 @@ All notable changes to this repository are recorded here. The format follows
 - Markers and the station sidecar (#13, DRS-REQ-010, ADR-0008): `Markers` now also holds each DETT User Defined
   event as kind `dett-user-event` at its DETT time with its details as the label, and each entry of
   `<stationRoot>\run-<uuid>\markers.station.json` (schema `diadem-reviewer-station/markers@1`) as kind
-  `station-marker` at its `instantMs`, all in one time order. `addStationMarker` writes a station marker (a label
-  of at most 80 characters, `createdAt` in ISO 8601) to that file with the station root checks of DRS-REQ-014 and a
-  staged write-and-rename under the exclusive lock `markers.station.json.lock` (retried for about 2 s, then refused
-  with `busy`; a stale lock is cleared by hand, see the README); a conversion reads the file, never writes it, and
+  `station-marker` at its `instantMs`, all in one time order by integer nanoseconds (rows at one instant keep the
+  order LBA, DETT, station). `addStationMarker` writes a station marker (a label of at most 80 characters,
+  `createdAt` a valid ISO 8601 date and time; a day its month lacks, such as 2031-02-30, is refused on add and on
+  read) to that file with the station root checks of DRS-REQ-014 and a staged write-and-rename under the exclusive
+  lock `markers.station.json.lock` (retried for `lockTimeoutMs`, about 2 s by default, then refused with `busy`; a
+  non-finite or negative `lockTimeoutMs` is refused; a lock whose body cannot be written is removed only while it
+  is still ours; a stale lock is cleared by hand, see the README; the station root is checked again before each
+  lock attempt, once the lock is held and before the rename); a conversion reads the file, never writes it, and
   refuses one that breaks the rules.
   T-010 covers it, and T-014.2 converts with a station marker.
 

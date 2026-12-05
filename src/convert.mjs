@@ -16,7 +16,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readDettFile } from './dett.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
@@ -466,7 +466,18 @@ export const STATION_MARKERS_SCHEMA = 'diadem-reviewer-station/markers@1';
 export const MARKER_LABEL_MAX = 80;
 /** DETT's name for the event of Generate User-Defined Trace Event, as its Event column shows it. */
 export const DETT_USER_DEFINED_EVENT = 'User Defined';
-const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_8601 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
+/** An ISO 8601 date and time whose every field is in range; Date.parse alone rolls 2031-02-30 over to March. */
+function isIsoDateTime(value) {
+  const m = typeof value === 'string' ? ISO_8601.exec(value) : null;
+  if (m === null) return false;
+  const [year, month, day, hour, minute, second = 0, offsetHour = 0, offsetMinute = 0] = m.slice(1).map((f) => (f === undefined ? undefined : Number(f)));
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return daysInMonth !== undefined && day >= 1 && day <= daysInMonth && hour <= 23 && minute <= 59 && second <= 59
+    && offsetHour <= 23 && offsetMinute <= 59 && Number.isFinite(Date.parse(value));
+}
 
 /** Refuse a station marker that breaks ADR-0008's rules; `where` names it in the refusal. */
 function checkStationMarker(m, where) {
@@ -476,7 +487,7 @@ function checkStationMarker(m, where) {
   if (typeof m.label !== 'string' || [...m.label].length > MARKER_LABEL_MAX) {
     refuse('bad-input', `${where} needs a label of at most ${MARKER_LABEL_MAX} characters`);
   }
-  if (typeof m.createdAt !== 'string' || !ISO_8601.test(m.createdAt) || !Number.isFinite(Date.parse(m.createdAt))) {
+  if (!isIsoDateTime(m.createdAt)) {
     refuse('bad-input', `${where} needs createdAt as an ISO 8601 date and time`);
   }
   if (m.id !== undefined && typeof m.id !== 'string') refuse('bad-input', `${where} has an id that is not a string`);
@@ -533,7 +544,8 @@ function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
   for (const m of stationMarkers ?? []) {
     rows.push({ ...onLbaAxis(m.instantMs), id: m.id ?? '', kind: STATION_MARKER_KIND, label: m.label, ...lacking });
   }
-  const sorted = stableByTime(rows, (r) => r.timeS);
+  // By integer nanoseconds: float Time_s can split one instant (1.005 ms) into two and break the source order.
+  const sorted = stableByTime(rows, (r) => r.timeNs);
   return timedGroup('Markers', sorted, [
     { name: 'Id', type: 'string', get: (r) => r.id },
     { name: 'Kind', type: 'string', get: (r) => r.kind },
@@ -674,10 +686,13 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
  * @param {string} [options.createdAt] ISO 8601 (default now)
  * @param {string} [options.id] an optional id, kept as the marker's Id
  * @param {number} [options.lockTimeoutMs] how long to wait for another writer's lock (default 2000)
- * @param {object} [options.fs] replaces node:fs/promises' writeFile and rename for the output in tests
+ * @param {object} [options.fs] replaces node:fs/promises' writeFile, rename and (for the lock) open in tests
  */
 export async function addStationMarker({ runDir, stationRoot, instantMs, label = '', createdAt = new Date().toISOString(), id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { writeFile, rename } }) {
   if (typeof runDir !== 'string' || runDir === '') refuse('bad-run-folder', 'give the LBA run folder the marker belongs to');
+  if (typeof lockTimeoutMs !== 'number' || !Number.isFinite(lockTimeoutMs) || lockTimeoutMs < 0) {
+    refuse('bad-input', `lockTimeoutMs must be a finite number of ms, 0 or more; got ${String(lockTimeoutMs)}`);
+  }
   const root = await checkStationRoot(stationRoot, runDir);
   const lbaRun = basename(resolve(runDir));
   if (!RUN_DIRECTORY.test(lbaRun)) refuse('bad-run-folder', `${runDir} is not an LBA run folder (run-<uuid>)`);
@@ -688,11 +703,15 @@ export async function addStationMarker({ runDir, stationRoot, instantMs, label =
   await checkStationRoot(stationRoot, runDir);
   await mkdir(stationRunDir, { recursive: true });
   await checkStationRoot(stationRoot, runDir);
-  const lock = await acquireLock(`${path}${LOCK_SUFFIX}`, lockTimeoutMs);
+  // The station root is checked again before each lock attempt, once the lock is held and before the rename: the
+  // wait can take seconds, and a folder swapped for a link into a run meanwhile must not get the lock or the sidecar.
+  const recheck = () => checkStationRoot(stationRoot, runDir);
+  const lock = await acquireLock(`${path}${LOCK_SUFFIX}`, lockTimeoutMs, recheck, fs.open ?? open);
   try {
+    await recheck();
     const markers = [...((await readStationMarkers(stationRunDir)) ?? []), marker];
     const bytes = Buffer.from(`${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers }, null, 2)}\n`, 'utf8');
-    await writeStaged(path, bytes, fs);
+    await writeStaged(path, bytes, fs, recheck);
     return { path, marker, markers };
   } finally {
     await releaseLock(lock);
@@ -702,15 +721,21 @@ export async function addStationMarker({ runDir, stationRoot, instantMs, label =
 export const STATION_MARKERS_LOCK_TIMEOUT_MS = 2000;
 const LOCK_SUFFIX = '.lock';
 
-/** Create `lockPath` exclusively, retrying while another writer holds it; refuse with `busy` after `timeoutMs`. */
-async function acquireLock(lockPath, timeoutMs) {
+/**
+ * Create `lockPath` exclusively, retrying while another writer holds it; refuse with `busy` after `timeoutMs`.
+ * `check` runs before each attempt. The lock is created with an exclusive handle and its body written through it;
+ * when that write fails, the lock is removed only while it is still ours (isOurLock), and the error is rethrown, so
+ * no empty lock is left and a foreign one is never removed. `openFile` replaces node:fs/promises' open in tests.
+ */
+async function acquireLock(lockPath, timeoutMs, check, openFile) {
   const token = randomBytes(16).toString('hex');
   const body = `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString(), token })}\n`;
   const deadline = Date.now() + timeoutMs;
   for (let attempt = 0; ; attempt += 1) {
+    await check();
+    let handle;
     try {
-      await writeFile(lockPath, body, { flag: 'wx' });
-      return { lockPath, body };
+      handle = await openFile(lockPath, 'wx');
     } catch (error) {
       // On Windows a lock being deleted at that moment gives EPERM; that is transient too.
       if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error;
@@ -720,8 +745,32 @@ async function acquireLock(lockPath, timeoutMs) {
         refuse('busy', `${lockPath} is held by another writer (${holder ?? 'unreadable'}); try again. If no writer is running, the lock is stale: delete ${lockPath} by hand`);
       }
       await new Promise((done) => setTimeout(done, Math.min(20 + attempt * 10, 100)));
+      continue;
     }
+    let identity = null;
+    try {
+      identity = typeof handle.stat === 'function' ? await handle.stat({ bigint: true }) : null;
+      await handle.writeFile(body);
+      await handle.close();
+    } catch (error) {
+      await handle.close().catch(() => {});
+      if (await isOurLock(lockPath, identity, body)) await rm(lockPath, { force: true });
+      throw error;
+    }
+    return { lockPath, body };
   }
+}
+
+/**
+ * Whether `lockPath` is still the lock this writer created: the same file as its handle when that is known, else a
+ * body that is a prefix of ours (a part write). A lock another writer put in its place is not ours.
+ */
+async function isOurLock(lockPath, identity, body) {
+  const now = await stat(lockPath, { bigint: true }).catch(() => null);
+  if (now === null) return false;
+  if (identity !== null && identity.ino !== 0n) return now.ino === identity.ino && now.dev === identity.dev;
+  const text = await readText(lockPath).catch(() => null);
+  return text !== null && body.startsWith(text);
 }
 
 /** Remove a lock only while it still holds what this writer wrote. */
@@ -729,11 +778,15 @@ async function releaseLock({ lockPath, body }) {
   if ((await readText(lockPath).catch(() => null)) === body) await rm(lockPath, { force: true });
 }
 
-/** Write `bytes` to `path` through an exclusive staging file beside it and a rename, so a reader sees all or nothing. */
-async function writeStaged(path, bytes, fs) {
+/**
+ * Write `bytes` to `path` through an exclusive staging file beside it and a rename, so a reader sees all or nothing.
+ * `beforeRename`, when given, runs between the staging write and the rename.
+ */
+async function writeStaged(path, bytes, fs, beforeRename) {
   const staging = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
   try {
     await fs.writeFile(staging, bytes, { flag: 'wx' });
+    if (beforeRename) await beforeRename();
     await renameReplacing(staging, path, fs.rename);
   } catch (error) {
     // EEXIST from the exclusive create means the file is someone else's; any later failure leaves ours behind.

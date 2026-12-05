@@ -2,10 +2,13 @@
 // on the shared time axis, and the station's markers.station.json beside run.tdms follows ADR-0008's rules.
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { rename, writeFile as writeFileAsync } from 'node:fs/promises';
-import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { open, rename, writeFile as writeFileAsync } from 'node:fs/promises';
+import { dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   addStationMarker,
   ConvertRefusal,
@@ -172,7 +175,7 @@ test('T-010.3: addStationMarker writes the sidecar beside run.tdms, keeps earlie
   assert.equal(file.markers[1].label, 'second');
   assert.ok(Number.isFinite(Date.parse(file.markers[1].createdAt)), 'createdAt defaults to now');
   assert.deepEqual(await readStationMarkers(stationRunDir), file.markers);
-  assert.equal(await readStationMarkers(join(station, 'run-00000000-0000-4000-8000-00000000000f')), null, 'no sidecar, no station markers');
+  assert.equal(await readStationMarkers(join(station, ['run', randomUUID()].join('-'))), null, 'no sidecar, no station markers');
   assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], 'no staging file is left');
   assert.deepEqual(readdirSync(run.runDir).sort(), runListing);
   assert.deepEqual(readFileSync(join(run.runDir, 'capture.json')), capture, 'capture.json is never written');
@@ -289,4 +292,301 @@ test('T-010.3: a lock held by another writer is waited for about 2 s, then refus
   await released;
   assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label), ['kept', 'after release']);
   assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE]);
+});
+
+// ---- The lock and the station root while a station marker is written (DRS-REQ-014, ADR-0008) ----
+
+const CONVERT_URL = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'convert.mjs')).href;
+const FOREIGN_LOCK = `${JSON.stringify({ pid: 999999, createdAt: CREATED_AT, token: 'not ours' })}\n`;
+const failing = (code) => Object.assign(new Error(code), { code });
+
+/** Every entry under `dir`: relative path, and size and SHA-256 for a file. */
+function listing(dir) {
+  const out = new Map();
+  const walk = (at) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) {
+        out.set(`${relative(dir, path)}${sep}`, 'dir');
+        walk(path);
+      } else {
+        const bytes = readFileSync(path);
+        out.set(relative(dir, path), `${bytes.length} ${createHash('sha256').update(bytes).digest('hex')}`);
+      }
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+/** Move the station run folder away and put a junction into the LBA run in its place; false where links cannot be made. */
+function swapIntoRun(stationRunDir, runDir) {
+  // Windows refuses to move a folder while the writer briefly holds a handle inside it, so retry for a while.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(stationRunDir, `${stationRunDir}-moved`);
+      break;
+    } catch (error) {
+      if (attempt >= 100 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try {
+    symlinkSync(runDir, stationRunDir, 'junction');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function assertRootInRun(promise) {
+  const outcome = await promise.then(() => null, (error) => error);
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', `expected root-in-run, got ${outcome}`);
+}
+
+test('T-014.1: a station run folder swapped for a link into the run while addStationMarker waits for the lock is refused root-in-run, and the run folder stays', async (t) => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  mkdirSync(stationRunDir, { recursive: true });
+  writeFileSync(join(stationRunDir, `${STATION_MARKERS_FILE}.lock`), FOREIGN_LOCK);
+  const before = listing(run.runDir);
+  let swapped = false;
+  let linked = false;
+  let attempts = 0;
+  const opensAfterSwap = [];
+  // Swap right after the third attempt finds the lock held, while the writer sleeps before the next one: a swap
+  // between a check and its open cannot be caught by any path check (the post-acquire check refuses it then).
+  const fs = {
+    writeFile: writeFileAsync,
+    rename,
+    async open(path, flags) {
+      if (swapped) opensAfterSwap.push(path);
+      try {
+        return await open(path, flags);
+      } catch (error) {
+        attempts += 1;
+        if (attempts === 3 && error.code === 'EEXIST') {
+          linked = swapIntoRun(stationRunDir, run.runDir);
+          swapped = true;
+        }
+        throw error;
+      }
+    },
+  };
+  const adding = addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'waits', createdAt: CREATED_AT, fs });
+  await adding.catch(() => {});
+  assert.ok(swapped, 'the writer waited for the lock');
+  if (!linked) {
+    t.skip('junctions cannot be made here');
+    return;
+  }
+  await assertRootInRun(adding);
+  assert.deepEqual(opensAfterSwap, [], 'no lock was taken through the link');
+  assert.deepEqual(listing(run.runDir), before, 'no lock, sidecar or staging file in the run folder');
+});
+
+test('T-014.1: a station run folder swapped for a link into the run just after the lock is taken is refused before the sidecar is read or staged', async (t) => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  mkdirSync(stationRunDir, { recursive: true });
+  const before = listing(run.runDir);
+  let linked = null;
+  const writes = [];
+  const fs = {
+    writeFile: async (path, ...rest) => {
+      writes.push(path);
+      return writeFileAsync(path, ...rest);
+    },
+    rename,
+    async open(path, flags) {
+      const handle = await open(path, flags);
+      // Swap once the lock is written and closed: Windows cannot move a folder holding an open file.
+      return {
+        writeFile: (...args) => handle.writeFile(...args),
+        async close() {
+          await handle.close();
+          linked = swapIntoRun(stationRunDir, run.runDir);
+        },
+      };
+    },
+  };
+  const outcome = addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'swapped', createdAt: CREATED_AT, fs });
+  if (!(await outcome.then(() => linked, () => linked))) {
+    t.skip('junctions cannot be made here');
+    return;
+  }
+  await assertRootInRun(outcome);
+  assert.deepEqual(writes, [], 'no staging file was written through the link');
+  assert.deepEqual(listing(run.runDir), before);
+});
+
+test('T-014.1: a station run folder swapped for a link into the run during the staging write is refused before the rename', async (t) => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  mkdirSync(stationRunDir, { recursive: true });
+  const before = listing(run.runDir);
+  let linked = null;
+  const fs = {
+    async writeFile(path, ...rest) {
+      await writeFileAsync(path, ...rest);
+      linked = swapIntoRun(stationRunDir, run.runDir);
+    },
+    rename,
+  };
+  const outcome = addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'swapped', createdAt: CREATED_AT, fs });
+  if (!(await outcome.then(() => linked, () => linked))) {
+    t.skip('junctions cannot be made here');
+    return;
+  }
+  await assertRootInRun(outcome);
+  assert.deepEqual(listing(run.runDir), before);
+});
+
+test('T-010.3: writers in separate node processes take the lock in turn: every marker written survives, any refusal is busy', async () => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  const children = 6;
+  const each = 4;
+  const child = `
+    const [url, runDir, stationRoot, n, each] = process.argv.slice(1);
+    const { addStationMarker } = await import(url);
+    const results = [];
+    for (let k = 0; k < Number(each); k += 1) {
+      const label = 'process ' + n + '-' + k;
+      try {
+        await addStationMarker({ runDir, stationRoot, instantMs: k, label, createdAt: '${CREATED_AT}' });
+        results.push({ label, ok: true });
+      } catch (error) {
+        results.push({ label, ok: false, code: error.code, message: error.message });
+      }
+    }
+    process.stdout.write(JSON.stringify(results));
+  `;
+  const runChild = (n) => new Promise((done, fail) => {
+    const proc = spawn(process.execPath, ['--input-type=module', '-e', child, CONVERT_URL, run.runDir, station, String(n), String(each)], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    proc.stdout.on('data', (chunk) => { out += chunk; });
+    proc.stderr.on('data', (chunk) => { err += chunk; });
+    proc.on('error', fail);
+    proc.on('close', (code) => (code === 0 ? done(JSON.parse(out)) : fail(new Error(`child ${n} exited ${code}: ${err}`))));
+  });
+  const results = (await Promise.all(Array.from({ length: children }, (_, n) => runChild(n)))).flat();
+  assert.equal(results.length, children * each);
+  for (const r of results.filter((x) => !x.ok)) assert.equal(r.code, 'busy', r.message);
+  const kept = (await readStationMarkers(stationRunDir)).map((m) => m.label);
+  const written = results.filter((r) => r.ok).map((r) => r.label);
+  assert.ok(written.length > 0);
+  assert.deepEqual([...kept].sort(), [...written].sort(), 'every marker written survives, once');
+  assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], 'no lock or staging file is left');
+});
+
+test('T-010.3: a lock whose body another writer replaced while this one wrote is left in place on release', async () => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  const lockPath = join(stationRunDir, `${STATION_MARKERS_FILE}.lock`);
+  const fs = {
+    async writeFile(path, ...rest) {
+      writeFileSync(lockPath, FOREIGN_LOCK);
+      return writeFileAsync(path, ...rest);
+    },
+    rename,
+  };
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'written', createdAt: CREATED_AT, fs });
+  assert.equal(readFileSync(lockPath, 'utf8'), FOREIGN_LOCK, 'the replacement lock is not ours to remove');
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label), ['written']);
+});
+
+test('T-010.3: a lock created whose body cannot be written is removed before the error is rethrown', async () => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'kept', createdAt: CREATED_AT });
+  const sidecar = readFileSync(join(stationRunDir, STATION_MARKERS_FILE));
+  // With the handle's identity known, and without it, after a part write (a prefix of the body).
+  for (const withStat of [true, false]) {
+    const fs = {
+      writeFile: writeFileAsync,
+      rename,
+      async open(path, flags) {
+        const handle = await open(path, flags);
+        return {
+          ...(withStat ? { stat: (options) => handle.stat(options) } : {}),
+          writeFile: async (body) => {
+            await handle.writeFile(body.slice(0, 5));
+            throw failing('ENOSPC');
+          },
+          close: () => handle.close(),
+        };
+      },
+    };
+    await assert.rejects(addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'lost', createdAt: CREATED_AT, fs }), { code: 'ENOSPC' });
+    assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], `no part-written lock is left (stat ${withStat})`);
+    assert.deepEqual(readFileSync(join(stationRunDir, STATION_MARKERS_FILE)), sidecar);
+  }
+});
+
+test('T-010.3: a lock another writer put in place while ours was being written is left alone when our write fails', async () => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'kept', createdAt: CREATED_AT });
+  const sidecar = readFileSync(join(stationRunDir, STATION_MARKERS_FILE));
+  const lockPath = join(stationRunDir, `${STATION_MARKERS_FILE}.lock`);
+  for (const withStat of [true, false]) {
+    const fs = {
+      writeFile: writeFileAsync,
+      rename,
+      async open(path, flags) {
+        const handle = await open(path, flags);
+        return {
+          ...(withStat ? { stat: (options) => handle.stat(options) } : {}),
+          writeFile: async () => {
+            // Windows keeps an open file's name, so close ours before the other writer replaces it.
+            await handle.close();
+            rmSync(lockPath);
+            writeFileSync(lockPath, FOREIGN_LOCK);
+            throw failing('ENOSPC');
+          },
+          close: () => handle.close(),
+        };
+      },
+    };
+    await assert.rejects(addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'lost', createdAt: CREATED_AT, fs }), { code: 'ENOSPC' });
+    assert.equal(readFileSync(lockPath, 'utf8'), FOREIGN_LOCK, `the other writer's lock stays (stat ${withStat})`);
+    assert.deepEqual(readFileSync(join(stationRunDir, STATION_MARKERS_FILE)), sidecar);
+    rmSync(lockPath);
+  }
+});
+
+test('T-010.3: addStationMarker refuses a lockTimeoutMs that is not a finite number of 0 or more, before it writes anything', async () => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  for (const lockTimeoutMs of [Number.NaN, Number.POSITIVE_INFINITY, -1, '100', null]) {
+    await refusal(addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'x', createdAt: CREATED_AT, lockTimeoutMs }), 'bad-input');
+  }
+  assert.equal(existsSync(stationRunDir), false, 'nothing was created');
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'x', createdAt: CREATED_AT, lockTimeoutMs: 0 });
+  assert.equal((await readStationMarkers(stationRunDir)).length, 1, 'a timeout of 0 tries once');
+});
+
+test('T-010.3: a createdAt naming a day its month does not have is refused on add and on sidecar read', async () => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  const add = (createdAt) => addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'x', createdAt });
+  for (const bad of ['2031-02-30T00:00:00Z', '2031-02-29T00:00:00Z', '2100-02-29T00:00:00Z', '2031-04-31T00:00:00Z', '2031-13-01T00:00:00Z', '2031-00-10T00:00:00Z', '2031-03-00T00:00:00Z', '2031-03-14T24:00:00Z', '2031-03-14T09:60:00Z', '2031-03-14T09:40:61Z', '2031-03-14T09:40:00+25:00']) {
+    await refusal(add(bad), 'bad-input');
+  }
+  assert.equal(existsSync(stationRunDir), false, 'nothing was created');
+  for (const good of ['2032-02-29T00:00:00Z', '2000-02-29T23:59:59.999Z', '2031-12-31T23:59+01:00']) await add(good);
+  assert.equal((await readStationMarkers(stationRunDir)).length, 3);
+
+  const sidecarPath = join(stationRunDir, STATION_MARKERS_FILE);
+  const file = JSON.parse(readFileSync(sidecarPath, 'utf8'));
+  file.markers[1].createdAt = '2031-02-30T09:40:00.000Z';
+  writeFileSync(sidecarPath, `${JSON.stringify(file, null, 2)}\n`);
+  await refusal(readStationMarkers(stationRunDir), 'bad-input');
+});
+
+test('T-010.3: markers at one instant stay ties by integer nanoseconds (1.005 ms), so a DETT tag stays before a station marker', async () => {
+  const parent = nextDir();
+  const run = await writeSyntheticRun(parent);
+  const trace = syntheticDettTrace(run.t0Us, { offsetsUs: [1005] });
+  Object.assign(trace.events[0], { vi: 'Invented.vi', event: 'User Defined', details: 'invented tag' });
+  const station = join(parent, 'station');
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1.005, label: 'invented station marker', createdAt: CREATED_AT });
+  const result = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(trace), visa: injectedVisaSource(run.visaCalls) });
+  const rows = markerRows(readTdms(readFileSync(result.tdmsPath))).filter((r) => r.Kind === 'dett-user-event' || r.Kind === 'station-marker');
+  assert.deepEqual(rows.map((r) => r.Kind), ['dett-user-event', 'station-marker']);
+  assert.equal(rows[0].TimeNs, rows[1].TimeNs, 'one instant');
+  assert.ok(rows[1].Time_s < rows[0].Time_s, 'their float Time_s differ, so a float sort would swap them');
 });

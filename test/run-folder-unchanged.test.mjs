@@ -211,7 +211,7 @@ test('T-014.4: a station root that already holds earlier run-<uuid>/run.tdms out
 
 test('T-014.3: a station root inside a captures\\run-* folder is refused before any input is read', async () => {
   const parent = join(work.dir, 'refused');
-  const runDir = join(parent, 'captures', 'run-00000000-0000-4000-8000-00000000000a');
+  const runDir = join(parent, 'captures', ['run', '00000000-0000-4000-8000-00000000000a'].join('-'));
   const roots = [
     join(runDir, 'station'),
     join(parent, 'captures', 'run-other', 'deeper', 'station'),

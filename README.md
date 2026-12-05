@@ -34,18 +34,21 @@ later, as CI runs.
   from `frames.jsonl`, `resources.jsonl`, `gpu.jsonl`, `dett-det`, `dett-txt` and `iotrace-export`, each input the
   run did not have.
 - Markers ([ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)): the `Markers`
-  group holds, in time order, each `capture.json` marker at `Time_s` = `instantMs` / 1000, each DETT User Defined
-  event as kind `dett-user-event` with its details as the label (once the DETT `.txt` join gives the event text,
-  #12), and each station marker. Station markers live in `<dir>\run-<uuid>\markers.station.json`, beside
-  `run.tdms` and never in the run folder: `{ "schema": "diadem-reviewer-station/markers@1", "markers": [...] }`,
-  each entry with `kind` `station-marker`, `instantMs` on LBA's axis, a `label` of at most 80 characters,
-  `createdAt` (ISO 8601) and an optional `id`. `addStationMarker` in `src/convert.mjs` adds one with the station
-  root checks and a staged write; every conversion merges the file without changing it, and refuses one that breaks
-  these rules.
+  group holds, in time order (by integer nanoseconds; rows at one instant keep the order `capture.json`, DETT,
+  station), each `capture.json` marker at `Time_s` = `instantMs` / 1000, each DETT User Defined event as kind
+  `dett-user-event` with its details as the label (once the DETT `.txt` join gives the event text, #12), and each
+  station marker. Station markers live in `<dir>\run-<uuid>\markers.station.json`, beside `run.tdms` and never in
+  the run folder: `{ "schema": "diadem-reviewer-station/markers@1", "markers": [...] }`, each entry with `kind`
+  `station-marker`, `instantMs` on LBA's axis, a `label` of at most 80 characters, `createdAt` (a valid ISO 8601
+  date and time; a day its month lacks is refused) and an optional `id`. `addStationMarker` in `src/convert.mjs`
+  adds one with the station root checks and a staged write; every conversion merges the file without changing it,
+  and refuses one that breaks these rules.
 - Station markers are written under an exclusive lock, `markers.station.json.lock` in the same folder, which holds
   the writer's pid, the time it was taken and a token. A writer that finds it waits about 2 s, then is refused with
   `busy`. The lock is removed when the write ends, also on failure, but a writer that was killed leaves it behind,
-  and no writer ever removes another's lock. To clear a stale lock, check that the pid it names is no longer
+  and no writer ever removes another's lock. The station root is checked again before each lock attempt, once the
+  lock is held and before the rename, so a station run folder swapped for a link into a run during the wait is
+  refused with `root-in-run`. To clear a stale lock, check that the pid it names is no longer
   running and that no other station is writing markers for that run, then delete
   `<dir>\run-<uuid>\markers.station.json.lock` by hand.
 - `src/tdms-writer.mjs`: a TDMS 2.0 writer in one segment, with no dependencies.
