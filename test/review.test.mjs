@@ -48,3 +48,9 @@ test('the operator fixture has reviewable images and trace labels at the T-015 p
     await rm(parent, { recursive: true, force: true });
   }
 });
+
+test('a refused or failed open leaves the Data Portal and VIEW as they were', { skip: process.platform !== 'win32' }, () => {
+  const script = fileURLToPath(new URL('./review-open.wsf', import.meta.url));
+  const output = execFileSync('cscript.exe', ['//nologo', script], { encoding: 'utf8' });
+  assert.match(output, /a refused run never loads; a failed open leaves the portal and VIEW as they were/);
+});

@@ -1,0 +1,165 @@
+<?xml version="1.0"?>
+<job id="ReviewOpen">
+  <script language="VBScript" src="../diadem/review.vbs"/>
+  <script language="VBScript"><![CDATA[
+' Stand-ins for the DIAdem objects DrsOpenReview touches; no DIAdem is started.
+Class NamedValue
+  Public Name, Value, Channels
+End Class
+
+Class NamedList
+  Private items
+  Public ListInstanceProperties
+  Private Sub Class_Initialize()
+    Set items = CreateObject("Scripting.Dictionary")
+    items.CompareMode = vbTextCompare
+  End Sub
+  Public Sub Put(name, value, channelCount)
+    Dim entry
+    Set entry = New NamedValue
+    entry.Name = name
+    entry.Value = value
+    Set entry.Channels = New NamedList
+    Dim i
+    For i = 1 To channelCount
+      Call entry.Channels.Put("c" & i, 0, 0)
+    Next
+    Set items(name) = entry
+  End Sub
+  Private Function KeyOf(nameOrIndex)
+    Dim keys, key
+    If VarType(nameOrIndex) = vbString Then
+      key = nameOrIndex
+    Else
+      keys = items.Keys
+      key = keys(nameOrIndex - 1)
+    End If
+    If Not items.Exists(key) Then Err.Raise 9, "Test", "No item " & nameOrIndex
+    KeyOf = key
+  End Function
+  Public Property Get Count()
+    Count = items.Count
+  End Property
+  Public Function Exists(name)
+    Exists = items.Exists(name)
+  End Function
+  Public Default Function Item(nameOrIndex)
+    Set Item = items(KeyOf(nameOrIndex))
+  End Function
+  Public Sub Remove(nameOrIndex)
+    items.Remove KeyOf(nameOrIndex)
+  End Sub
+End Class
+
+Class TestRoot
+  Public ChannelGroups, Properties
+End Class
+
+Class TestData
+  Public Root
+End Class
+
+Class BrokenSheet
+  Public Property Get ActiveArea()
+    Err.Raise 1516, "VIEW", "Area split failed (test)."
+  End Property
+End Class
+
+Class TestSheets
+  Private names
+  Private Sub Class_Initialize()
+    Set names = CreateObject("Scripting.Dictionary")
+  End Sub
+  Public Function Exists(name)
+    Exists = names.Exists(name)
+  End Function
+  Public Function Add(name)
+    names(name) = True
+    Set Add = New BrokenSheet
+  End Function
+  Public Sub Remove(name)
+    names.Remove name
+  End Sub
+End Class
+
+Class TestView
+  Public Sheets
+End Class
+
+Class TestRootElement
+  Public Properties
+End Class
+
+Class TestStore
+  Public Function RootElements(index)
+    Dim element
+    Set element = New TestRootElement
+    Set element.Properties = header
+    Set RootElements = element
+  End Function
+End Class
+
+Class TestHeaderAccess
+  Public Function Open(file, filter, readOnly)
+    If filter <> "TDMS" Or readOnly <> True Then Err.Raise 1517, "Test", "Header must be opened read-only as TDMS."
+    Set Open = New TestStore
+  End Function
+End Class
+
+Dim Data, View, header, loads, fso, folder
+Set fso = CreateObject("Scripting.FileSystemObject")
+
+Function CreateDataFileHeaderAccess()
+  Set CreateDataFileHeaderAccess = New TestHeaderAccess
+End Function
+
+Sub DataFileLoad(file, filter, mode)
+  loads = loads + 1
+  Call Data.Root.ChannelGroups.Put("Frames", Empty, 6)
+  Call Data.Root.ChannelGroups.Put("Resources", Empty, 4)
+  Call Data.Root.Properties.Put("drs_schema", "diadem-reviewer-station/run@1", 0)
+  Call Data.Root.Properties.Put("lba_run_dir", folder, 0)
+End Sub
+
+Function Attempt()
+  On Error Resume Next
+  Call DrsOpenReview("C:\runs\run.tdms")
+  Attempt = Err.Number & " " & Err.Description
+End Function
+
+Sub Expect(label, actual, expected)
+  If CStr(actual) <> CStr(expected) Then Err.Raise 1515, "T-015", label & ": expected " & expected & "; got " & actual
+End Sub
+
+Set Data = New TestData
+Set Data.Root = New TestRoot
+Set Data.Root.ChannelGroups = New NamedList
+Set Data.Root.Properties = New NamedList
+Call Data.Root.ChannelGroups.Put("Group", Empty, 0)
+Call Data.Root.Properties.Put("name", "Operator portal", 0)
+Set View = New TestView
+Set View.Sheets = New TestSheets
+Set header = New NamedList
+loads = 0
+
+folder = fso.BuildPath(fso.GetSpecialFolder(2), "drs-no-such-capture-folder")
+Call header.Put("drs_schema", "diadem-reviewer-station/run@1", 0)
+Call header.Put("lba_run_dir", folder, 0)
+Call Expect("Moved capture", Attempt(), (vbObjectError + 1515) & " Original capture folder is missing. Convert the run on this laptop.")
+Call Expect("Loads after refusal", loads, 0)
+
+folder = fso.GetSpecialFolder(2).Path
+Call header.Put("lba_run_dir", folder, 0)
+Dim i
+For i = 1 To 2
+  Call Expect("VIEW failure " & i, Attempt(), "1516 Area split failed (test).")
+  Call Expect("Loads " & i, loads, i)
+  Call Expect("Groups after rollback " & i, Data.Root.ChannelGroups.Count, 1)
+  Call Expect("Kept group " & i, Data.Root.ChannelGroups(1).Name, "Group")
+  Call Expect("Root properties after rollback " & i, Data.Root.Properties.Count, 1)
+  Call Expect("Kept root property " & i, Data.Root.Properties("name").Value, "Operator portal")
+  Call Expect("Sheet after rollback " & i, View.Sheets.Exists("DRS Review"), False)
+Next
+WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were, twice (no DIAdem)."
+  ]]></script>
+</job>

@@ -32,7 +32,10 @@
    you intend to switch to the review sheet and there are no loaded channels
    (NI's `EXAMPLE` data shown at DIAdem start counts). Proceed only when it prints
    `DRS Review opened`; any other ending, or a DIAdem error dialog, is a launch
-   failure, and no review is open. To measure launch time, use
+   failure. A run whose header is refused (not a DRS run, or its capture folder
+   is missing) is never loaded; a failure after loading removes the groups, root
+   properties and `DRS Review` sheet that the attempt added, so you can retry
+   without clearing anything. To measure launch time, use
    `Measure-Command { .\tools\open-review.ps1 }`
    (with the same switch if appropriate). This is synthetic conversion and VIEW
    setup time, **not** a Benchmark Actor capture time.

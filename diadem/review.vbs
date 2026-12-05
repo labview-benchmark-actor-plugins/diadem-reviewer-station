@@ -27,27 +27,77 @@ Sub DrsEvents(chart, group, yName, labelName)
   curve.LabelRepetitionMode = eVIEWLabelRepetitionEveryPoint
 End Sub
 
+' Read the run's root properties from its header so a refused run never reaches the Data Portal.
+Sub DrsCheckRun(tdms)
+  Dim access, store, props, schema, folder, fso
+  Set access = CreateDataFileHeaderAccess
+  Set store = access.Open(tdms, "TDMS", True)
+  Set props = store.RootElements(1).Properties
+  props.ListInstanceProperties = True
+  Call DrsRequire(props.Exists("drs_schema"), "Not a DRS run. Use run.tdms produced by drs-convert.")
+  schema = props("drs_schema").Value
+  folder = ""
+  If props.Exists("lba_run_dir") Then folder = props("lba_run_dir").Value
+  Set props = Nothing
+  Set store = Nothing
+  Call DrsRequire(schema = "diadem-reviewer-station/run@1", "Unsupported DRS run schema.")
+  Set fso = CreateObject("Scripting.FileSystemObject")
+  Call DrsRequire(Mid(folder, 2, 2) = ":\" And Len(folder) > 3, "Frames must be in a trusted local capture folder.")
+  Call DrsRequire(fso.FolderExists(folder), "Original capture folder is missing. Convert the run on this laptop.")
+End Sub
+
+' Opens the run, or leaves the Data Portal and VIEW as they were and raises the reason.
 Sub DrsOpenReview(tdms)
-  Dim groups, sheet, resources, disk, gpu, dett, visa, markers, picture, caption, table
-  Dim hostChart, diskChart, gpuChart, channel, curve, level, i, group, times, xMin, xMax, key
+  Dim groups, group, props, rootNames, groupCount, i, key, number, source, description
   Set groups = Data.Root.ChannelGroups
   Call DrsRequire(Not View.Sheets.Exists("DRS Review"), "DRS Review already exists. Use its sheet or start a separate review session.")
   ' A fresh Data Portal may contain its default group without any channels.
-  For Each group In groups
+  For i = 1 To groups.Count
+    Set group = groups(i)
     Call DrsRequire(group.Channels.Count = 0, "Data Portal is not empty. Use an empty review session; DRS will not clear your data.")
     For Each key In Array("Frames", "Resources", "Gpu", "DettEvents", "VisaCalls", "Markers", "Uniform")
       Call DrsRequire(StrComp(group.Name, key, vbTextCompare) <> 0, "Data Portal already contains a station group. Use an empty review session.")
     Next
   Next
-  Call DataFileLoad(tdms, "TDMS", "Load")
-  Call DrsRequire(Data.Root.Properties.Exists("drs_schema"), "Not a DRS run. Use run.tdms produced by drs-convert.")
-  Call DrsRequire(Data.Root.Properties("drs_schema").Value = "diadem-reviewer-station/run@1", "Unsupported DRS run schema.")
-  Dim fso, folder
-  Set fso = CreateObject("Scripting.FileSystemObject")
-  folder = Data.Root.Properties("lba_run_dir").Value
-  Call DrsRequire(Mid(folder, 2, 2) = ":\" And Len(folder) > 3, "Frames must be in a trusted local capture folder.")
-  Call DrsRequire(fso.FolderExists(folder), "Original capture folder is missing. Convert the run on this laptop.")
+  Call DrsCheckRun(tdms)
+  groupCount = groups.Count
+  Set props = Data.Root.Properties
+  Set rootNames = CreateObject("Scripting.Dictionary")
+  rootNames.CompareMode = vbTextCompare
+  For i = 1 To props.Count
+    rootNames(props(i).Name) = True
+  Next
+  On Error Resume Next
+  Call DrsBuildReview(tdms)
+  If Err.Number = 0 Then Exit Sub
+  number = Err.Number
+  source = Err.Source
+  description = Err.Description
+  On Error GoTo 0
+  Call DrsUndoOpen(groupCount, rootNames)
+  Err.Raise number, source, description
+End Sub
 
+' The portal had no channels and no DRS Review sheet, so every later group, root property and the sheet are this run's.
+Sub DrsUndoOpen(groupCount, rootNames)
+  Dim groups, props, i
+  On Error Resume Next
+  If View.Sheets.Exists("DRS Review") Then Call View.Sheets.Remove("DRS Review")
+  Set groups = Data.Root.ChannelGroups
+  For i = groups.Count To groupCount + 1 Step -1
+    Call groups.Remove(i)
+  Next
+  Set props = Data.Root.Properties
+  For i = props.Count To 1 Step -1
+    If Not rootNames.Exists(props(i).Name) Then Call props.Remove(i)
+  Next
+End Sub
+
+Sub DrsBuildReview(tdms)
+  Dim groups, sheet, resources, disk, gpu, dett, visa, markers, picture, caption, table
+  Dim hostChart, diskChart, gpuChart, channel, curve, level, i, group, times, xMin, xMax, key
+  Call DataFileLoad(tdms, "TDMS", "Load")
+  Set groups = Data.Root.ChannelGroups
   Set sheet = View.Sheets.Add("DRS Review")
   Set resources = sheet.ActiveArea
   Set picture = resources.SplitRight("Frame", 0.34)
