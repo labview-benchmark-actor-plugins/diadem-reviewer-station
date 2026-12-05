@@ -134,6 +134,71 @@ test('T-023 E7: marker, DETT type/VI, strict slow VISA and gap steps have known 
   }
 });
 
+test('T-023 E7: repeated filtered steps reuse their index across cursor seeks', async () => {
+  const f = await fixture();
+  const driver = new StubDriver();
+  const agent = new Agent({ driverFactory: () => driver });
+  await ok(agent, 'open', f.args);
+  let comparisons = 0;
+  const matches = driver.context.matches;
+  driver.context.matches = (...args) => { comparisons += 1; return matches(...args); };
+  const filter = { by: 'dett', vi: hash('Invented VI 1.vi') };
+  for (let i = 0; i < 12; i += 1) {
+    await ok(agent, 'cursor.set', { instantS: 0.1 });
+    for (const [direction, row] of [['next', 4], ['next', 5], ['previous', 4]]) {
+      const step = await ok(agent, 'cursor.step', { ...filter, direction });
+      assert.equal(step.selection.row, row);
+      assert.equal(step.state.instantS, 0.2);
+    }
+  }
+  assert.equal(comparisons, driver.values('DettEvents', 'Time_s').length,
+    'each event is filtered only once, not once per step or cursor seek');
+});
+
+test('T-023 E7: open sessions see each other\'s marker edits and invalidate tied selections', async () => {
+  const f = await fixture();
+  const other = new Agent();
+  await ok(f.agent, 'open', { ...f.args, instantS: 0.2 });
+  await ok(other, 'open', { ...f.args, instantS: 0.2 });
+  await ok(other, 'cursor.set', { instantS: 0.1 });
+  assert.equal((await ok(other, 'cursor.step', { by: 'marker', direction: 'next' })).selection.row, 2);
+  const added = await ok(f.agent, 'marker.add', { label: 'shared station marker' });
+  let state = await ok(other, 'state');
+  assert.equal(state.E1.markerCount, 2);
+  assert.equal(state.markers.find((marker) => marker.id === added.marker.id)?.instantS, 0.2);
+  assert.equal((await ok(other, 'cursor.step', { by: 'marker', direction: 'next' })).state.instantS, 0.7,
+    'an external edit clears the old tied-row selection before the next step');
+  assert.equal((await ok(other, 'cursor.set', { markerId: added.marker.id })).state.instantS, 0.2);
+  await ok(other, 'marker.remove', { id: added.marker.id });
+  state = await ok(f.agent, 'state');
+  assert.equal(state.E1.markerCount, 1);
+  assert.equal(state.markers.some((marker) => marker.id === added.marker.id), false);
+  const removed = await f.agent.execute(request('cursor.set', { markerId: added.marker.id }));
+  assert.equal(removed.data.code, 'marker-not-found');
+  assert.equal((await ok(f.agent, 'state')).instantS, 0.2);
+  const newMarker = await ok(f.agent, 'marker.add', { label: 'clip from another session' });
+  const clip = await ok(other, 'report.clip', { fromMarkerId: newMarker.marker.id, toMarkerId: 'fixture-end' });
+  assert.equal(clip.pageCount, 3);
+  await rm(join(f.converted.stationRunDir, 'markers.station.json'));
+  assert.equal((await ok(other, 'state')).E1.markerCount, 1, 'external sidecar deletion removes station markers');
+});
+
+test('T-023 E7: concurrent first opens share one complete, stable station salt', async () => {
+  const f = await fixture();
+  const path = join(f.args.stationRoot, SALT_FILE);
+  await rm(path);
+  const agents = Array.from({ length: 8 }, () => new Agent());
+  const opened = await Promise.all(agents.map((agent) => agent.execute(request('open', { ...f.args, instantS: 0.2 }))));
+  assert.ok(opened.every((result) => result.exitCode === 0),
+    JSON.stringify(opened.map(({ exitCode, cause }) => ({ exitCode, cause }))));
+  const salts = await readFile(path);
+  assert.equal(salts.length, 32);
+  const vi = opened[0].data.state.E1.dett[0].vi;
+  assert.ok(opened.every((result) => result.data.state.E1.dett[0].vi === vi));
+  assert.equal((await ok(new Agent(), 'open', { ...f.args, instantS: 0.2 })).state.E1.dett[0].vi, vi);
+  assert.deepEqual(await readFile(path), salts);
+});
+
 test('T-023 E7: station-only marker add/remove refreshes E1 and leaves capture and converted TDMS bytes unchanged', async () => {
   const f = await fixture();
   const before = await treeDigest(f.run.runDir);

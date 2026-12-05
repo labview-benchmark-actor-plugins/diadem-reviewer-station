@@ -47,7 +47,7 @@ const CAUSES = Object.freeze({
   'step-boundary': 'no matching step in that direction; cursor is unchanged',
   'clip-order': 'clip end precedes its start; choose ordered markers',
   'empty-clip': 'no written frames in the closed marker interval',
-  'busy': 'station markers are busy; wait for the writer; do not remove its lock',
+  'busy': 'station files are busy; wait for the writer; do not remove its lock',
   'log-failed': 'local command logging failed; command may have completed; inspect station state before retrying',
   'io-failed': 'local I/O failed; check station permissions and required files before retrying',
   'driver-failed': 'driver failed; inspect station state before retrying',

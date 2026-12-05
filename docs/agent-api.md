@@ -74,6 +74,9 @@ Stepping:
 - Initially event stepping is strictly before/after the cursor. Repeated event steps with
   the same filters visit tied rows in stable source order; reversing direction visits the
   preceding tied row. Setting/opening the cursor or editing markers clears this row selection.
+  The stub caches one filtered index per step kind, replacing it when that kind's filter
+  changes. A first lookup uses binary search; repeated steps advance directly through the
+  index, without rescanning the trace or recalculating every VI HMAC.
 
 State:
 
@@ -110,6 +113,7 @@ The operator owns these files:
 | Path under station root | Purpose |
 | --- | --- |
 | `.drs-agent-salt` | 32 random bytes, exclusively created once (mode 0600 where supported); never returned or logged |
+| `.drs-agent-salt.lock` | Temporary owned lock serializing salt creation and reads across sessions; the same 2-second wait and ownership rules as marker edits |
 | `run-<uuid>\agent\reveal.json` | Optional operator file, exactly `{"revealNames":true}` or `{"revealNames":false}` |
 | `run-<uuid>\agent\commands.jsonl` | Append-only local command arguments, exit code, cause, evidence kind, redaction flag and elapsed milliseconds |
 | `run-<uuid>\markers.station.json` | Existing station marker sidecar; add/remove share its existing lock and staged-write helpers |
@@ -138,7 +142,10 @@ can keep using that safe audit destination without claiming a driver is open. Ma
 are logged as an opaque hash, not as untrusted property names or parser error text.
 Latency is command processing time up to the append, not E6 picture/display latency.
 
-Marker edits re-read the sidecar and re-correlate its merged markers at the preserved cursor.
+State and marker-dependent commands re-read the sidecar, so another session's additions,
+removals or sidecar deletion are visible without reopening. Changed content re-correlates
+the merged markers at the preserved cursor and invalidates the cached marker step index
+and tied-marker selection. Unchanged content does not rerun whole-trace correlation.
 The stub **does not rewrite** the converted fixture or pretend to have reloaded DIAdem.
 The real driver must reconvert/reload as ADR-0019 decision 4 requires.
 Clip evidence contains one page record per written frame (including earlier written ties);

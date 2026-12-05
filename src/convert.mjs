@@ -906,7 +906,7 @@ const LOCK_SUFFIX = '.lock';
  * when that write or the close fails, the lock is removed only while it is provably ours (isOurLock), and the error
  * is rethrown; a lock not provably ours, an empty one included, is left. `openFile` replaces node:fs/promises' open in tests.
  */
-async function acquireLock(lockPath, timeoutMs, check, openFile) {
+export async function acquireLock(lockPath, timeoutMs, check, openFile) {
   const token = randomBytes(16).toString('hex');
   const body = `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString(), token })}\n`;
   const deadline = Date.now() + timeoutMs;
@@ -956,7 +956,7 @@ async function isOurLock(lockPath, identity, body) {
 }
 
 /** Remove a lock only while it still holds what this writer wrote. */
-async function releaseLock({ lockPath, body }) {
+export async function releaseLock({ lockPath, body }) {
   if ((await readText(lockPath).catch(() => null)) === body) await rm(lockPath, { force: true });
 }
 

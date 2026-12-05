@@ -22,12 +22,12 @@ const STRING_COLUMNS = new Set(['Image', 'VI', 'Event', 'Details', 'Call', 'Type
 const FLOAT_COLUMNS = new Set(['Time_s', 'ArrivalTimed', 'Interval_s', 'Duration_s']);
 const finiteOrNull = (value) => Number.isFinite(value) ? value : null;
 
-function upperBound(times, instantS) {
+function upperBound(times, instantS, includeEqual = true) {
   let lo = 0;
   let hi = times.length;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
-    if (times[mid] <= instantS) lo = mid + 1;
+    if (times[mid] < instantS || (includeEqual && times[mid] === instantS)) lo = mid + 1;
     else hi = mid;
   }
   return lo;
@@ -64,6 +64,8 @@ export class StubDriver {
     })).filter((marker) => marker.kind !== STATION_MARKER_KIND);
     this.written = this.values('Frames', 'Written').flatMap((written, i) =>
       written && this.values('Frames', 'ShownRow')[i] === i + 1 ? [i + 1] : []);
+    this.stepIndexes = new Map();
+    this.markerSignature = undefined;
     await this.refreshMarkers();
     this.instantS = 0;
     this.selection = null;
@@ -114,6 +116,8 @@ export class StubDriver {
 
   async refreshMarkers() {
     const station = (await readStationMarkers(this.context.stationRunDir)) ?? [];
+    const signature = JSON.stringify(station);
+    if (signature === this.markerSignature) return;
     const added = station.map((marker) => {
       const timeNs = this.t0Ns + BigInt(Math.round(marker.instantMs * 1e6));
       return { timeNs, instantS: Number(timeNs - this.t0Ns) / 1e9,
@@ -124,6 +128,9 @@ export class StubDriver {
     const updated = correlate(this.frameRows, this.dettNs, this.visaNs, this.markers.map((marker) => marker.timeNs));
     this.markerCounts = updated.MarkerCount;
     this.firstMarkers = updated.FirstMarkerRow;
+    this.markerSignature = signature;
+    this.stepIndexes.delete('marker');
+    if (this.selection?.by === 'marker') this.selection = null;
   }
 
   marker(selector, stationOnly = false) {
@@ -138,6 +145,7 @@ export class StubDriver {
   }
 
   async cursorSet({ instantS, markerId }) {
+    if (markerId !== undefined) await this.refreshMarkers();
     this.instantS = markerId === undefined ? instantS : this.marker(markerId).instantS;
     this.selection = null;
     return { state: await this.state() };
@@ -145,10 +153,12 @@ export class StubDriver {
 
   async cursorStep(args) {
     const { by, direction } = args;
+    if (by === 'marker') await this.refreshMarkers();
     const times = this.values('Frames', 'Time_s');
     const packet = upperBound(times, this.instantS) - 1;
     let row;
     let instantS;
+    let index;
     const key = JSON.stringify([by, args.eventType ?? null, args.vi ?? null, args.minimumDurationS ?? null]);
     if (by === 'frame') {
       if (direction === 'first') row = this.written[0];
@@ -157,28 +167,32 @@ export class StubDriver {
       else row = this.values('Frames', direction === 'next' ? 'NextWrittenRow' : 'PrevWrittenRow')[packet];
       instantS = times[row - 1];
     } else {
-      let candidates;
-      if (by === 'marker') candidates = this.markers.map((marker, i) => ({ row: i + 1, instantS: marker.instantS }));
-      else {
-        const group = by === 'dett' ? 'DettEvents' : by === 'visa' ? 'VisaCalls' : 'Frames';
-        candidates = this.values(group, 'Time_s').flatMap((time, i) => {
-          const matches = by === 'dett'
-            ? (args.eventType === undefined || this.values(group, 'EventType')[i] === args.eventType)
-              && (args.vi === undefined || this.context.matches(this.values(group, 'VI')[i], args.vi))
-            : by === 'visa' ? this.values(group, 'Duration_s')[i] > args.minimumDurationS : this.values(group, 'Gap')[i] === 1;
-          return matches ? [{ row: i + 1, instantS: time }] : [];
-        });
+      let cached = this.stepIndexes.get(by);
+      if (cached?.key !== key) {
+        let candidates;
+        if (by === 'marker') candidates = this.markers.map((marker, i) => ({ row: i + 1, instantS: marker.instantS }));
+        else {
+          const group = by === 'dett' ? 'DettEvents' : by === 'visa' ? 'VisaCalls' : 'Frames';
+          candidates = this.values(group, 'Time_s').flatMap((time, i) => {
+            const matches = by === 'dett'
+              ? (args.eventType === undefined || this.values(group, 'EventType')[i] === args.eventType)
+                && (args.vi === undefined || this.context.matches(this.values(group, 'VI')[i], args.vi))
+              : by === 'visa' ? this.values(group, 'Duration_s')[i] > args.minimumDurationS : this.values(group, 'Gap')[i] === 1;
+            return matches ? [{ row: i + 1, instantS: time }] : [];
+          });
+        }
+        cached = { key, candidates, times: candidates.map((candidate) => candidate.instantS) };
+        this.stepIndexes.set(by, cached);
       }
-      const previous = this.selection?.key === key ? candidates.findIndex((candidate) => candidate.row === this.selection.row) : -1;
-      const chosen = previous >= 0 ? candidates[previous + (direction === 'next' ? 1 : -1)]
-        : direction === 'next' ? candidates.find((candidate) => candidate.instantS > this.instantS)
-          : candidates.findLast((candidate) => candidate.instantS < this.instantS);
+      index = this.selection?.key === key ? this.selection.index + (direction === 'next' ? 1 : -1)
+        : upperBound(cached.times, this.instantS, direction === 'next') - (direction === 'next' ? 0 : 1);
+      const chosen = cached.candidates[index];
       row = chosen?.row;
       instantS = chosen?.instantS;
     }
     if (!row) throw new AgentError('step-boundary');
     this.instantS = instantS;
-    this.selection = { key, row };
+    this.selection = { key, by, index };
     return { selection: { by, row, instantS }, state: await this.state() };
   }
 
@@ -241,6 +255,7 @@ export class StubDriver {
   }
 
   async state() {
+    await this.refreshMarkers();
     return this.stateAt(this.instantS);
   }
 
@@ -255,6 +270,7 @@ export class StubDriver {
   }
 
   async markerRemove({ id }) {
+    await this.refreshMarkers();
     const marker = this.marker(id, true);
     const removed = this.markerData(marker);
     await removeStationMarker({ runDir: this.context.runDir, stationRoot: this.context.stationRoot, id: marker.id });
@@ -268,6 +284,7 @@ export class StubDriver {
   }
 
   async reportClip({ fromMarkerId, toMarkerId }) {
+    await this.refreshMarkers();
     const from = this.marker(fromMarkerId).instantS;
     const to = this.marker(toMarkerId).instantS;
     if (to < from) throw new AgentError('clip-order');

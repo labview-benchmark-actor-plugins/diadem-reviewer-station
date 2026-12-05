@@ -2,7 +2,10 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { readBounded } from './bounded-read.mjs';
-import { checkStationRoot, isWithin, realpathOfExisting, RUN_DIRECTORY, sameFile } from './convert.mjs';
+import {
+  acquireLock, checkStationRoot, isWithin, realpathOfExisting, releaseLock, RUN_DIRECTORY, sameFile,
+  STATION_MARKERS_LOCK_TIMEOUT_MS,
+} from './convert.mjs';
 import { AgentError } from './agent-contract.mjs';
 
 export const SALT_FILE = '.drs-agent-salt';
@@ -44,25 +47,35 @@ export class AgentStore {
     this.rootReal = await realpathOfExisting(this.stationRoot);
     await this.directory(this.stationRoot);
     const path = join(this.stationRoot, SALT_FILE);
-    await this.guard(path);
-    let handle;
+    const lockPath = `${path}.lock`;
+    const recheck = async () => {
+      await this.guard(path);
+      await this.guard(lockPath);
+    };
+    const lock = await acquireLock(lockPath, STATION_MARKERS_LOCK_TIMEOUT_MS, recheck, open);
     try {
-      handle = await open(path, 'wx', 0o600);
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-    }
-    if (handle) {
+      await this.guard(path);
+      let handle;
       try {
-        await this.checkHandle(path, handle);
-        await handle.writeFile(randomBytes(32));
-      } finally {
-        await handle.close();
+        handle = await open(path, 'wx', 0o600);
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
       }
+      if (handle) {
+        try {
+          await this.checkHandle(path, handle);
+          await handle.writeFile(randomBytes(32));
+        } finally {
+          await handle.close();
+        }
+      }
+      await this.guard(path);
+      const salt = await readBounded(path, 32, { tooLarge: () => new AgentError('salt-invalid') });
+      if (salt.length !== 32) throw new AgentError('salt-invalid');
+      this.salt = salt;
+    } finally {
+      await releaseLock(lock);
     }
-    await this.guard(path);
-    const salt = await readBounded(path, 32, { tooLarge: () => new AgentError('salt-invalid') });
-    if (salt.length !== 32) throw new AgentError('salt-invalid');
-    this.salt = salt;
     await this.directory(join(this.stationRunDir, 'agent'));
     return this;
   }
