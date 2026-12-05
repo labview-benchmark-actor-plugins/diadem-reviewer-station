@@ -13,9 +13,8 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   UTF-16 or UTF-32 text at any alignment hides a run folder name.
   A tracked symbolic link is never followed: its target text is scanned instead.
   test/fixtures/APPROVED.md itself must be tracked as a regular file (mode 100644),
-  with no ancestor that is a symbolic link, and be UTF-8 with no NUL byte, no other
-  control or Unicode line-separator character but tab, CR and LF, and no "<" (so no
-  raw HTML); rows in fenced or indented code blocks waive nothing.
+  with no ancestor that is a symbolic link, hold only printable ASCII, tab, CR and LF,
+  and no "<" (so no raw HTML); rows in fenced or indented code blocks waive nothing.
 
 Exit 0 with a one-line summary when clean; exit 1 with one line per finding;
 exit 2 when the tracked files cannot be listed. Python standard library only.
@@ -45,8 +44,9 @@ FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 SYMLINK_MODE = b"120000"
 REGULAR_MODE = "100644"
 LINE_END = re.compile(r"\r\n|\r|\n")
-# Characters that str.splitlines() or a renderer may treat as line ends, and other C0 controls but tab, CR and LF.
-CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x85\u2028\u2029]")
+# APPROVED.md must be printable ASCII, tab, CR or LF: no control, line separator or Unicode space can shape it.
+NOT_PRINTABLE_ASCII = re.compile("[^\x20-\x7e\t\r\n]")
+BLANK = " \t"  # the only whitespace that decides indentation, cells or fences
 INDENTED_CODE = re.compile(r"(?: {4}|\t| {1,3}\t)")
 RUN_UUID_BYTES = re.compile(RUN_UUID.pattern.encode("ascii"), re.IGNORECASE)
 # UTF-32 comes first: the UTF-32 LE mark begins with the UTF-16 LE mark.
@@ -87,17 +87,17 @@ def tracked_files(root: Path) -> tuple[list[str], dict[str, bytes], dict[str, st
 
 
 def split_row(line: str) -> list[str]:
-    cells = line.strip()
+    cells = line.strip(BLANK)
     if cells.startswith("|"):
         cells = cells[1:]
     if cells.endswith("|"):
         cells = cells[:-1]
-    return [cell.strip() for cell in cells.split("|")]
+    return [cell.strip(BLANK) for cell in cells.split("|")]
 
 
 def unquote_path(cell: str) -> str:
     if len(cell) >= 2 and cell.startswith("`") and cell.endswith("`"):
-        return cell[1:-1].strip()
+        return cell[1:-1].strip(BLANK)
     return cell
 
 
@@ -142,7 +142,7 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
         text = plain_utf8(read_no_follow(root / APPROVED_PATH))
     except OSError:
         return approved, unlinked, rows
-    if text is None or "<" in text or CONTROL.search(text):
+    if text is None or "<" in text or NOT_PRINTABLE_ASCII.search(text):
         return approved, unlinked, rows  # refused by its content scan; it waives nothing
     fence: str | None = None
     for number, line in enumerate(split_lines(text), 1):
@@ -150,13 +150,13 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
         if fence is not None:
             # A fence closes only on a run of its own character, at least as long, with nothing after it.
             if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) \
-                    and not marker.group(2).strip():
+                    and not marker.group(2).strip(BLANK):
                 fence = None
             continue
         if marker:
             fence = marker.group(1)
             continue
-        stripped = line.strip()
+        stripped = line.strip(BLANK)
         if INDENTED_CODE.match(line) or not stripped.startswith("|"):
             continue  # a row indented four columns or more is an indented code block
         cells = split_row(stripped)
@@ -228,8 +228,8 @@ def content_findings(root: Path, path: str, masks: dict[int, str], links: dict[s
         text = plain_utf8(data)
         if text is None:
             return [f"{path}: refused: the approval list must be UTF-8 text with no NUL byte"]
-        if CONTROL.search(text):
-            return [f"{path}: refused: APPROVED.md must not contain control or Unicode line-separator characters"]
+        if NOT_PRINTABLE_ASCII.search(text):
+            return [f"{path}: refused: APPROVED.md must be printable ASCII"]
         if "<" in text:  # no raw HTML (comments, <pre>, <details>...) can hide or reveal rows
             return [f"{path}: refused: APPROVED.md must not contain raw HTML or `<`"]
     else:

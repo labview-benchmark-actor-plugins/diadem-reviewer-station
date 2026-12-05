@@ -15,9 +15,9 @@ A row waives one file and has three cells:
    or as a Markdown link (not as an autolink in angle brackets). A row without such a link waives nothing.
 3. **Description**: what the file is and how it was derived (truncated, times shifted, names replaced).
 
-This file must be tracked as a regular file (git mode 100644), with no symbolic link in its path, and be UTF-8 with
-no NUL byte, no other control character but tab, CR and LF, no Unicode line or paragraph separator, and no
-less-than sign at all (so no raw HTML, no HTML comment and no autolink); otherwise the check
+This file must be tracked as a regular file (git mode 100644), with no symbolic link in its path, and hold only
+printable ASCII characters, tabs and line ends (CR, LF), with no less-than sign at all (so no raw HTML, no HTML
+comment and no autolink); otherwise the check
 refuses it and it waives nothing. A row counts only at the left margin (indented by three spaces at most), outside
 fenced or indented code blocks.
 

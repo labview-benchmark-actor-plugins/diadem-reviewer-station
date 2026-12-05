@@ -196,7 +196,7 @@ class DataBoundaryCheckTest(unittest.TestCase):
                 self.assertIn(f"FAIL: {APPROVED}: refused: APPROVED.md must not contain raw HTML or `<`", result.stdout)
                 self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
 
-    def test_an_approval_list_with_control_or_line_separator_characters_is_refused(self) -> None:
+    def test_an_approval_list_that_is_not_printable_ascii_is_refused(self) -> None:
         path = "fixtures/resources.jsonl"
         repo = self.make_repo({path: b'{"t": 0}\n'})
         row = f"| `{path}` | {VALID_LINK} | Example |"
@@ -204,14 +204,16 @@ class DataBoundaryCheckTest(unittest.TestCase):
             "U+2028 in indented code": f"    example\u2028{row}\n",
             "VT before a closing fence": f"```text\nexample\v```\n{row}\n```\n",
             **{f"U+{ord(char):04X}": f"Note{char}\n{row}\n" for char in "\x01\f\x1c\x1d\x1e\x1f\x85\u2029"},
+            "U+00A0 after a closing fence": f"```text\nexample\n```\u00a0\n{row}\n```\n",
+            "U+3000 after a closing fence": f"```text\nexample\n```\u3000\n{row}\n```\n",
+            "a non-ASCII letter in a description": f"| `{path}` | {VALID_LINK} | Exempl\u00e9 |\n",
         }
         for name, text in cases.items():
             with self.subTest(case=name):
                 self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + text).encode()}, "control")
                 result = run_check(repo)
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn(f"FAIL: {APPROVED}: refused: APPROVED.md must not contain control or Unicode "
-                              "line-separator characters", result.stdout)
+                self.assertIn(f"FAIL: {APPROVED}: refused: APPROVED.md must be printable ASCII", result.stdout)
                 self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
 
     def test_a_symlink_target_in_the_index_is_scanned(self) -> None:
