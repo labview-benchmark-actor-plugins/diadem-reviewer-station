@@ -343,6 +343,22 @@ test('duplicate XML call children are refused before a malformed call can retain
   assert.match(child.stdout, /call 0 has 2 <status> elements; it needs one/);
 });
 
+test('XML input parameters are accumulated in bounded blocks instead of retained as nodes', () => {
+  const module = JSON.stringify(new URL('../src/text-exports.mjs', import.meta.url).href);
+  const script = `
+    const { parseIoTraceXml } = await import(${module});
+    const count = 300_000;
+    const parameter = '<parameter name="p"></parameter>';
+    const source = '<iotracelog><call type="t" description="d" process="0x1" thread="0x2">' +
+      '<status code="0x0" name="s"/><input time="12:00:00.0000">' +
+      parameter.repeat(count) + '</input><output time="12:00:00.0001"/></call></iotracelog>';
+    console.log(parseIoTraceXml(source, 'x.xml')[0].call.length);
+  `;
+  const child = spawnSync(process.execPath, ['--max-old-space-size=64', '--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(Number(child.stdout), 2 * 300_000 + 2);
+});
+
 test('a text export over the read limit is refused from its size with limit-input, naming it', async () => {
   const s = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: 0 } });
   const path = join(s.nitraces, 'invented-capture.csv');

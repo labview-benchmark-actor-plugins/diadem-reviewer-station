@@ -353,8 +353,8 @@ export function parseIoTraceXml(source, file) {
   const calls = [];
   let rootSeen = false;
 
-  // Only an input parameter's text goes into a call; a status's, buffer's or output parameter's is checked and
-  // discarded. Buffers and output parameters are not kept at all, so an export of many holds no more for them.
+  // Input parameter values are accumulated in bounded blocks; a status's, buffer's or output parameter's text is
+  // checked and discarded, and buffers and output parameters are not retained.
   const discardsText = (top) => top !== undefined && XML_ELEMENTS[top.name].text && !top.keepsText;
   const addText = (value, position) => {
     const top = stack[stack.length - 1];
@@ -382,14 +382,33 @@ export function parseIoTraceXml(source, file) {
     if (name === 'iotracelog') rootSeen = true;
     const keepsText = name === 'parameter' && parent === 'input';
     const kept = keepsText || (name !== 'buffer' && name !== 'parameter');
-    stack.push({ name, attributes, blocks: [], texts: [], children: [], position, keepsText, kept });
+    const element = { name, attributes, blocks: [], texts: [], children: [], position, keepsText, kept };
+    if (name === 'input') {
+      element.parameterBlocks = [];
+      element.parameterParts = [];
+      element.parameterCount = 0;
+    }
+    stack.push(element);
   };
   const close = (name, position) => {
     const top = stack.pop();
     if (top === undefined || top.name !== name) fail(`</${name}> does not close ${top === undefined ? 'an element' : `<${top.name}>`}`, position);
     top.blocks.push(top.texts.join(''));
     top.text = top.blocks.join('');
+    if (name === 'input') {
+      if (top.parameterParts.length > 0) top.parameterBlocks.push(top.parameterParts.join(''));
+      top.parameters = top.parameterBlocks.join('');
+    }
     if (name === 'call') calls.push(xmlCall(top, calls.length, fail));
+    else if (top.keepsText) {
+      const input = stack[stack.length - 1];
+      input.parameterParts.push(`${input.parameterCount === 0 ? '' : ', '}${top.text}`);
+      if (input.parameterParts.length === JOIN_BLOCK) {
+        input.parameterBlocks.push(input.parameterParts.join(''));
+        input.parameterParts.length = 0;
+      }
+      input.parameterCount += 1;
+    }
     else if (top.kept && name !== 'iotracelog') stack[stack.length - 1].children.push(top);
   };
 
@@ -480,7 +499,6 @@ function xmlCall(element, k, fail) {
   if (processId === null || threadId === null) fail(`call ${k} has a process or thread that is not a number`, element.position);
   const statusCode = parseStatusCode(status.attributes.code);
   if (statusCode === null) fail(`call ${k} has the status code ${JSON.stringify(status.attributes.code)}, not a 32-bit number`, element.position);
-  const parameters = input.children.filter((c) => c.name === 'parameter').map((c) => c.text);
   return {
     timeOfDayNs: start,
     time: input.attributes.time,
@@ -490,7 +508,7 @@ function xmlCall(element, k, fail) {
     statusCode,
     processId,
     threadId,
-    call: `${description} (${parameters.join(', ')})`,
+    call: `${description} (${input.parameters})`,
     type,
     statusName: status.attributes.name,
   };
