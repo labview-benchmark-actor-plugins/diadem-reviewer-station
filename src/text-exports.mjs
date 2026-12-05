@@ -96,12 +96,6 @@ export async function readTextExport(path, { windows1252 = false, maxBytes = TEX
   }
 }
 
-function textLines(text) {
-  const lines = text.split(/\r?\n/);
-  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-  return lines;
-}
-
 // ---- DETT's text export ----
 
 const ROW_NUMBER = /^\d{1,15}$/;
@@ -110,22 +104,32 @@ const CPU_ID = /^\d{1,9}$/;
 /**
  * Parse a DETT text export with the default columns, tab-separated and with no header (ADR-0014): number, time of
  * day, VI, event, thread ID, CPU ID and details. A time that is not an absolute time of day is refused (ADR-0005).
- * Parsing stops at the first row that does not parse: it is returned last, as { refusal }, rather than thrown, so that
- * joinDettText refuses the first bad row whether it is bad to parse or to pair (DRS-REQ-009).
+ * The text is scanned line by line, without splitting it. Parsing stops at the first row that does not parse, which
+ * is returned as `pending` ({ index, refusal }) rather than thrown, so that joinDettText refuses the first bad row
+ * whether it is bad to parse or to pair (DRS-REQ-009); it also stops after `maxRows` rows (joinDettText needs one more
+ * than the .det's events). The rest is only counted:
+ * rowCount is every row of the export.
  */
-export function parseDettText(text, file) {
+export function parseDettText(text, file, { maxRows = Number.POSITIVE_INFINITY } = {}) {
   const rows = [];
-  const lines = textLines(text);
-  for (const [k, line] of lines.entries()) {
-    try {
-      rows.push(parseDettRow(line, `${file} row ${k} (line ${k + 1})`));
-    } catch (error) {
-      if (!(error instanceof ConvertRefusal)) throw error;
-      rows.push({ refusal: error, rowCount: lines.length });
-      break;
+  let pending = null;
+  let rowCount = 0;
+  let from = 0;
+  while (from < text.length) {
+    const nl = text.indexOf('\n', from);
+    if (pending === null && rows.length < maxRows) {
+      const end = nl === -1 ? text.length : nl > from && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+      try {
+        rows.push(parseDettRow(text.slice(from, end), `${file} row ${rowCount} (line ${rowCount + 1})`));
+      } catch (error) {
+        if (!(error instanceof ConvertRefusal)) throw error;
+        pending = { index: rowCount, refusal: error };
+      }
     }
+    rowCount += 1;
+    from = nl === -1 ? text.length : nl + 1;
   }
-  return rows;
+  return { rows, pending, rowCount };
 }
 
 function parseDettRow(line, where) {
@@ -173,13 +177,13 @@ function offsetMinutesOf(localNs, utcNs) {
  * Returns the .det's events with the row's VI, event, details and CPU ID, the offset in minutes (null when empty), and
  * firstAtMidnight: whether the first row is within 1 µs of 00:00:00, as a relative export's is.
  */
-export function joinDettText(trace, rows, { detFile, txtFile }) {
+export function joinDettText(trace, { rows, pending, rowCount }, { detFile, txtFile }) {
   const events = Array.isArray(trace?.events) ? trace.events : [];
-  const n = Math.min(events.length, rows.length);
+  const n = Math.min(events.length, rowCount);
   let offsetMinutes = null;
   for (let k = 0; k < n; k += 1) {
+    if (pending?.index === k) throw pending.refusal;
     const row = rows[k];
-    if (row.refusal) throw row.refusal;
     const where = `${txtFile} row ${k} (line ${k + 1})`;
     if (row.number !== k) refuse('dett-pair', `${where} is numbered ${row.number}; it must be numbered ${k}, its position, to join event ${k} of ${detFile} (DRS-REQ-009)`);
     const utcNs = eventUtcTimeOfDay(events[k], detFile, k);
@@ -202,13 +206,12 @@ export function joinDettText(trace, rows, { detFile, txtFile }) {
       );
     }
   }
-  if (events.length !== rows.length) {
-    if (rows[n]?.refusal) throw rows[n].refusal;
+  if (events.length !== rowCount) {
+    if (pending?.index === n) throw pending.refusal;
     const where = `${txtFile} row ${n} (line ${n + 1})`;
-    const rowCount = rows.at(-1)?.rowCount ?? rows.length;
     refuse(
       'dett-pair',
-      rows.length < events.length
+      rowCount < events.length
         ? `${where} is missing: ${txtFile} has ${rowCount} rows and ${detFile} ${events.length} events (DRS-REQ-009)`
         : `${where} has no event: ${txtFile} has ${rowCount} rows and ${detFile} ${events.length} events (DRS-REQ-009)`,
     );
@@ -452,9 +455,11 @@ function xmlCall(element, k, fail) {
 
 // ---- NI I/O Trace's CSV export ----
 
-/** The records of a CSV text, each { fields, line }: fields split on commas, a quoted field may hold "" and line ends. */
-function csvRecords(text, file) {
-  const records = [];
+/**
+ * The records of a CSV text, yielded one at a time as { fields, line }: fields split on commas, a quoted field may
+ * hold "" and line ends. A generator, so the caller can refuse a record before the rest are read.
+ */
+function* csvRecords(text, file) {
   let i = 0;
   let line = 1;
   const fail = (message) => refuse('bad-export', `${file} line ${line}: ${message} (ADR-0014)`);
@@ -503,9 +508,8 @@ function csvRecords(text, file) {
         fail('text after a quoted field');
       }
     }
-    records.push({ fields, line: startLine });
+    yield { fields, line: startLine };
   }
-  return records;
 }
 
 const CSV_IDS = /^Process ID:\s*(\S+)\s+Thread ID:\s*(\S+)\s*$/;
@@ -517,7 +521,9 @@ const CSV_STATUS = /^Status:\s*(\S+)\s*(?:\((.*)\))?\s*$/;
  * its start time and duration, and its status. It has no call type, so Type is empty (ADR-0014: fewer fields).
  */
 export function parseIoTraceCsv(text, file) {
-  return csvRecords(text, file).map(({ fields, line }, k) => {
+  const calls = [];
+  for (const { fields, line } of csvRecords(text, file)) {
+    const k = calls.length;
     const fail = (message) => refuse('bad-export', `${file} line ${line}: call ${k} ${message} (ADR-0014)`);
     const [call, ids, times, status, ...rest] = fields;
     if (fields.length < 4 || rest.some((f) => f !== '')) fail(`has ${fields.length} fields; the export has the call, its IDs, its times and its status`);
@@ -533,7 +539,7 @@ export function parseIoTraceCsv(text, file) {
     if (start === null || duration === null) fail('has a start time or duration that is not hh:mm:ss.ffff');
     const statusCode = parseStatusCode(statusMatch[1]);
     if (statusCode === null) fail(`has the status ${JSON.stringify(statusMatch[1])}, not a 32-bit number`);
-    return {
+    calls.push({
       timeOfDayNs: start,
       time: timeMatch[1],
       endTimeOfDayNs: mod(start + duration, DAY_NS),
@@ -545,8 +551,9 @@ export function parseIoTraceCsv(text, file) {
       call,
       type: '',
       statusName: statusMatch[2] ?? '',
-    };
-  });
+    });
+  }
+  return calls;
 }
 
 /**
@@ -615,6 +622,6 @@ export function ioTraceExportSource({ maxBytes } = {}) {
 }
 
 /** Read and parse the DETT text export `name` in `nitracesDir`. */
-export async function readDettText(nitracesDir, name, { maxBytes } = {}) {
-  return parseDettText(await readTextExport(join(nitracesDir, name), { windows1252: true, maxBytes }), name);
+export async function readDettText(nitracesDir, name, { maxBytes, maxRows } = {}) {
+  return parseDettText(await readTextExport(join(nitracesDir, name), { windows1252: true, maxBytes }), name, { maxRows });
 }

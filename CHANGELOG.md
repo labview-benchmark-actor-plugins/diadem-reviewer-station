@@ -96,7 +96,9 @@ All notable changes to this repository are recorded here. The format follows
   reader turns CRLF and a lone CR into LF and a literal tab or line end in an attribute value into a space, as XML 1.0
   does; a character reference keeps its character, and may have any number of leading zeros. A DETT pair is refused
   at its first bad row, whether the row fails to parse or to pair; parsing stops at the first row that does not
-  parse.
+  parse. The DETT text, CSV and JSON-lines readers scan their text record by record instead of splitting it or
+  building every record first, so an export of millions of empty or malformed lines under the read limit is refused
+  at its first bad record instead of exhausting the heap.
 - T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
 
 ### Changed

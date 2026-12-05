@@ -200,19 +200,22 @@ function parseJson(textValue, name) {
  * counted; a malformed line that ends with a newline is refused.
  */
 function parseJsonLines(textValue, name) {
-  const lines = textValue.split(/\r?\n/);
-  const unterminated = lines.length - 1;
   const records = [];
   let partialLines = 0;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i].trim();
-    if (line === '') continue;
-    try {
-      records.push({ line: i + 1, value: JSON.parse(line) });
-    } catch {
-      if (i !== unterminated) refuse('bad-json', `${name} line ${i + 1} is not JSON`);
-      partialLines += 1;
+  // Scanned line by line rather than split, so a file of many line ends cannot exhaust the heap.
+  for (let i = 0, from = 0; ; i += 1) {
+    const nl = textValue.indexOf('\n', from);
+    const line = textValue.slice(from, nl === -1 ? textValue.length : nl).trim();
+    if (line !== '') {
+      try {
+        records.push({ line: i + 1, value: JSON.parse(line) });
+      } catch {
+        if (nl !== -1) refuse('bad-json', `${name} line ${i + 1} is not JSON`);
+        partialLines += 1;
+      }
     }
+    if (nl === -1) break;
+    from = nl + 1;
   }
   return { records, partialLines };
 }
@@ -684,7 +687,7 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
     absent.add('dett-txt');
   } else {
     if (dettSource === null) refuse('txt-without-det', `${nitracesDir} holds the DETT text export ${txtFile} without its .det; the .det holds the reference clock (ADR-0014)`);
-    const joined = joinDettText(dettSource.trace, await readDettText(nitracesDir, txtFile), { detFile: dettSource.file, txtFile });
+    const joined = joinDettText(dettSource.trace, await readDettText(nitracesDir, txtFile, { maxRows: (dettSource.trace?.events?.length ?? 0) + 1 }), { detFile: dettSource.file, txtFile });
     dettSource = { ...dettSource, trace: { ...dettSource.trace, events: joined.events } };
     pairOffset = joined.offsetMinutes;
     pair = { txtFile, firstAtMidnight: joined.firstAtMidnight };

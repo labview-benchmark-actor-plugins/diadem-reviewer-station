@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, TRACE_KINDS } from '../src/convert.mjs';
 import { dettTextExport, ioTraceCsvExport, ioTraceXmlExport, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
-import { parseDettText, parseIoTraceXml, readTextExport } from '../src/text-exports.mjs';
+import { joinDettText, parseDettText, parseIoTraceCsv, parseIoTraceXml, readTextExport } from '../src/text-exports.mjs';
 import { readTdms } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -96,9 +96,8 @@ test('T-009.2: parsing stops at the first malformed row: 100,000 blank rows are 
   const s = await syntheticRun({ dettText: { offsetMinutes: 60 } });
   const [first] = dettTextExport(s.run.dettTrace, { offsetMinutes: 60 }).split('\r\n');
   const text = `${first}\r\n${'\r\n'.repeat(100_000)}`;
-  const rows = parseDettText(text, 'invented-trace.txt');
-  assert.equal(rows.length, 2, 'row 0 and the pending refusal of row 1, no more');
-  assert.equal(rows[1].refusal.code, 'bad-export');
+  const parsed = parseDettText(text, 'invented-trace.txt');
+  assert.deepEqual([parsed.rows.length, parsed.pending.index, parsed.pending.refusal.code, parsed.rowCount], [1, 1, 'bad-export', 100_001], 'row 0 and the pending refusal of row 1, no more');
   await writeFile(join(s.nitraces, 'invented-trace.txt'), text);
   await refusal(convert(s), 'bad-export', /invented-trace\.txt row 1 \(line 2\) has 1 tab-separated fields/);
   // A renumbered row before them still wins.
@@ -107,6 +106,20 @@ test('T-009.2: parsing stops at the first malformed row: 100,000 blank rows are 
   // An extra malformed row after a full export still counts every row.
   await writeFile(join(s.nitraces, 'invented-trace.txt'), `${dettTextExport(s.run.dettTrace, { offsetMinutes: 60 })}8\t${first.split('\t')[1]}\tvi\tevent\t1\t0\t\r\nbad\r\nbad\r\n`);
   await refusal(convert(s), 'dett-pair', /row 8 \(line 9\) has no event: invented-trace\.txt has 11 rows/);
+  // Valid rows past the .det's events are counted, not kept: the converter asks for one more row than the events.
+  const many = parseDettText(`${dettTextExport(s.run.dettTrace, { offsetMinutes: 60 })}${`${first}\r\n`.repeat(100_000)}`, 'invented-trace.txt', { maxRows: 9 });
+  assert.deepEqual([many.rows.length, many.pending, many.rowCount], [9, null, 100_008]);
+});
+
+// The sizes reviewers found to abort V8 before the parsers scanned their text without splitting it or building every
+// record first: they run in about a second and need no larger heap.
+test('the text parsers refuse the first bad record of a huge export without building them all', async () => {
+  const csvLines = 'a\n'.repeat(20_000_000);
+  assert.throws(() => parseIoTraceCsv(csvLines, 'invented-capture.csv'), (e) => e instanceof ConvertRefusal && e.code === 'bad-export' && /invented-capture\.csv line 1: call 0 has 1 fields/.test(e.message));
+  const newlines = '\n'.repeat(130_000_000);
+  const parsed = parseDettText(newlines, 'invented-trace.txt');
+  assert.deepEqual([parsed.rows.length, parsed.pending.index, parsed.rowCount], [0, 0, 130_000_000]);
+  assert.throws(() => joinDettText({ events: [{ epochUs: 0n }] }, parsed, { detFile: 'injected', txtFile: 'invented-trace.txt' }), (e) => e.code === 'bad-export' && /invented-trace\.txt row 0 \(line 1\) has 1 tab-separated fields/.test(e.message));
 });
 
 test('T-009.3: a matching pair fills VI, Event and Details of DettEvents row for row', async () => {
