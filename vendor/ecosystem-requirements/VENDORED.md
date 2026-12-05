@@ -12,3 +12,4 @@ upstream schema pinned at the ecosystem merge commit below.
 
 `test/vendored.test.mjs` verifies the file's byte count and SHA-256. The
 converter does not modify the schema or fetch it at runtime.
+The `.gitattributes` rule `vendor/ecosystem-requirements/*.json -text` preserves these bytes on checkout.

@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { open, mkdir, rename, rm } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { open, lstat, mkdir, rename, rm } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
 import { TextDecoder } from 'node:util';
 import { readBounded } from './bounded-read.mjs';
+import { isWithin, realpathOfExisting, sameFile } from './convert.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 import { encodeTdms } from './tdms-writer.mjs';
 import { validateRequirementsSnapshot } from './requirements-schema.mjs';
@@ -101,20 +102,49 @@ export async function convertRequirements({
   if (stagingName !== undefined && (basename(stagingName) !== stagingName || stagingName === 'requirements.tdms')) {
     throw new RangeError('stagingName must be a plain file name other than requirements.tdms');
   }
+  const canonicalRoot = await realpathOfExisting(resolve(stationRoot));
+  const checkContainment = async () => {
+    const root = await realpathOfExisting(resolve(stationRoot));
+    const target = await realpathOfExisting(resolve(directory));
+    if (root !== canonicalRoot || !isWithin(target, canonicalRoot)) {
+      refuse('output-outside-root', `requirements output directory is outside the canonical station root: ${directory}`);
+    }
+  };
+  await checkContainment();
   await writeFs.mkdir(directory, { recursive: true });
+  await checkContainment();
+  const directoryIdentity = await lstat(directory, { bigint: true });
+  if (!directoryIdentity.isDirectory() || !sameFile(directoryIdentity, directoryIdentity)) {
+    refuse('output-directory-changed', `cannot establish requirements output directory identity: ${directory}`);
+  }
   const staging = join(directory, stagingName ?? `.requirements.tdms.${randomBytes(8).toString('hex')}.staging`);
-  let created = false;
+  let identity = null;
+  const recheck = async () => {
+    await checkContainment();
+    if (!sameFile(directoryIdentity, await lstat(directory, { bigint: true }).catch(() => null))) {
+      refuse('output-directory-changed', `requirements output directory changed: ${directory}`);
+    }
+  };
   try {
+    await recheck();
     const handle = await writeFs.open(staging, 'wx');
-    created = true;
     try {
+      identity = await handle.stat({ bigint: true });
       await handle.writeFile(output);
     } finally {
       await handle.close();
     }
+    // A swap between this check and the rename remains the known race tracked in #22.
+    await recheck();
+    if (!sameFile(identity, await lstat(staging, { bigint: true }).catch(() => null))) {
+      refuse('staging-file-changed', `requirements staging file changed: ${staging}`);
+    }
     await writeFs.rename(staging, tdmsPath);
   } catch (error) {
-    if (created) await writeFs.rm(staging, { force: true }).catch(() => {});
+    if (identity !== null && await recheck().then(() => true, () => false)
+      && sameFile(identity, await lstat(staging, { bigint: true }).catch(() => null))) {
+      await writeFs.rm(staging, { force: true }).catch(() => {});
+    }
     throw error;
   }
   return { tdmsPath, bytes: output.length, groups: snapshot.members.length };

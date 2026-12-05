@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { open, rename, rm, stat, mkdir } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { REQUIREMENTS_SNAPSHOT_MAX_BYTES, convertRequirements } from '../src/requirements.mjs';
+import { ConvertRefusal } from '../src/refusal.mjs';
 import { readTdms } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -157,6 +158,105 @@ test('conversion reads only the snapshot and writes only below station root', as
   }
   assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
   assert.ok(existsSync(result.tdmsPath));
+});
+
+test('a junction output folder outside the station root is refused without writing outside', async (t) => {
+  const snapshotPath = fixture('public.json');
+  const sha = createHash('sha256').update(readFileSync(snapshotPath)).digest('hex');
+  const stationRoot = join(work.dir, 'junction-station');
+  const outside = join(work.dir, 'junction-outside');
+  const directory = join(stationRoot, `requirements-20261205T130000Z-${sha.slice(0, 8)}`);
+  mkdirSync(stationRoot);
+  mkdirSync(outside);
+  try {
+    symlinkSync(outside, directory, 'junction');
+  } catch {
+    t.skip('junctions cannot be made here');
+    return;
+  }
+  await assert.rejects(convertRequirements({ snapshotPath, stationRoot }),
+    (error) => error instanceof ConvertRefusal && error.code === 'output-outside-root');
+  assert.deepEqual(readdirSync(outside), []);
+});
+
+test('an output directory swapped before rename is refused without writing outside', async (t) => {
+  const snapshotPath = fixture('public.json');
+  const stationRoot = join(work.dir, 'swap-station');
+  const outside = join(work.dir, 'swap-outside');
+  mkdirSync(outside);
+  let linked = false;
+  const writeFs = {
+    mkdir, rename, rm,
+    async open(path, flags) {
+      const handle = await open(path, flags);
+      return {
+        stat: (...args) => handle.stat(...args),
+        writeFile: (...args) => handle.writeFile(...args),
+        async close() {
+          await handle.close();
+          const directory = dirname(path);
+          renameSync(directory, `${directory}-moved`);
+          try {
+            symlinkSync(outside, directory, 'junction');
+            linked = true;
+          } catch {}
+        },
+      };
+    },
+  };
+  const outcome = await convertRequirements({ snapshotPath, stationRoot, writeFs }).then(() => null, (error) => error);
+  if (!linked) {
+    t.skip('junctions cannot be made here');
+    return;
+  }
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'output-outside-root', String(outcome));
+  assert.deepEqual(readdirSync(outside), []);
+});
+
+test('a replaced output directory inside the station root is refused before rename', async () => {
+  const stationRoot = join(work.dir, 'replacement-station');
+  const writeFs = {
+    mkdir, rename, rm,
+    async open(path, flags) {
+      const handle = await open(path, flags);
+      return {
+        stat: (...args) => handle.stat(...args),
+        writeFile: (...args) => handle.writeFile(...args),
+        async close() {
+          await handle.close();
+          const directory = dirname(path);
+          renameSync(directory, `${directory}-moved`);
+          mkdirSync(directory);
+        },
+      };
+    },
+  };
+  await assert.rejects(convertRequirements({ snapshotPath: fixture('public.json'), stationRoot, writeFs }),
+    (error) => error instanceof ConvertRefusal && error.code === 'output-directory-changed');
+});
+
+test('a replaced staging file is refused and left untouched', async () => {
+  const stationRoot = join(work.dir, 'replacement-staging');
+  let staging;
+  const writeFs = {
+    mkdir, rename, rm,
+    async open(path, flags) {
+      staging = path;
+      const handle = await open(path, flags);
+      return {
+        stat: (...args) => handle.stat(...args),
+        writeFile: (...args) => handle.writeFile(...args),
+        async close() {
+          await handle.close();
+          renameSync(path, `${path}-moved`);
+          writeFileSync(path, 'foreign');
+        },
+      };
+    },
+  };
+  await assert.rejects(convertRequirements({ snapshotPath: fixture('public.json'), stationRoot, writeFs }),
+    (error) => error instanceof ConvertRefusal && error.code === 'staging-file-changed');
+  assert.equal(readFileSync(staging, 'utf8'), 'foreign');
 });
 
 const refusalCases = [
