@@ -14,7 +14,7 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   A tracked symbolic link is never followed: its target text is scanned instead.
   test/fixtures/APPROVED.md itself must be tracked as a regular file (mode 100644),
   with no ancestor that is a symbolic link, hold only printable ASCII, tab, CR and LF,
-  and no "<" (so no raw HTML), backslash or "&", no list and no block quote. A row counts
+  and no "<" (so no raw HTML), backslash, "&", "[" or "]", no list and no block quote. A row counts
   only at column 0 in a table (a 3-cell header row, a 3-cell delimiter row, 3-cell rows)
   outside fenced code blocks.
 
@@ -41,7 +41,8 @@ RUN_UUID = re.compile(
 APPROVAL_LINK = re.compile(
     r"https://github\.com/svelderrainruiz/ecosystem/discussions/25#discussioncomment-[0-9]+"
 )
-URL = re.compile(r"https?://[^\s<>()\[\]]+")
+# A path cell is exactly one backtick-quoted path, with no space or tab at either end inside the backticks.
+PATH_CELL = re.compile(r"`([^` \t](?:[^`]*[^` \t])?)`")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 SYMLINK_MODE = b"120000"
 REGULAR_MODE = "100644"
@@ -99,12 +100,6 @@ def split_row(line: str) -> list[str]:
     return [cell.strip(BLANK) for cell in cells.split("|")]
 
 
-def unquote_path(cell: str) -> str:
-    if len(cell) >= 2 and cell.startswith("`") and cell.endswith("`"):
-        return cell[1:-1].strip(BLANK)
-    return cell
-
-
 def approval_list_problem(root: Path, modes: dict[str, str]) -> str | None:
     """Return why the approval list cannot be used, "" when there is none, or None when it is usable.
 
@@ -147,7 +142,7 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
     except OSError:
         return approved, unlinked, rows
     lines = None if text is None else split_lines(text)
-    if lines is None or any(char in text for char in "<\\&") or NOT_PRINTABLE_ASCII.search(text) \
+    if lines is None or any(char in text for char in "<\\&[]") or NOT_PRINTABLE_ASCII.search(text) \
             or any(map(CONTAINER.match, lines)):
         return approved, unlinked, rows  # refused by its content scan; it waives nothing
     fence: str | None = None
@@ -182,12 +177,14 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
         cells = split_row(line)
         if len(cells) != 3:
             continue
-        path = unquote_path(cells[0])
-        if not path or path.lower() == "path" or set(path) <= set("-: "):
+        quoted = PATH_CELL.fullmatch(cells[0])
+        if not quoted:
             continue
+        path = quoted.group(1)
         if path == APPROVED_PATH:
             continue  # the approval list never waives itself
-        if any(APPROVAL_LINK.fullmatch(url) for url in URL.findall(cells[1])):
+        # The approval cell is the bare link and nothing else; split_row() stripped only spaces and tabs.
+        if APPROVAL_LINK.fullmatch(cells[1]):
             approved.add(path)
             rows[number] = (path, cells[0])
         else:
@@ -258,6 +255,8 @@ def content_findings(root: Path, path: str, masks: dict[int, str], links: dict[s
             return [f"{path}: refused: APPROVED.md must not contain backslashes"]
         if "&" in text:  # an entity such as &#124; renders as a pipe without splitting cells
             return [f"{path}: refused: APPROVED.md must not contain character references"]
+        if "[" in text or "]" in text:  # a link label or a reference definition can re-point a URL
+            return [f"{path}: refused: APPROVED.md must not contain links or brackets"]
     else:
         text = decode_text(data)
     lines = [

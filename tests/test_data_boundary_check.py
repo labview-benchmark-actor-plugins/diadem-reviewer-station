@@ -87,7 +87,7 @@ class DataBoundaryCheckTest(unittest.TestCase):
             with self.subTest(case=case):
                 repo = self.make_repo({path: data})
                 self.assert_fails_naming(repo, path)
-                self.approve(repo, f"| `{path}` | [D5]({VALID_LINK}) | Invented test data |\n")
+                self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
                 self.assert_passes(repo)
 
     def test_a_row_without_a_valid_link_waives_nothing(self) -> None:
@@ -100,12 +100,38 @@ class DataBoundaryCheckTest(unittest.TestCase):
             "https://github.com/someone-else/ecosystem/discussions/25#discussioncomment-20137499",
             "https://github.com/svelderrainruiz/ecosystem/discussions/25#discussioncomment-",
             "https://github.com/svelderrainruiz/ecosystem/discussions/25#discussioncomment-1x",
+            f"{VALID_LINK} see also",
+            f"approved: {VALID_LINK}",
+            f"`{VALID_LINK}`",
         ]
         for link in links:
             with self.subTest(link=link):
                 repo = self.make_repo({path: b'{"t": 0}\n'})
                 self.approve(repo, f"| `{path}` | {link} | Invented test data |\n")
                 self.assert_fails_naming(repo, path)
+        for cell in (path, f"`{path}` extra", f"`{path}` `other.txt`", f"` {path}`", f"``{path}``"):
+            with self.subTest(cell=cell):
+                repo = self.make_repo({path: b'{"t": 0}\n'})
+                self.approve(repo, f"| {cell} | {VALID_LINK} | Invented test data |\n")
+                self.assert_fails_naming(repo, path)
+
+    def test_an_approval_list_with_links_or_brackets_is_refused(self) -> None:
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        row = f"| `{path}` | {VALID_LINK} | Example only |\n"
+        cases = {
+            "label pointing elsewhere": f"{APPROVED_HEADER}| `{path}` | [{VALID_LINK}](https://example.invalid/) | x |\n",
+            "link label around the URL": f"{APPROVED_HEADER}| `{path}` | [D5]({VALID_LINK}) | x |\n",
+            "reference definition": f"{APPROVED_HEADER}{row}\n[x]: https://example.invalid\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                self.commit(repo, {APPROVED: text.encode()}, name)
+                result = run_check(repo)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"FAIL: {APPROVED}: refused: APPROVED.md must not contain links or brackets",
+                              result.stdout)
+                self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
 
     def test_a_directory_row_or_a_fenced_example_waives_nothing(self) -> None:
         path = "fixtures/resources.jsonl"
