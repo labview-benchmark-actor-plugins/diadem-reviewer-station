@@ -41,7 +41,11 @@
    - Each group has two sets of channels:
      - requirements: the IDs, the written statuses, the normalized statuses
        and the TestIDs;
-     - API elements: the IDs, kinds, names and levels.
+     - API elements: the IDs, kinds, names and levels. In a `local`
+       snapshot a private repository has no names, and the channel holds
+       empty strings.
+
+     The snapshot holds no requirement text, so the station shows none.
 3. **Layout.** A "DRS Ecosystem Review" VIEW sheet has two parts:
    - a table with one row per repository: its counts per normalized status,
      its API level with its label and distribution, and the reason when the
