@@ -31,6 +31,7 @@ APPROVAL_LINK = re.compile(
     r"https://github\.com/svelderrainruiz/ecosystem/discussions/25#discussioncomment-[0-9]+"
 )
 URL = re.compile(r"https?://[^\s<>()\[\]]+")
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 BINARY_PROBE_BYTES = 8192
 
 
@@ -58,21 +59,28 @@ def unquote_path(cell: str) -> str:
     return cell
 
 
-def read_approvals(root: Path) -> tuple[set[str], set[str], set[int]]:
-    """Return (approved paths, paths listed without a valid link, line numbers of the approved rows)."""
+def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str, str]]]:
+    """Return (approved paths, paths listed without a valid link, {line number: (path, path cell)} of approved rows)."""
     approved: set[str] = set()
     unlinked: set[str] = set()
-    row_lines: set[int] = set()
+    rows: dict[int, tuple[str, str]] = {}
     file = root / APPROVED_PATH
     if not file.is_file():
-        return approved, unlinked, row_lines
-    in_fence = False
+        return approved, unlinked, rows
+    fence: str | None = None
     for number, line in enumerate(file.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        stripped = line.strip()
-        if stripped.startswith(("```", "~~~")):
-            in_fence = not in_fence
+        marker = FENCE.match(line)
+        if fence is None and marker:
+            fence = marker.group(1)
             continue
-        if in_fence or not stripped.startswith("|"):
+        if fence is not None:
+            # A fence closes only on a run of its own character, at least as long, with nothing after it.
+            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) \
+                    and not marker.group(2).strip():
+                fence = None
+            continue
+        stripped = line.strip()
+        if not stripped.startswith("|"):
             continue
         cells = split_row(stripped)
         if len(cells) != 3:
@@ -80,15 +88,18 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], set[int]]:
         path = unquote_path(cells[0])
         if not path or path.lower() == "path" or set(path) <= set("-: "):
             continue
+        if path == APPROVED_PATH:
+            continue  # the approval list never waives itself
         if any(APPROVAL_LINK.fullmatch(url) for url in URL.findall(cells[1])):
             approved.add(path)
-            row_lines.add(number)
+            rows[number] = (path, cells[0])
         else:
             unlinked.add(path)
-    return approved, unlinked, row_lines
+    return approved, unlinked, rows
 
 
-def content_findings(root: Path, path: str, skip_lines: set[int]) -> list[str]:
+def content_findings(root: Path, path: str, masks: dict[int, str]) -> list[str]:
+    """Scan a text file for run folder names; masks maps a line number to a text to blank out on that line."""
     file = root / path
     if not file.is_file():
         return []
@@ -101,7 +112,7 @@ def content_findings(root: Path, path: str, skip_lines: set[int]) -> list[str]:
     lines = [
         str(number)
         for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1)
-        if number not in skip_lines and RUN_UUID.search(line)
+        if RUN_UUID.search(line.replace(masks[number], "", 1) if number in masks else line)
     ]
     if not lines:
         return []
@@ -110,7 +121,10 @@ def content_findings(root: Path, path: str, skip_lines: set[int]) -> list[str]:
 
 def check(root: Path, paths: list[str]) -> tuple[list[str], int]:
     """Return (unwaived findings, number of waived findings)."""
-    approved, unlinked, row_lines = read_approvals(root)
+    approved, unlinked, rows = read_approvals(root)
+    tracked = set(paths)
+    # An approved row's path cell may hold a run folder name; it is masked only when that path is tracked.
+    masks = {number: cell for number, (listed, cell) in rows.items() if listed in tracked}
     findings: list[str] = []
     waived = 0
     for path in paths:
@@ -122,8 +136,7 @@ def check(root: Path, paths: list[str]) -> tuple[list[str], int]:
             found.append(f"{path}: refused file kind {Path(name).suffix}")
         if RUN_UUID.search(path):
             found.append(f"{path}: path holds a run folder name with a UUID")
-        # APPROVED.md names approved paths, which may themselves hold a run folder name.
-        found.extend(content_findings(root, path, row_lines if path == APPROVED_PATH else set()))
+        found.extend(content_findings(root, path, masks if path == APPROVED_PATH else {}))
         if path in approved:
             waived += len(found)
             continue

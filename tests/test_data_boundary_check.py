@@ -114,6 +114,34 @@ class DataBoundaryCheckTest(unittest.TestCase):
         self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + fenced).encode()}, "example")
         self.assert_fails_naming(repo, path)
 
+    def test_an_approved_row_masks_only_the_path_cell_of_a_tracked_path(self) -> None:
+        path = f"captures/{RUN_NAME}/notes.txt"
+        repo = self.make_repo({path: b"invented notes\n"})
+        self.approve(repo, f"| `{path}` | {VALID_LINK} | Derived from {RUN_NAME} |\n")
+        self.assert_fails_naming(repo, APPROVED)
+        self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n")
+        self.assert_passes(repo)
+        untracked = f"captures/{RUN_NAME.lower()}/other.txt"
+        self.approve(repo, f"| `{path}` | {VALID_LINK} | Invented test data |\n"
+                           f"| `{untracked}` | {VALID_LINK} | Not tracked |\n")
+        self.assert_fails_naming(repo, APPROVED)
+
+    def test_the_approval_list_never_waives_itself(self) -> None:
+        repo = self.make_repo({})
+        self.approve(repo, f"Captured in {RUN_NAME}.\n\n| `{APPROVED}` | {VALID_LINK} | Itself |\n")
+        self.assert_fails_naming(repo, APPROVED)
+
+    def test_a_fence_closes_only_on_its_own_character_and_length(self) -> None:
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        for fenced in (
+            f"````markdown\n~~~\n| `{path}` | {VALID_LINK} | Example |\n```\n````\n",
+            f"~~~~\n```\n~~~\n| `{path}` | {VALID_LINK} | Example |\n~~~~\n",
+        ):
+            with self.subTest(fenced=fenced):
+                self.commit(repo, {APPROVED: (APPROVED_HEADER + "\n" + fenced).encode()}, "example")
+                self.assert_fails_naming(repo, path)
+
     def test_a_short_run_name_and_binary_content_pass(self) -> None:
         repo = self.make_repo({
             "docs/adr.md": b"The canonical capture run-a79502ec holds all of these kinds.\n",
