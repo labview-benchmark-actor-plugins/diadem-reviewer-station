@@ -170,7 +170,7 @@ test('T-005.4: the root holds the properties of ADR-0002 and ADR-0009', async ()
   assert.equal(root.lba_run_dir, run.runDir);
   assert.equal(root.frame_clock, 'recorder');
   assert.deepEqual([root.frame_count, root.dett_event_count, root.visa_call_count, root.marker_count], [24, 8, 3, 3]);
-  assert.equal(root.duration_s, run.expected.Frames.at(-1));
+  assert.equal(root.duration_s, Math.round(run.expected.Frames.at(-1) * 1e9) / 1e9);
   assert.deepEqual([root.workload, root.plane, root.source], ['labview-launch', 'WIN', 'ffmpeg-gdigrab']);
   assert.equal(root.absent_inputs, 'dett-txt', 'every input but the DETT .txt export (#12) is there');
 });

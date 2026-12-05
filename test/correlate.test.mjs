@@ -94,11 +94,11 @@ test('correlate is pure and computes an even median without TDMS', () => {
 test('T-023: gaps, ties, unwritten rows and half-open trace windows', async (t) => {
   const tdms = await convertCase('windows', [[0, false], [100, true], [200, true], [200, true], [250, false], [600, true]],
     [{ id: 'm', kind: 'user-marker', label: 'invented', instantMs: 200 }, { id: 'n', kind: 'user-marker', label: 'invented', instantMs: 700 }],
-    [-50000, 0, 100000, 200000, 700000], []);
+    [-50000, 0, 100000, 200000, 700000], [-50000, 100000, 200000, 600000, 700000]);
   verifyCase(t, 'windows', tdms, {
     ShownRow: [0, 2, 4, 4, 4, 6], PrevWrittenRow: [0, 0, 2, 2, 2, 4], NextWrittenRow: [2, 4, 6, 6, 6, 0],
-    Gap: [1, 0, 0, 0, 1, 1], DettCount: [-1, 1, 0, 1, -1, 1], VisaCount: [-1, 0, 0, 0, -1, 0], MarkerCount: [-1, 0, 0, 1, -1, 1],
-    FirstDettRow: [0, 3, 0, 4, 0, 5], FirstVisaRow: [0, 0, 0, 0, 0, 0], FirstMarkerRow: [0, 0, 0, 1, 0, 2], interval_median_s: 0.1,
+    Gap: [1, 0, 0, 0, 1, 1], DettCount: [-1, 1, 0, 1, -1, 1], VisaCount: [-1, 1, 0, 1, -1, 2], MarkerCount: [-1, 0, 0, 1, -1, 1],
+    FirstDettRow: [0, 3, 0, 4, 0, 5], FirstVisaRow: [0, 2, 0, 3, 0, 4], FirstMarkerRow: [0, 0, 0, 1, 0, 2], interval_median_s: 0.1,
   });
 });
 
