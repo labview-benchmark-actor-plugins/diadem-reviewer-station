@@ -14,7 +14,11 @@
   - the `ecosystem-requirements@1` snapshot;
   - its normalized statuses `verified`, `partial`, `specified` and `other`;
   - the API confidence levels L0 to L4, each labelled `heuristic` below L4,
-    and `UNKNOWN` for a repository without a declared API.
+    and `UNKNOWN` for a repository without a declared API;
+  - for each repository, the conclusion of the `alw-judge` check run, because
+    assurance-learning-workbench (ALW) reviews the members (corrected by the
+    operator on 2026-12-05; repo-standards-review stays the repository
+    standard).
 - There are two builders: each ecosystem release carries a public snapshot,
   and the concentrator builds a local snapshot on the operator's laptop, with
   private repositories included.
@@ -36,7 +40,8 @@
      - the CI state;
      - the API level, its label and the number of elements at each level;
      - the reason for an `UNKNOWN` level;
-     - RSR's heuristic confidence, when the snapshot gives one, as a
+     - the conclusion of the `alw-judge` check run of
+       assurance-learning-workbench (ALW) on that commit, or `none`, as a
        separate property.
    - Each group has two sets of channels:
      - requirements: the IDs, the written statuses, the normalized statuses
@@ -48,8 +53,8 @@
      The snapshot holds no requirement text, so the station shows none.
 3. **Layout.** A "DRS Ecosystem Review" VIEW sheet has two parts:
    - a table with one row per repository: its counts per normalized status,
-     its API level with its label and distribution, and the reason when the
-     level is `UNKNOWN`;
+     its API level with its label and distribution, the reason when the
+     level is `UNKNOWN`, and ALW's conclusion beside the level;
    - the requirements and API elements of the repository selected in the
      table.
 
