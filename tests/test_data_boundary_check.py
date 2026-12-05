@@ -216,6 +216,43 @@ class DataBoundaryCheckTest(unittest.TestCase):
                 self.assertIn(f"FAIL: {APPROVED}: refused: APPROVED.md must be printable ASCII", result.stdout)
                 self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
 
+    def test_rows_outside_a_column_0_table_waive_nothing(self) -> None:
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        row = f"| `{path}` | {VALID_LINK} | Example only |"
+        table = "| Path | Approval link | Description |\n| --- | --- | --- |\n"
+        cases = {
+            "indented by one space": f"# Approved fixtures\n\n{table} {row}\n",
+            "no header or delimiter": f"# Approved fixtures\n\n{row}\n",
+            "after a blank line": f"# Approved fixtures\n\n{table}\n{row}\n",
+            "after a paragraph line": f"# Approved fixtures\n\nNote\n{table}{row}\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                self.commit(repo, {APPROVED: text.encode()}, name)
+                self.assert_fails_naming(repo, path)
+        self.commit(repo, {APPROVED: f"# Approved fixtures\n\n{table}{row}\n".encode()}, "a real table")
+        self.assert_passes(repo)
+
+    def test_an_approval_list_with_a_list_or_a_block_quote_is_refused(self) -> None:
+        path = "fixtures/resources.jsonl"
+        repo = self.make_repo({path: b'{"t": 0}\n'})
+        row = f"| `{path}` | {VALID_LINK} | Example only |"
+        cases = {
+            "bulleted fence": f"# Approved fixtures\n\n- ```text\n  {row}\n  ```\n",
+            "ordered fence": f"# Approved fixtures\n\n1. ```text\n   {row}\n   ```\n",
+            "quoted row": f"# Approved fixtures\n\n> {row}\n",
+            "list item after the table": f"{APPROVED_HEADER}{row}\n\n2) Note\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                self.commit(repo, {APPROVED: text.encode()}, name)
+                result = run_check(repo)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"FAIL: {APPROVED}: refused: APPROVED.md must not contain lists or block quotes",
+                              result.stdout)
+                self.assertIn(f"FAIL: {path}: refused file kind .jsonl", result.stdout)
+
     def test_a_symlink_target_in_the_index_is_scanned(self) -> None:
         repo = self.make_repo({})
         cases = {

@@ -14,7 +14,8 @@ lists its exact path with the link of its approval item on ecosystem discussion 
   A tracked symbolic link is never followed: its target text is scanned instead.
   test/fixtures/APPROVED.md itself must be tracked as a regular file (mode 100644),
   with no ancestor that is a symbolic link, hold only printable ASCII, tab, CR and LF,
-  and no "<" (so no raw HTML); rows in fenced or indented code blocks waive nothing.
+  and no "<" (so no raw HTML), no list and no block quote. A row counts only at column 0
+  in a table (header row, delimiter row, rows) outside fenced code blocks.
 
 Exit 0 with a one-line summary when clean; exit 1 with one line per finding;
 exit 2 when the tracked files cannot be listed. Python standard library only.
@@ -47,7 +48,9 @@ LINE_END = re.compile(r"\r\n|\r|\n")
 # APPROVED.md must be printable ASCII, tab, CR or LF: no control, line separator or Unicode space can shape it.
 NOT_PRINTABLE_ASCII = re.compile("[^\x20-\x7e\t\r\n]")
 BLANK = " \t"  # the only whitespace that decides indentation, cells or fences
-INDENTED_CODE = re.compile(r"(?: {4}|\t| {1,3}\t)")
+# A list item or block quote can hold a fence or a table that GitHub shows differently, so neither is allowed.
+CONTAINER = re.compile(r" {0,3}(?:[-*+](?:[ \t]|$)|[0-9]{1,9}[.)]|>)")
+DELIMITER_ROW = re.compile(r"\|(?:[ \t]*:?-+:?[ \t]*\|){3}[ \t]*")
 RUN_UUID_BYTES = re.compile(RUN_UUID.pattern.encode("ascii"), re.IGNORECASE)
 # UTF-32 comes first: the UTF-32 LE mark begins with the UTF-16 LE mark.
 BOMS = (
@@ -142,24 +145,39 @@ def read_approvals(root: Path) -> tuple[set[str], set[str], dict[int, tuple[str,
         text = plain_utf8(read_no_follow(root / APPROVED_PATH))
     except OSError:
         return approved, unlinked, rows
-    if text is None or "<" in text or NOT_PRINTABLE_ASCII.search(text):
+    lines = None if text is None else split_lines(text)
+    if lines is None or "<" in text or NOT_PRINTABLE_ASCII.search(text) or any(map(CONTAINER.match, lines)):
         return approved, unlinked, rows  # refused by its content scan; it waives nothing
     fence: str | None = None
-    for number, line in enumerate(split_lines(text), 1):
+    # A row counts only in a table: after a blank line, a column-0 header row of three cells, then a column-0
+    # delimiter row, then column-0 rows, with no other line between them.
+    table: str | None = None  # None, then "header", "body", or "none" for a line that is not in a table
+    previous_blank = True
+    for number, line in enumerate(lines, 1):
+        blank = not line.strip(BLANK)
         marker = FENCE.match(line)
         if fence is not None:
             # A fence closes only on a run of its own character, at least as long, with nothing after it.
             if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) \
                     and not marker.group(2).strip(BLANK):
                 fence = None
+            previous_blank = False
             continue
         if marker:
             fence = marker.group(1)
+            table, previous_blank = None, False
             continue
-        stripped = line.strip(BLANK)
-        if INDENTED_CODE.match(line) or not stripped.startswith("|"):
-            continue  # a row indented four columns or more is an indented code block
-        cells = split_row(stripped)
+        if not line.startswith("|"):
+            table, previous_blank = None, blank
+            continue
+        if table is None:
+            table = "header" if previous_blank and len(split_row(line)) == 3 else "none"
+        elif table == "header":
+            table = "body" if DELIMITER_ROW.fullmatch(line) else "none"
+        previous_blank = False
+        if table != "body" or DELIMITER_ROW.fullmatch(line):
+            continue
+        cells = split_row(line)
         if len(cells) != 3:
             continue
         path = unquote_path(cells[0])
@@ -232,6 +250,8 @@ def content_findings(root: Path, path: str, masks: dict[int, str], links: dict[s
             return [f"{path}: refused: APPROVED.md must be printable ASCII"]
         if "<" in text:  # no raw HTML (comments, <pre>, <details>...) can hide or reveal rows
             return [f"{path}: refused: APPROVED.md must not contain raw HTML or `<`"]
+        if any(map(CONTAINER.match, split_lines(text))):
+            return [f"{path}: refused: APPROVED.md must not contain lists or block quotes"]
     else:
         text = decode_text(data)
     lines = [
