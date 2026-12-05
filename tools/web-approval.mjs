@@ -74,7 +74,7 @@ export function checkWebApproval(run, { refreshPixels = false } = {}) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const browser = '/ms-playwright/chromium-1208/chrome-linux64/chrome';
+  const browser = renderer.executable;
   const browserHash = createHash('sha256').update(readFileSync(browser)).digest('hex');
   const fontsHash = execFileSync('sh', ['-c', 'fc-list -f "%{file}\\n" | sort -u | xargs sha256sum | sha256sum'], { encoding: 'utf8' }).split(' ')[0];
   if (browserHash !== renderer.browserSha256 || fontsHash !== renderer.fontsSha256) {
@@ -82,7 +82,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   process.env.AGENT_BROWSER_EXECUTABLE_PATH = browser;
   const session = process.env.WEB_APPROVAL_SESSION || `web-approval-${randomUUID()}`;
-  const run = (args) => execFileSync('agent-browser', [
+  const run = (args) => execFileSync(join(root, 'node_modules', '.bin', 'agent-browser'), [
     '--session', session, '--allowed-domains', 'github.com', ...args,
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
   if (process.argv.length > 3 || (process.argv[2] && process.argv[2] !== '--refresh-pixels')) {
