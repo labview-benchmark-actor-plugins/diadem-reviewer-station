@@ -6,7 +6,8 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "drs-convert": "bin/drs-convert.mjs"
+    "drs-convert": "bin/drs-convert.mjs",
+    "drs-requirements": "bin/drs-requirements.mjs"
   },
   "files": [
     "bin/",

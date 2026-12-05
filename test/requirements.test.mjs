@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
+import { open, rename, rm, stat, mkdir } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { REQUIREMENTS_SNAPSHOT_MAX_BYTES, convertRequirements } from '../src/requirements.mjs';
+import { readTdms } from './helpers/tdms-read.mjs';
+import { workDir } from './helpers/work-dir.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURES = join(HERE, 'fixtures', 'requirements');
+const CLI = join(HERE, '..', 'bin', 'drs-requirements.mjs');
+const NP_TDMS_SCRIPT = `
+import json, sys
+from nptdms import TdmsFile
+
+def plain(value):
+    return value.item() if hasattr(value, "item") else value
+
+f = TdmsFile.read(sys.argv[1])
+print(json.dumps({
+    "properties": {key: plain(value) for key, value in f.properties.items()},
+    "groups": {
+        group.name: {
+            "properties": {key: plain(value) for key, value in group.properties.items()},
+            "channels": {channel.name: [plain(value) for value in channel[:]] for channel in group.channels()},
+        }
+        for group in f.groups()
+    },
+}))
+`;
+function findNptdmsPython() {
+  for (const python of [process.env.DRS_NPTDMS_PYTHON, 'python3', 'python'].filter(Boolean)) {
+    if (spawnSync(python, ['-c', 'import nptdms'], { encoding: 'utf8' }).status === 0) return python;
+  }
+  return null;
+}
+const NP_TDMS_PYTHON = findNptdmsPython();
+let work;
+before(() => { work = workDir('requirements'); });
+after(() => work.remove());
+
+function fixture(name) {
+  return join(FIXTURES, name);
+}
+
+function runCli(args) {
+  return spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+}
+
+function assertOneLine(text) {
+  assert.match(text, /^[^\r\n]+\n$/);
+}
+
+function assertSnapshotReadBack(snapshot, tdms, sourceBytes) {
+  assert.deepEqual(tdms.properties, {
+    schema: snapshot.schema,
+    scope: snapshot.scope,
+    built_at: snapshot.builtAt,
+    builder_repository: snapshot.builder.repository,
+    builder_commit: snapshot.builder.commit,
+    snapshot_sha256: createHash('sha256').update(sourceBytes).digest('hex'),
+  });
+  assert.deepEqual([...tdms.groups.keys()], snapshot.members.map((member) => member.repository));
+  for (const member of snapshot.members) {
+    const group = tdms.groups.get(member.repository);
+    assert.deepEqual(group.properties, {
+      repository: member.repository,
+      visibility: member.visibility,
+      commit: member.commit ?? '',
+      state: member.state,
+      state_reason: member.stateReason ?? '',
+      ci_state: member.ci.state,
+      ci_check_runs: member.ci.checkRuns,
+      level: member.level,
+      label: member.label,
+      level_reason: member.levelReason ?? '',
+      count_L0: member.distribution.L0,
+      count_L1: member.distribution.L1,
+      count_L2: member.distribution.L2,
+      count_L3: member.distribution.L3,
+      count_L4: member.distribution.L4,
+      alw_conclusion: member.alw.conclusion,
+    });
+    const channelValues = Object.fromEntries([...group.channels].map(([name, channel]) => [name, channel.values]));
+    assert.deepEqual(channelValues, {
+      ReqID: member.rows.map((row) => row.id),
+      Status: member.rows.map((row) => row.status),
+      Normalized: member.rows.map((row) => row.normalized),
+      TestIDs: member.rows.map((row) => row.testIds.join(';')),
+      ApiID: member.api.map((element) => element.id),
+      Kind: member.api.map((element) => element.kind),
+      Name: member.api.map((element) => element.name ?? ''),
+      Level: member.api.map((element) => element.level),
+      Label: member.api.map((element) => element.level === 'L4' ? 'audited' : 'heuristic'),
+    });
+    for (const channelName of ['Level']) {
+      for (let i = 0; i < member.api.length; i += 1) {
+        const element = member.api[i];
+        assert.equal(channelValues[channelName][i], element.level);
+        assert.equal(channelValues.Label[i], element.level === 'L4' ? 'audited' : 'heuristic');
+      }
+    }
+    if (member.level === 'UNKNOWN') assert.equal(group.properties.level_reason, member.levelReason);
+    else if (member.level !== 'L4') assert.equal(group.properties.label, 'heuristic');
+  }
+}
+
+for (const name of ['public.json', 'local-private-unread.json']) {
+  test(`T-020: ${name} converts and every TDMS property and channel reads back`, async () => {
+    const snapshotPath = fixture(name);
+    const sourceBytes = readFileSync(snapshotPath);
+    const snapshot = JSON.parse(sourceBytes);
+    const stationRoot = join(work.dir, `station-${name}`);
+    const result = await convertRequirements({ snapshotPath, stationRoot });
+    const sha = createHash('sha256').update(sourceBytes).digest('hex');
+    const expectedDir = `requirements-20261205T130000Z-${sha.slice(0, 8)}`;
+    assert.equal(result.tdmsPath, join(stationRoot, expectedDir, 'requirements.tdms'));
+    assert.equal(result.bytes, readFileSync(result.tdmsPath).length);
+    assert.equal(result.groups, snapshot.members.length);
+    assertSnapshotReadBack(snapshot, readTdms(readFileSync(result.tdmsPath)), sourceBytes);
+    assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
+
+    const again = await convertRequirements({ snapshotPath, stationRoot });
+    assert.equal(again.tdmsPath, result.tdmsPath);
+    assert.deepEqual(readFileSync(again.tdmsPath), readFileSync(result.tdmsPath));
+    assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
+  });
+}
+
+test('conversion reads only the snapshot and writes only below station root', async () => {
+  const snapshotPath = fixture('public.json');
+  const sourceBytes = readFileSync(snapshotPath);
+  const stationRoot = join(work.dir, 'boundary-station');
+  const reads = [];
+  const writes = [];
+  const readFs = {
+    stat: async (path) => { reads.push(['stat', path]); return stat(path); },
+    open: async (path, flags) => { reads.push(['open', path, flags]); return open(path, flags); },
+  };
+  const writeFs = {
+    mkdir: async (path, options) => { writes.push(['mkdir', path]); return mkdir(path, options); },
+    open: async (path, flags) => { writes.push(['open', path]); return open(path, flags); },
+    rename: async (from, to) => { writes.push(['rename', from, to]); return rename(from, to); },
+    rm: async (path, options) => { writes.push(['rm', path]); return rm(path, options); },
+  };
+  const result = await convertRequirements({ snapshotPath, stationRoot, readFs, writeFs });
+  assert.deepEqual(reads.map(([, path]) => path), [snapshotPath, snapshotPath]);
+  assert.ok(reads.some(([operation, , flags]) => operation === 'open' && flags === 'r'));
+  assert.ok(writes.length >= 3);
+  for (const path of writes.flatMap((entry) => entry.slice(1))) {
+    const fromRoot = relative(resolve(stationRoot), resolve(path));
+    assert.ok(fromRoot === '' || (fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`)), path);
+  }
+  assert.deepEqual(readFileSync(snapshotPath), sourceBytes);
+  assert.ok(existsSync(result.tdmsPath));
+});
+
+const refusalCases = [
+  ['missing snapshot', (dir) => ['does-not-exist.json', '--station-root', join(dir, 'station')], 'does-not-exist.json: no such file'],
+  ['oversized snapshot', (dir) => {
+    const path = join(dir, 'large.json');
+    writeFileSync(path, '');
+    truncateSync(path, REQUIREMENTS_SNAPSHOT_MAX_BYTES + 1);
+    return [path, '--station-root', join(dir, 'station')];
+  }, 'snapshot exceeds'],
+  ['invalid JSON', (dir) => {
+    const path = join(dir, 'bad.json');
+    writeFileSync(path, '{');
+    return [path, '--station-root', join(dir, 'station')];
+  }, 'snapshot is not valid JSON'],
+  ['unknown schema', (dir) => {
+    const path = join(dir, 'unknown.json');
+    writeFileSync(path, JSON.stringify({ schema: 'ecosystem-requirements@2' }));
+    return [path, '--station-root', join(dir, 'station')];
+  }, '$.schema: expected ecosystem-requirements@1'],
+  ['invalid snapshot', (dir) => {
+    const path = join(dir, 'invalid.json');
+    const snapshot = JSON.parse(readFileSync(fixture('public.json'), 'utf8'));
+    snapshot.members[0].level = 'L9';
+    writeFileSync(path, JSON.stringify(snapshot));
+    return [path, '--station-root', join(dir, 'station')];
+  }, '$.members[0].level: does not match ecosystem-requirements@1'],
+];
+
+for (const [label, argsFor, message] of refusalCases) {
+  test(`refuses ${label} with one line and creates nothing under the station root`, () => {
+    const dir = join(work.dir, `refusal-${label.replaceAll(' ', '-')}`);
+    mkdirSync(dir, { recursive: true });
+    const args = argsFor(dir);
+    const stationRoot = args.at(-1);
+    const result = runCli(args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, '');
+    assertOneLine(result.stderr);
+    assert.match(result.stderr, new RegExp(message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.equal(existsSync(stationRoot), false);
+  });
+}
+
+test('missing --station-root is a one-line usage error with exit 2', () => {
+  const result = runCli([fixture('public.json')]);
+  assert.equal(result.status, 2);
+  assert.equal(result.stdout, '');
+  assertOneLine(result.stderr);
+  assert.match(result.stderr, /usage: drs-requirements/);
+});
+
+test('npTDMS reads requirements.tdms as the test reader does', { skip: NP_TDMS_PYTHON === null && 'no Python with nptdms' }, async () => {
+  for (const name of ['public.json', 'local-private-unread.json']) {
+    const result = await convertRequirements({
+      snapshotPath: fixture(name),
+      stationRoot: join(work.dir, `nptdms-${name}`),
+    });
+    const other = spawnSync(NP_TDMS_PYTHON, ['-c', NP_TDMS_SCRIPT, result.tdmsPath], { encoding: 'utf8' });
+    assert.equal(other.status, 0, other.stderr);
+    const ours = readTdms(readFileSync(result.tdmsPath));
+    const theirs = JSON.parse(other.stdout);
+    assert.deepEqual(theirs.properties, ours.properties);
+    assert.deepEqual(Object.keys(theirs.groups), [...ours.groups.keys()]);
+    for (const [name, group] of ours.groups) {
+      assert.deepEqual(theirs.groups[name].properties, group.properties, name);
+      assert.deepEqual(theirs.groups[name].channels, Object.fromEntries([...group.channels].map(([key, channel]) => [key, channel.values])), name);
+    }
+  }
+});

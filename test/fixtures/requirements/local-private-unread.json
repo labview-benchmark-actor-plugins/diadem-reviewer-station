@@ -1,0 +1,40 @@
+{
+  "schema": "ecosystem-requirements@1",
+  "scope": "local",
+  "builtAt": "2026-12-05T13:00:00Z",
+  "builder": {
+    "repository": "owner/ecosystem",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "members": [
+    {
+      "repository": "owner/private",
+      "visibility": "private",
+      "commit": "2222222222222222222222222222222222222222222222222222222222222222",
+      "tables": [],
+      "state": "read",
+      "ci": { "state": "none", "checkRuns": 0 },
+      "rows": [],
+      "api": [{ "id": "PRIVATE-API", "kind": "library", "reqIds": [], "testIds": [], "level": "L1" }],
+      "level": "L1",
+      "distribution": { "L0": 0, "L1": 1, "L2": 0, "L3": 0, "L4": 0 },
+      "label": "heuristic",
+      "alw": { "conclusion": "none" }
+    },
+    {
+      "repository": "owner/unread",
+      "visibility": "public",
+      "tables": [],
+      "state": "unknown",
+      "stateReason": "Repository could not be read",
+      "ci": { "state": "unknown", "checkRuns": 0 },
+      "rows": [],
+      "api": [],
+      "level": "UNKNOWN",
+      "levelReason": "Repository could not be read",
+      "distribution": { "L0": 0, "L1": 0, "L2": 0, "L3": 0, "L4": 0 },
+      "label": "heuristic",
+      "alw": { "conclusion": "unknown" }
+    }
+  ]
+}

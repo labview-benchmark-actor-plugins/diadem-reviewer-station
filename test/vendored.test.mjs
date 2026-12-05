@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const VENDOR = join(dirname(fileURLToPath(import.meta.url)), '..', 'vendor', 'lba-dett');
+const REQUIREMENTS_VENDOR = join(dirname(fileURLToPath(import.meta.url)), '..', 'vendor', 'ecosystem-requirements');
 const ROW = /^\| `([^`]+)` \| `([^`]+)` \| (\d+) \| `([0-9a-f]{64})` \|$/;
 
 const recorded = readFileSync(join(VENDOR, 'VENDORED.md'), 'utf8')
@@ -27,3 +28,14 @@ for (const { file, bytes, sha256 } of recorded) {
     assert.equal(createHash('sha256').update(content).digest('hex'), sha256);
   });
 }
+
+test('vendor/ecosystem-requirements/VENDORED.md records the pinned upstream schema', () => {
+  const manifest = readFileSync(join(REQUIREMENTS_VENDOR, 'VENDORED.md'), 'utf8');
+  assert.match(manifest, /\| `ecosystem-requirements\.schema\.json` \| `requirements\/ecosystem-requirements\.schema\.json` \| 9502 \| `83a7f68a79a803371fa3ae2e2a6e4dbdc7a8a924c6b7ad5e5aec2402c7208742` \|/);
+});
+
+test('vendor/ecosystem-requirements/ecosystem-requirements.schema.json has the pinned size and SHA-256', () => {
+  const content = readFileSync(join(REQUIREMENTS_VENDOR, 'ecosystem-requirements.schema.json'));
+  assert.equal(content.length, 9502);
+  assert.equal(createHash('sha256').update(content).digest('hex'), '83a7f68a79a803371fa3ae2e2a6e4dbdc7a8a924c6b7ad5e5aec2402c7208742');
+});
