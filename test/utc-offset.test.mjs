@@ -177,7 +177,7 @@ test('T-008.5: the span is that of the chronological times, midnight crossings u
     const reordered = read(await io(noon, [HOUR_US, HOUR_US - 1000]));
     assert.deepEqual(visaTimesUs(reordered), [utcUs(15, 13) - 1000n, utcUs(15, 13)], format);
     // A step back of exactly 12 hours may be either side of midnight: refused.
-    await refusal(io(noon, [HOUR_US, -11 * HOUR_US]), 'time-span', /call 1 at 01:00:00\.0000 is exactly 12 hours before the call before it/);
+    await refusal(io(noon, [HOUR_US, -11 * HOUR_US]), 'time-span', /call 1 at 01:00:00\.0000 is 43200 s before call 0 at 13:00:00\.0000, so their order is ambiguous/);
     // Call ends extend the span: 09:00 and 20:00 span 11 hours, but a 2-hour second call ends at 22:00.
     await io(midnight, [9 * HOUR_US, 20 * HOUR_US], [0.001, 0.001]);
     await refusal(io(midnight, [9 * HOUR_US, 20 * HOUR_US], [0.001, 2 * 3600]), 'time-span', file);
@@ -195,6 +195,42 @@ test('T-008.5: the span is that of the chronological times, midnight crossings u
   const events = tdms.groups.get('DettEvents').channels.get('Event').values;
   assert.equal(events.length, 2);
   assert.ok(events.every((e) => e !== ''), 'the rows across midnight are joined');
+});
+
+test('T-008.5: a call more than 1 s and at most 12 hours before the latest one is refused as of ambiguous order, in the XML and the CSV', async () => {
+  const at = (h, m = 0) => Date.UTC(2031, 2, 15, h, m, 0);
+  const utcUs = (h, m = 0) => BigInt(Date.UTC(2031, 2, 15, h, m, 0)) * 1000n;
+  for (const format of ['xml', 'csv']) {
+    const io = async (startMs, offsetsUs, durationS) => {
+      const s = await syntheticRun({ startMs, dett: false, visa: { offsetsUs }, iotrace: { format, offsetMinutes: 0 } });
+      if (durationS !== undefined) {
+        const calls = s.run.visaCalls.map((c) => ({ ...c, durationS }));
+        await writeFile(join(s.run.runDir, 'NITraces', `invented-capture.${format}`), format === 'xml' ? ioTraceXmlExport(calls) : ioTraceCsvExport(calls));
+      }
+      return convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 });
+    };
+    const ambiguous = (k, time, latestK, latestTime) =>
+      new RegExp(`invented-capture\\.${format}: call ${k} at ${time.replace(/\./g, '\\.')} is [0-9.]+ s before call ${latestK} at ${latestTime.replace(/\./g, '\\.')}, so their order is ambiguous`);
+    // T0 13:00, calls 13:00 and 01:30 (really 12.5 hours apart).
+    await refusal(io(at(13), [0, 12.5 * HOUR_US]), 'time-span', ambiguous(1, '01:30:00.0000', 0, '13:00:00.0000'));
+    // T0 13:00, calls 13:00 and 12:00 (really 23 hours apart).
+    await refusal(io(at(13), [0, 23 * HOUR_US]), 'time-span', ambiguous(1, '12:00:00.0000', 0, '13:00:00.0000'));
+    // T0 12:00, calls 23:00, 11:30, 23:00, 11:30 (really 36.5 hours).
+    await refusal(io(at(12), [11 * HOUR_US, 23.5 * HOUR_US, 35 * HOUR_US, 47.5 * HOUR_US]), 'time-span', ambiguous(1, '11:30:00.0000', 0, '23:00:00.0000'));
+    // T0 20:00, calls 20:00, 09:00, 20:00 (really 24 hours).
+    await refusal(io(at(20), [0, 13 * HOUR_US, 24 * HOUR_US]), 'time-span', ambiguous(1, '09:00:00.0000', 0, '20:00:00.0000'));
+    // Exactly 1 s back is out of order and kept; 1 s and 1 ms back is refused; exactly 12 hours back is refused.
+    const second = read(await io(at(12), [HOUR_US, HOUR_US - 1_000_000]));
+    assert.deepEqual(visaTimesUs(second), [utcUs(13) - 1_000_000n, utcUs(13)], format);
+    await refusal(io(at(12), [HOUR_US, HOUR_US - 1_001_000]), 'time-span', ambiguous(1, '12:59:58.9990', 0, '13:00:00.0000'));
+    await refusal(io(at(12), [HOUR_US, -11 * HOUR_US]), 'time-span', ambiguous(1, '01:00:00.0000', 0, '13:00:00.0000'));
+    // Steps back are from the latest start: two steps of 0.6 s add up to 1.2 s and are refused.
+    await refusal(io(at(12), [HOUR_US, HOUR_US - 600_000, HOUR_US - 1_200_000]), 'time-span', ambiguous(2, '12:59:58.8000', 0, '13:00:00.0000'));
+  }
+  // An XML end 2 s before its start wraps to the next day, so the call spans almost 24 hours and is refused.
+  const s = await syntheticRun({ startMs: at(12), dett: false, visa: { offsetsUs: [HOUR_US] }, iotrace: { format: 'xml', offsetMinutes: 0 } });
+  await writeFile(join(s.run.runDir, 'NITraces', 'invented-capture.xml'), ioTraceXmlExport([{ ...s.run.visaCalls[0], durationS: -2 }]));
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 0 }), 'time-span', /invented-capture\.xml: its times span more than 12 hours \(from 13:00:00\.0000 to 12:59:58\.0000/);
 });
 
 test('T-008.5: a DETT export whose first row is at 00:00:00 is refused as possibly relative unless --utc-offset confirms the pair', async () => {

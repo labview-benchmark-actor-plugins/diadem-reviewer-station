@@ -17,6 +17,8 @@ export const UTC_OFFSET_RANGE_MINUTES = Object.freeze({ min: -12 * 60, max: 14 *
 export const AMBIGUOUS_UTC_OFFSET_MINUTES = Object.freeze({ min: 12 * 60, max: 14 * 60 });
 /** How far a DETT text row's time may be from its event's, after the offset (DRS-REQ-009). */
 export const JOIN_TOLERANCE_NS = 1000n;
+/** How far an I/O Trace call's start may be before the latest start before it and still be out of order (ADR-0005). */
+export const OUT_OF_ORDER_TOLERANCE_NS = 1_000_000_000n;
 
 const NS_PER_S = 1_000_000_000n;
 const NS_PER_MIN = 60n * NS_PER_S;
@@ -531,31 +533,37 @@ export function parseIoTraceCsv(text, file) {
 
 /**
  * Date the calls' local times of day (ADR-0005, decision 4 and amendment 1, item 6). The calls are in chronological
- * order, so the span is measured on their times of day as recorded: a start more than 12 hours before the previous one
- * has crossed midnight and is a day later, a smaller step back is a call out of order, and a step back of exactly 12
- * hours is ambiguous and refused. Each end follows its start. Calls whose starts and ends span more than 12 hours are
- * refused. Only then does the first start take the date that puts it within 12 hours of T0 in local time; the others
- * keep their distance from it. All become UTC with `offsetMinutes`.
+ * order, so the span is measured on their times of day as recorded. A start up to 1 s (OUT_OF_ORDER_TOLERANCE_NS)
+ * before the latest start before it is a call out of order. A start more than 12 hours before it has crossed midnight
+ * and is a day later. A start between the two is refused: with only times of day it is either out of order or more
+ * than 12 hours later. Each end follows its start, wrapping midnight. Calls whose starts and ends span more than 12
+ * hours are refused. Only then does the first start take the date that puts it within 12 hours of T0 in local time; the
+ * others keep their distance from it. All become UTC with `offsetMinutes`.
  * Returns the calls with epochUs (BigInt Unix microseconds) in place of timeOfDayNs and the end.
  */
 export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
   const offsetNs = BigInt(offsetMinutes) * NS_PER_MIN;
   const t0Local = t0Ns + offsetNs;
   const t0TimeOfDay = mod(t0Local, DAY_NS);
-  // Each start and end as local ns from the first call's midnight, midnight crossings unwrapped.
-  let previous = null;
+  // Each start and end as local ns from the first call's midnight, midnight crossings unwrapped. Steps back are measured
+  // from the latest start so far, so small reorderings cannot add up to more than the tolerance.
+  let latest = null;
   let first = null;
   let last = null;
   const unwrapped = calls.map((call, k) => {
-    let start = previous === null ? call.timeOfDayNs : previous - mod(previous, DAY_NS) + call.timeOfDayNs;
-    if (previous !== null) {
-      const back = previous - start;
-      if (back === HALF_DAY_NS) {
-        refuse('time-span', `${file}: call ${k} at ${call.time} is exactly 12 hours before the call before it, so it may be either side of midnight (ADR-0005)`);
+    let start = latest === null ? call.timeOfDayNs : latest.local - mod(latest.local, DAY_NS) + call.timeOfDayNs;
+    if (latest !== null) {
+      const back = latest.local - start;
+      if (back > OUT_OF_ORDER_TOLERANCE_NS && back <= HALF_DAY_NS) {
+        refuse(
+          'time-span',
+          `${file}: call ${k} at ${call.time} is ${Number(back) / 1e9} s before call ${latest.k} at ${latest.time}, so their order is ambiguous: ` +
+            `it is either out of order by more than ${Number(OUT_OF_ORDER_TOLERANCE_NS) / 1e9} s or ${Number(DAY_NS - back) / 1e9} s later, across midnight (ADR-0005)`,
+        );
       }
       if (back > HALF_DAY_NS) start += DAY_NS;
     }
-    previous = start;
+    if (latest === null || start > latest.local) latest = { local: start, k, time: call.time };
     const end = call.endTimeOfDayNs === undefined ? start : start + mod(call.endTimeOfDayNs - call.timeOfDayNs, DAY_NS);
     if (first === null || start < first.local) first = { local: start, time: call.time };
     if (last === null || end > last.local) last = { local: end, time: call.endTime ?? call.time };

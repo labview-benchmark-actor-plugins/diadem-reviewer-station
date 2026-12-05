@@ -88,10 +88,17 @@ The operator decided to fail closed:
    hide a long export: with `T0` at 00:00, calls at 09:00 and 22:00 would be
    dated +9 h and -2 h, an 11-hour span, and the second a day early. The
    calls are in the order recorded, so the span is measured first on their
-   times of day in that order. A start more than 12 hours before the previous
-   call's has crossed midnight and is a day later. A smaller step back is a
-   call out of order. A step back of exactly 12 hours could be either, and is
-   refused. Each call's end is included, and a span over 12 hours is refused
+   times of day in that order, each start against the latest start before
+   it. A start more than 12 hours before it has crossed midnight and is a day
+   later. A start at most 1 s before it (the out-of-order tolerance,
+   `OUT_OF_ORDER_TOLERANCE_NS`) is a call out of order. A step back of more
+   than 1 s and at most 12 hours is refused with `time-span`, naming both
+   calls: with only times of day, a step back of `b` is either a call out of
+   order or one `24 h - b` later, 12 hours or more, and the converter cannot
+   tell which (with `T0` at 13:00, calls at 13:00 and 01:30 may be 12.5 hours
+   apart). Each call's end follows its start, wrapping midnight, so an end
+   before its start makes the call last the rest of the day. Each call's end
+   is included, and a span over 12 hours is refused
    with `time-span`. Only then does the first call take the date that puts it
    within 12 hours of `T0` in local time; the others keep their distance from
    it. The DETT export needs no such rule: its rows are dated by the `.det`'s

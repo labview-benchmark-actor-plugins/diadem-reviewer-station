@@ -87,7 +87,7 @@ All notable changes to this repository are recorded here. The format follows
   does not match, an offset that changes, a `--utc-offset` that does not agree with the pair (`utc-offset-mismatch`),
   a pair offset in (+12:00, +14:00] without `--utc-offset` (`utc-offset-ambiguous`, ADR-0005 amendment 1), a pair
   whose first row is at 00:00:00, as a relative export's is, without `--utc-offset` (`dett-text-relative-ambiguous`),
-  I/O Trace times with no offset, times spanning more than 12 hours (each I/O Trace call's end included, measured on the calls in the order recorded with midnight crossings unwrapped before the first is dated nearest `T0`, ADR-0005 amendment 1 item 6), a DETT
+  I/O Trace times with no offset, times spanning more than 12 hours (each I/O Trace call's end included, measured on the calls in the order recorded with midnight crossings unwrapped before the first is dated nearest `T0`, ADR-0005 amendment 1 item 6), I/O Trace calls whose start is more than 1 s (the out-of-order tolerance) and at most 12 hours before the latest start before it, as their order is ambiguous (`time-span`), a DETT
   export in relative time, an XML element it does not know, an XML character or character reference outside XML
   1.0's Char production, a literal `]]>` outside CDATA, a comment holding `--` or ending in `-`, an XML declaration
   that is not at the start of the file, does not match XML 1.0's grammar or names an encoding other than UTF-8,
