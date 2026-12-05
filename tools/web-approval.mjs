@@ -11,8 +11,23 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const name = 'web-drs-req-020';
 const url = 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/wiki/DRS-REQ-020';
 const scope = '.markdown-body';
+const approvedOrigin = new URL(url).origin;
+const allowedDomains = ['github.com', 'github.githubassets.com'];
 const artifacts = join(root, 'test', 'approvals', `${name}.received`);
 const visual = join(root, 'test', 'approvals', `${name}-pixels`);
+
+function assertApprovedNavigation(run) {
+  const currentUrl = run(['get', 'url']).trim();
+  let current;
+  try {
+    current = new URL(currentUrl);
+  } catch {
+    throw new Error('W1 browser did not return a valid page URL');
+  }
+  if (current.origin !== approvedOrigin) {
+    throw new Error('W1 navigation left the approved GitHub origin');
+  }
+}
 
 function approvedDigest() {
   const approved = JSON.parse(readFileSync(`${visual}.approved.json`, 'utf8'));
@@ -27,7 +42,9 @@ export function checkWebApproval(run, { refreshPixels = false } = {}) {
   try {
     const approved = refreshPixels ? null : approvedDigest();
     run(['open', url]);
+    assertApprovedNavigation(run);
     const snapshot = run(['snapshot', '-s', scope]);
+    assertApprovedNavigation(run);
     if (refreshPixels) {
       verifyApproval(null, name, snapshot, { kind: 'web-text' });
       writeFileSync(`${artifacts}.txt`, readFileSync(join(root, 'test', 'approvals', `${name}.approved.txt`)));
@@ -79,7 +96,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   process.env.AGENT_BROWSER_EXECUTABLE_PATH = browser;
   const session = process.env.WEB_APPROVAL_SESSION || `web-approval-${randomUUID()}`;
   const run = (args) => execFileSync(join(root, 'node_modules', '.bin', 'agent-browser'), [
-    '--session', session, '--allowed-domains', 'github.com', ...args,
+    '--session', session, '--allowed-domains', allowedDomains.join(','), ...args,
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
   if (process.argv.length > 3 || (process.argv[2] && process.argv[2] !== '--refresh-pixels')) {
     throw new Error('usage: node tools/web-approval.mjs [--refresh-pixels]');

@@ -50,8 +50,8 @@ baselines and to what may leave that laptop.
    broad regex over the serialized output. These placeholders must leave the
    baseline deterministic and able to pass the data-boundary check without
    a waiver. For `web-text`, normalize agent-browser's `ref=eN` attribute
-   to `ref` within both standalone and compound attribute lists; P0 found no
-   other variable fields.
+   to `ref` only inside a node's attribute list after its role and optional
+   quoted name; preserve ref-like text in names and hints.
 4. **Coverage.** A1, A2 and A4 cover the synthetic converter and CLI outputs
    in CI (#39); A3 covers the correlation channels in CI (FC-INDEX, #38).
    A5 captures VIEW and REPORT state as JSON and A6 compares screenshots on
@@ -60,9 +60,12 @@ baselines and to what may leave that laptop.
    checks the public DRS-REQ-020 wiki page's `.markdown-body` with
    `agent-browser` v0.45.0 (upstream tag commit
    `f0a98351ec920bd826b22c98dacf8414f04b9832`) after publishing on develop.
-   It uses a headless, restricted `github.com` session and compares text
-   without a model call. Only a mismatch invokes one scoped
-   `screenshot --if-changed`. The first capture in a fresh session is
+   It uses a headless session restricted to `github.com` and the page's
+   required static asset host `github.githubassets.com`. The script opens only
+   the fixed wiki URL and checks that the current page remains on the
+   `github.com` origin after navigation and snapshot capture; no other page
+   origin is accepted.    It compares text without a model call. Only a mismatch invokes one
+   scoped `screenshot --if-changed`. The first capture in a fresh session is
    temporary: decode it to RGBA8 and compare dimensions and SHA-256 of the
    pixels with the separately approved `web-drs-req-020-pixels.approved.json`.
    Only differing pixels retain a PNG; identical pixels discard it.

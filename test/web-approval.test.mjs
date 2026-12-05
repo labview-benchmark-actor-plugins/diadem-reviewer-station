@@ -44,19 +44,20 @@ test('web approval captures a screenshot and diff only on a mismatch and always 
   let screenshot = fixture;
   const run = (args) => {
     calls.push(args);
+    if (args[0] === 'get') return 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/wiki/DRS-REQ-020';
     if (args[0] === 'snapshot') return snapshot;
     if (args[0] === 'screenshot') copyFileSync(screenshot, args[3]);
     return '';
   };
   try {
     checkWebApproval(run);
-    assert.deepEqual(calls.map(([command]) => command), ['open', 'snapshot', 'close']);
+    assert.deepEqual(calls.map(([command]) => command), ['open', 'get', 'snapshot', 'get', 'close']);
     calls.length = 0;
     snapshot = baseline.replace('Ecosystem', 'Changed');
     assert.notEqual(snapshot, baseline);
     assert.throws(() => checkWebApproval(run), /first difference at line 1/);
-    assert.deepEqual(calls.map(([command]) => command), ['open', 'snapshot', 'screenshot', 'close']);
-    assert.deepEqual(calls[2].slice(0, 3), ['screenshot', '--if-changed', '.markdown-body']);
+    assert.deepEqual(calls.map(([command]) => command), ['open', 'get', 'snapshot', 'get', 'screenshot', 'close']);
+    assert.deepEqual(calls[4].slice(0, 3), ['screenshot', '--if-changed', '.markdown-body']);
     assert.equal(readFileSync(`${prefix}.txt`, 'utf8'), snapshot);
     assert.match(readFileSync(`${prefix}.diff.txt`, 'utf8'), /first difference at line 1/);
     assert.equal(existsSync(`${prefix}.png`), false);
@@ -65,13 +66,13 @@ test('web approval captures a screenshot and diff only on a mismatch and always 
     calls.length = 0;
     screenshot = changed;
     assert.throws(() => checkWebApproval(run), /first difference at line 1/);
-    assert.deepEqual(calls.map(([command]) => command), ['open', 'snapshot', 'screenshot', 'close']);
+    assert.deepEqual(calls.map(([command]) => command), ['open', 'get', 'snapshot', 'get', 'screenshot', 'close']);
     assert.equal(existsSync(`${prefix}.png`), true);
     assert.deepEqual(readFileSync(`${prefix}.png`), readFileSync(changed));
     calls.length = 0;
     snapshot = baseline;
     checkWebApproval(run);
-    assert.deepEqual(calls.map(([command]) => command), ['open', 'snapshot', 'close']);
+    assert.deepEqual(calls.map(([command]) => command), ['open', 'get', 'snapshot', 'get', 'close']);
     for (const ext of ['txt', 'diff.txt', 'png']) assert.equal(existsSync(`${prefix}.${ext}`), false);
   } finally {
     for (const ext of ['txt', 'diff.txt', 'png']) rmSync(`${prefix}.${ext}`, { force: true });
@@ -83,10 +84,22 @@ test('web approval closes the browser when snapshot fails', async (t) => {
   const calls = [];
   assert.throws(() => checkWebApproval((args) => {
     calls.push(args[0]);
+    if (args[0] === 'get') return 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/wiki/DRS-REQ-020';
     if (args[0] === 'snapshot') throw new Error('capture failed');
     return '';
   }), /capture failed/);
-  assert.deepEqual(calls, ['open', 'snapshot', 'close']);
+  assert.deepEqual(calls, ['open', 'get', 'snapshot', 'close']);
+});
+
+test('web approval refuses navigation outside the GitHub origin', async (t) => {
+  const { checkWebApproval } = await setup(t);
+  const calls = [];
+  assert.throws(() => checkWebApproval((args) => {
+    calls.push(args[0]);
+    if (args[0] === 'get') return 'https://github.githubassets.com/styles.css';
+    return '';
+  }), /W1 navigation left the approved GitHub origin/);
+  assert.deepEqual(calls, ['open', 'get', 'close']);
 });
 
 test('capture and digest errors leave no screenshot or promotable digest', async (t) => {
@@ -95,6 +108,7 @@ test('capture and digest errors leave no screenshot or promotable digest', async
     const calls = [];
     assert.throws(() => checkWebApproval((args) => {
       calls.push(args[0]);
+      if (args[0] === 'get') return 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/wiki/DRS-REQ-020';
       if (args[0] === 'snapshot') return baseline.replace('Ecosystem', 'Changed');
       if (args[0] === 'screenshot') {
         if (fail === 'capture') throw new Error('capture failed');
@@ -102,7 +116,7 @@ test('capture and digest errors leave no screenshot or promotable digest', async
       }
       return '';
     }), /first difference/);
-    assert.deepEqual(calls, ['open', 'snapshot', 'screenshot', 'close']);
+    assert.deepEqual(calls, ['open', 'get', 'snapshot', 'get', 'screenshot', 'close']);
     assert.equal(existsSync(`${prefix}.png`), false);
     assert.equal(existsSync(`${prefix}.tmp.png`), false);
     assert.equal(existsSync(join(directory, 'web-drs-req-020-pixels.received.json')), false);
@@ -117,6 +131,7 @@ test('local renderer refresh captures a reviewable pair without a text mismatch'
   const calls = [];
   const run = (args) => {
     calls.push(args[0]);
+    if (args[0] === 'get') return 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/wiki/DRS-REQ-020';
     if (args[0] === 'snapshot') return baseline;
     if (args[0] === 'screenshot') copyFileSync(fixture, args[3]);
     return '';
@@ -125,7 +140,7 @@ test('local renderer refresh captures a reviewable pair without a text mismatch'
   delete process.env.CI;
   try {
     checkWebApproval(run, { refreshPixels: true });
-    assert.deepEqual(calls, ['open', 'snapshot', 'screenshot', 'close']);
+    assert.deepEqual(calls, ['open', 'get', 'snapshot', 'get', 'screenshot', 'close']);
     assert.equal(readFileSync(`${prefix}.txt`, 'utf8'), baseline);
     assert.equal(existsSync(`${prefix}.png`), true);
     assert.equal(existsSync(join(directory, 'web-drs-req-020-pixels.received.json')), true);
@@ -147,9 +162,10 @@ test('local renderer refresh stops on a text mismatch without capturing pixels',
   try {
     assert.throws(() => checkWebApproval((args) => {
       calls.push(args[0]);
+      if (args[0] === 'get') return 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/wiki/DRS-REQ-020';
       return args[0] === 'snapshot' ? snapshot : '';
     }, { refreshPixels: true }), /first difference at line 1/);
-    assert.deepEqual(calls, ['open', 'snapshot', 'close']);
+    assert.deepEqual(calls, ['open', 'get', 'snapshot', 'get', 'close']);
     assert.equal(readFileSync(`${prefix}.txt`, 'utf8'), snapshot);
     assert.equal(existsSync(`${prefix}.png`), false);
     assert.equal(existsSync(`${prefix}.tmp.png`), false);
