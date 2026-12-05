@@ -18,7 +18,10 @@ DRS-REQ-001 to DRS-REQ-004 hold the repository standard that every ecosystem
 member meets
 ([#2](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/2),
 ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
-(ADR-0002 to ADR-0015).
+(ADR-0002 to ADR-0015). DRS-REQ-018 to DRS-REQ-022 hold the station's part of the
+ecosystem's DIAdem adoption, under the operator's grant G25 (ADR-0017,
+ADR-0018). DRS-REQ-017 is reserved by
+[#28](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/28).
 
 ---
 
@@ -210,3 +213,59 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
   2. A test commit of each kind fails the check, and passes once listed with a link.
   3. The check runs on every pull request and on every push to `develop`.
 - Verification: Test (T-016).
+
+### DRS-REQ-018: Entry from LBA
+
+- Status: Proposed
+- Statement: The station shall open an LBA run folder in the review layout from one command whose only inputs are the run folder and the station root.
+- Rationale: LBA 3.0.0 starts the station for a DIAdem license holder, and reads back only an exit code and one line of cause (ADR-0016, ADR-0017).
+- Acceptance Criteria:
+  1. `tools/open-review.ps1 -RunFolder <run> -StationRoot <root>` converts the run under `<root>` (DRS-REQ-014) and opens it in DIAdem VIEW through the live route (DRS-REQ-015).
+  2. It exits 0 only after DIAdem reports the layout built. Otherwise it exits with a documented non-zero code and prints one line that names the cause and a fix hint. The causes are: no supported 64-bit DIAdem, DIAdem automation not registered, a Data Portal that is not empty, a refused station root, and a failed conversion.
+  3. With DIAdem stubbed, each cause of criterion 2 gives its code and its line, and the run folder stays unchanged.
+- Verification: Test (T-018).
+
+### DRS-REQ-019: Supported DIAdem releases
+
+- Status: Proposed
+- Statement: The station shall name the 64-bit DIAdem releases it supports in `diadem-support.json`.
+- Rationale: LBA offers the station only where a supported DIAdem is installed, and must not guess which releases work (ADR-0017).
+- Acceptance Criteria:
+  1. `diadem-support.json` lists each supported DIAdem release by product version and bitness `64`. It is valid against its schema, and every station release carries it.
+  2. Each listed release is one that section 1 of `docs/architecture/diadem-python-integration.md` names, and the file names only product names and version numbers, nothing taken from NI's software.
+  3. The live route refuses a DIAdem release that the file does not list, with a fix hint.
+- Verification: Test (T-019).
+
+### DRS-REQ-020: Ecosystem requirements snapshot to TDMS
+
+- Status: Proposed
+- Statement: The converter shall convert an `ecosystem-requirements@1` snapshot to `requirements.tdms` under `<stationRoot>`.
+- Rationale: A reviewer sees each ecosystem repository's requirements status and API confidence level in DIAdem. The levels are computed by one builder in the ecosystem's CI and only shown here (ADR-0018).
+- Acceptance Criteria:
+  1. A file whose `schema` is not `ecosystem-requirements@1`, or that fails the schema, is refused with one line, before anything is written.
+  2. A synthetic snapshot converts to one group per repository, with the root properties, group properties and channels of ADR-0018, decision 2. Each value read back equals the snapshot's. An API element without a name converts to an empty string.
+  3. Every API level below L4, and every repository level below L4, carries the label `heuristic`. An `UNKNOWN` level carries its reason.
+  4. The conversion writes only under `<stationRoot>` and reads nothing but the snapshot file.
+- Verification: Test (T-020).
+
+### DRS-REQ-021: Ecosystem Review layout
+
+- Status: Proposed
+- Statement: The Ecosystem Review layout shall show, for each repository of a snapshot, its number of requirements at each normalized status, its API confidence level with its label, and beside that level the conclusion of ALW's `alw-judge` check run.
+- Rationale: The operator and the partners review the ecosystem's requirements and API confidence in one DIAdem sheet (ADR-0018).
+- Acceptance Criteria:
+  1. On the laptop, the layout script builds the "DRS Ecosystem Review" sheet from a converted synthetic snapshot, with one table row per repository showing the counts, the level, the label, the distribution, for `UNKNOWN` the reason, and beside the level the `alw-judge` conclusion: the snapshot's value for a repository with a run, and `none` for a repository without one.
+  2. Selecting a repository lists its requirements and its API elements.
+  3. The sheet shows the snapshot's scope and build time. No confidence below L4 is shown without `heuristic`.
+- Verification: Test (T-021).
+
+### DRS-REQ-022: Snapshot entry from LBA
+
+- Status: Proposed
+- Statement: The station shall open an `ecosystem-requirements@1` snapshot in the Ecosystem Review layout from one command whose only inputs are the snapshot file and the station root.
+- Rationale: LBA 3.0.0's "Review Ecosystem Requirements in DIAdem" starts the station and reads back only an exit code and one line of cause, as it does for a run (ADR-0016, ADR-0017, ADR-0018).
+- Acceptance Criteria:
+  1. `tools/open-requirements.ps1 -Snapshot <file> -StationRoot <root>` converts the snapshot under `<root>` (DRS-REQ-020) and opens it in the "DRS Ecosystem Review" sheet (DRS-REQ-021).
+  2. It exits 0 only after DIAdem reports the sheet built. Otherwise it exits with a documented non-zero code and prints one line that names the cause and a fix hint. The causes are those of DRS-REQ-018, criterion 2, with a refused snapshot in place of a failed conversion of a run.
+  3. With DIAdem stubbed, each cause of criterion 2 gives its code and its line, and the snapshot file stays unchanged.
+- Verification: Test (T-022).
