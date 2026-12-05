@@ -69,6 +69,40 @@ test('text approval reports mismatches and removes stale received output on a ma
   }
 });
 
+test('web-text normalizes browser refs in standalone and compound attributes only', (t) => {
+  const name = 'harness-web-missing';
+  const path = join(approvals, `${name}.received.txt`);
+  try {
+    assert.throws(() => verifyApproval(t, name,
+      '- link "literal [ref=e42]" [ref=e42] hint="example"\r\n- heading "x" [level=1, ref=e123, other=true]', { kind: 'web-text' }),
+    /baseline missing/);
+    assert.equal(readFileSync(path, 'utf8'),
+      '- link "literal [ref=e42]" [ref] hint="example"\n- heading "x" [level=1, ref, other=true]\n');
+  } finally {
+    rmSync(path, { force: true });
+  }
+});
+
+test('web-text preserves refs in names and hint values while normalizing node attributes', (t) => {
+  const name = 'harness-web-missing';
+  const path = join(approvals, `${name}.received.txt`);
+  try {
+    for (const ref of ['e42', 'e99']) {
+      const input = `- link "Use [ref=${ref}] hint=example" [ref=e123] hint="literal [ref=${ref}]"\n`
+        + '- heading [level=1, ref=e456, label="literal, ref=e789"]\n'
+        + `- StaticText "Use [ref=${ref}] hint=example"\n`;
+      assert.throws(() => verifyApproval(t, name, input, { kind: 'web-text' }), /baseline missing/);
+      assert.equal(readFileSync(path, 'utf8'), input.replace('ref=e123', 'ref').replace('ref=e456', 'ref'));
+    }
+    const baseline = readFileSync(join(approvals, 'web-drs-req-020.approved.txt'), 'utf8');
+    verifyApproval(t, 'web-drs-req-020', baseline.replaceAll('[ref]', '[ref=e123]')
+      .replaceAll(', ref]', ', ref=e123]'), { kind: 'web-text' });
+    assert.equal(readFileSync(join(approvals, 'web-drs-req-020.approved.txt'), 'utf8'), baseline);
+  } finally {
+    rmSync(path, { force: true });
+  }
+});
+
 test('approval command lists without changing files and rejects invalid names', () => {
   const result = spawnSync(process.execPath, ['tools/approve.mjs', '../escape'], { cwd: root, encoding: 'utf8' });
   assert.notEqual(result.status, 0);
@@ -96,7 +130,7 @@ test('approval command promotes JSON and text only in an isolated directory', ()
     mkdirSync(directory, { recursive: true });
     mkdirSync(join(sandbox, 'test', 'helpers'), { recursive: true });
     mkdirSync(join(sandbox, 'tools'), { recursive: true });
-    for (const file of ['tools/approve.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
+    for (const file of ['tools/approve.mjs', 'tools/web-pixel-reference.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
       copyFileSync(join(root, file), join(sandbox, file));
     }
     const files = {
@@ -104,17 +138,19 @@ test('approval command promotes JSON and text only in an isolated directory', ()
       'selected-json.received.json': '{\n  "new": true\n}\n',
       'selected-text.approved.txt': 'old text\n',
       'selected-text.received.txt': 'new text\n',
+      'web-example.approved.txt': 'old web text\n',
+      'web-example.received.txt': 'new web text\n',
       'unselected.approved.txt': 'untouched approved\n',
       'unselected.received.txt': 'untouched received\n',
     };
     for (const [file, contents] of Object.entries(files)) writeFileSync(join(directory, file), contents);
     const env = { ...process.env };
     delete env.CI;
-    const result = spawnSync(process.execPath, ['tools/approve.mjs', 'selected-json', 'selected-text'], {
+    const result = spawnSync(process.execPath, ['tools/approve.mjs', 'selected-json', 'selected-text', 'web-example'], {
       cwd: sandbox, encoding: 'utf8', env,
     });
     assert.equal(result.status, 0, result.stderr);
-    for (const [name, ext] of [['selected-json', 'json'], ['selected-text', 'txt']]) {
+    for (const [name, ext] of [['selected-json', 'json'], ['selected-text', 'txt'], ['web-example', 'txt']]) {
       assert.deepEqual(readFileSync(join(directory, `${name}.approved.${ext}`)),
         Buffer.from(files[`${name}.received.${ext}`]));
       assert.equal(existsSync(join(directory, `${name}.received.${ext}`)), false);
@@ -130,4 +166,38 @@ test('approval command promotes JSON and text only in an isolated directory', ()
 test('no received files are tracked', () => {
   const files = execFileSync('git', ['ls-files', 'test/approvals'], { cwd: root, encoding: 'utf8' });
   assert.equal(files.split('\n').filter((file) => /\.received\./.test(file)).length, 0);
+});
+
+test('W1 promotion requires the text and matching pixel digest together', () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'drs-web-promotion-'));
+  try {
+    for (const dir of ['tools', 'test/helpers', 'test/approvals']) mkdirSync(join(sandbox, dir), { recursive: true });
+    for (const file of ['tools/approve.mjs', 'tools/web-pixel-reference.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs']) {
+      copyFileSync(join(root, file), join(sandbox, file));
+    }
+    const directory = join(sandbox, 'test/approvals');
+    const text = 'changed text\n';
+    const textPath = join(directory, 'web-drs-req-020.received.txt');
+    const pixelPath = join(directory, 'web-drs-req-020-pixels.received.json');
+    writeFileSync(textPath, text);
+    const env = { ...process.env };
+    delete env.CI;
+    const approve = (name) => spawnSync(process.execPath, ['tools/approve.mjs', name], {
+      cwd: sandbox, encoding: 'utf8', env,
+    });
+    assert.notEqual(approve('web-drs-req-020').status, 0);
+    writeFileSync(pixelPath, JSON.stringify({ textSha256: 'wrong' }));
+    assert.notEqual(approve('web-drs-req-020').status, 0);
+    assert.notEqual(approve('web-drs-req-020-pixels').status, 0);
+    const reference = JSON.parse(readFileSync(join(approvals, 'web-drs-req-020-pixels.approved.json'), 'utf8'));
+    const digest = JSON.stringify({ ...reference, textSha256: createHash('sha256').update(text).digest('hex') });
+    writeFileSync(pixelPath, digest);
+    assert.equal(approve('web-drs-req-020').status, 0);
+    assert.equal(readFileSync(join(directory, 'web-drs-req-020.approved.txt'), 'utf8'), text);
+    assert.equal(readFileSync(join(directory, 'web-drs-req-020-pixels.approved.json'), 'utf8'), digest);
+    assert.equal(existsSync(textPath), false);
+    assert.equal(existsSync(pixelPath), false);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
 });

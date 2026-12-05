@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: wiki-workflow-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   validate:
     name: wiki-validate
@@ -70,3 +74,36 @@ jobs:
           git clone --quiet "$WIKI_URL" "$RUNNER_TEMP/wiki-verify"
           python3 .repo-standards-review/wiki_generate.py --check "$RUNNER_TEMP/wiki-verify"
           echo "published wiki: $(git -C "$RUNNER_TEMP/wiki-verify" rev-parse HEAD)"
+
+  web-approvals:
+    name: web-approvals
+    needs: publish
+    if: github.repository == 'labview-benchmark-actor-plugins/diadem-reviewer-station' && github.ref == 'refs/heads/develop' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright@sha256:6446946a1d9fd62d9ae501312a2d76a43ee688542b21622056a372959b65d63d
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned dependencies
+        run: npm ci
+      - name: Check published W1
+        env:
+          WEB_APPROVAL_SESSION: web-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          trap 'agent-browser --session "$WEB_APPROVAL_SESSION" close || true' EXIT
+          node tools/web-approval.mjs
+      - name: Upload mismatch artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: web-approval-mismatch
+          path: |
+            test/approvals/web-*.received.txt
+            test/approvals/web-*.received.diff.txt
+            test/approvals/web-*.received.png
+            test/approvals/web-*-pixels.received.json
+          if-no-files-found: warn
