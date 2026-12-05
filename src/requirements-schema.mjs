@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
 import schema from '../vendor/ecosystem-requirements/ecosystem-requirements.schema.json' with { type: 'json' };
 
 export const SUPPORTED_SCHEMA_KEYWORDS = Object.freeze([
@@ -36,6 +35,33 @@ function canonicalJson(value) {
   return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
 }
 
+function jsonValueEqual(left, right) {
+  const pending = [[left, right]];
+  while (pending.length > 0) {
+    const [currentLeft, currentRight] = pending.pop();
+    if (currentLeft === currentRight) continue;
+    if (currentLeft === null || currentRight === null
+      || typeof currentLeft !== 'object' || typeof currentRight !== 'object') return false;
+    const leftIsArray = Array.isArray(currentLeft);
+    if (leftIsArray !== Array.isArray(currentRight)) return false;
+    if (leftIsArray) {
+      if (currentLeft.length !== currentRight.length) return false;
+      for (let i = 0; i < currentLeft.length; i += 1) {
+        pending.push([currentLeft[i], currentRight[i]]);
+      }
+      continue;
+    }
+    const leftKeys = Object.keys(currentLeft);
+    const rightKeys = Object.keys(currentRight);
+    if (leftKeys.length !== rightKeys.length) return false;
+    for (const key of leftKeys) {
+      if (!Object.hasOwn(currentRight, key)) return false;
+      pending.push([currentLeft[key], currentRight[key]]);
+    }
+  }
+  return true;
+}
+
 function check(value, currentSchema, path, root) {
   if (currentSchema === false) return path;
   if (currentSchema === true) return null;
@@ -44,8 +70,8 @@ function check(value, currentSchema, path, root) {
     return target === undefined ? path : check(value, target, path, root);
   }
   if (currentSchema.type !== undefined && !matchesType(value, currentSchema.type)) return path;
-  if (currentSchema.const !== undefined && !isDeepStrictEqual(value, currentSchema.const)) return path;
-  if (currentSchema.enum !== undefined && !currentSchema.enum.some((item) => isDeepStrictEqual(value, item))) return path;
+  if (currentSchema.const !== undefined && !jsonValueEqual(value, currentSchema.const)) return path;
+  if (currentSchema.enum !== undefined && !currentSchema.enum.some((item) => jsonValueEqual(value, item))) return path;
   if (typeof value === 'string') {
     const length = [...value].length;
     if (currentSchema.minLength !== undefined && length < currentSchema.minLength) return path;

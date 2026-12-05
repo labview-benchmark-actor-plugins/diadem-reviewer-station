@@ -28,6 +28,16 @@ test('the schema validator reports the first failing JSON path', () => {
   assert.equal(validateRequirementsSnapshot(snapshot), '$.members[0].level: does not match ecosystem-requirements@1');
 });
 
+test('JSON Schema numeric equality treats negative zero as zero in nested values', () => {
+  const source = readFileSync(join(FIXTURES, 'local-private-unread.json'), 'utf8');
+  const text = source.replace(
+    '"distribution": { "L0": 0, "L1": 0, "L2": 0, "L3": 0, "L4": 0 }',
+    '"distribution": { "L0": -0, "L1": 0, "L2": 0, "L3": 0, "L4": 0 }',
+  );
+  assert.notEqual(text, source);
+  assert.equal(validateRequirementsSnapshot(JSON.parse(text)), null);
+});
+
 test('a deeply nested invalid TestID reports its JSON path without overflowing', () => {
   const source = readFileSync(join(FIXTURES, 'public.json'), 'utf8');
   const nested = `${'['.repeat(100_000)}"T-001"${']'.repeat(100_000)}`;

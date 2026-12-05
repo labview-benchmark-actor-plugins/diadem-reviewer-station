@@ -169,6 +169,23 @@ test('preserves astral characters and large counts in TDMS', async () => {
   assert.deepEqual(readFileSync(snapshotPath), bytes);
 });
 
+test('converts an unknown-member zero distribution with a raw negative-zero token', async () => {
+  const source = readFileSync(fixture('local-private-unread.json'), 'utf8');
+  const text = source.replace(
+    '"distribution": { "L0": 0, "L1": 0, "L2": 0, "L3": 0, "L4": 0 }',
+    '"distribution": { "L0": -0, "L1": 0, "L2": 0, "L3": 0, "L4": 0 }',
+  );
+  assert.notEqual(text, source);
+  const snapshotPath = join(work.dir, 'negative-zero-distribution.json');
+  const stationRoot = join(work.dir, 'negative-zero-distribution-station');
+  writeFileSync(snapshotPath, text);
+  const result = await convertRequirements({ snapshotPath, stationRoot });
+  const snapshot = JSON.parse(text);
+  const tdms = readTdms(readFileSync(result.tdmsPath));
+  assert.ok(tdms.groups.get(snapshot.members[1].repository).properties.count_L0 === 0);
+  assert.equal(readFileSync(snapshotPath, 'utf8'), text);
+});
+
 for (const [label, token] of [
   ...['9007199254740993', '9007199254740993.0', '90071992547409930e-1', '1e-400', '1e-1000000000'].map((token) => [token, token]),
   ['long fractional tail', `1.${'0'.repeat(100_000)}1`],
