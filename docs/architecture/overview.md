@@ -199,3 +199,10 @@ The decisions are the [ADR register](adr/README.md).
 | [ADR-0014](adr/ADR-0014-trace-recording-convention.md) | DRS-REQ-009, DRS-REQ-013 |
 | [ADR-0015](adr/ADR-0015-fixtures-and-data-boundary.md) | DRS-REQ-016 |
 | [ADR-0016](adr/ADR-0016-relation-to-lba-reviewer-station.md) | none (scope) |
+
+## 5. Reference material
+
+- [DIAdem and Python](diadem-python-integration.md): what NI documents about
+  running Python in DIAdem (supported versions, how DIAdem chooses its Python,
+  script behaviour, Python Graphic, Python SUD, debugging, troubleshooting),
+  with sources, and what it means for the station.

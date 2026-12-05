@@ -8,6 +8,8 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- A DIAdem and Python reference page (`docs/architecture/diadem-python-integration.md`): NI's canonical guidance on Python
+  in DIAdem, followed through every Additional Resources link, with sources and the station findings it implies.
 - The ecosystem repository standard (#2, ADR-0001): gitflow with `develop` as the default branch, the
   repo-standards-review consumer kit `v0.15.0` baked with `cruft`, the base-branch guard, and the wiki generated
   from `docs/` under `rsr/ecosystem-wiki-standard@8`.
