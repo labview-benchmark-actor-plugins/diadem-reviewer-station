@@ -359,7 +359,14 @@ export function parseIoTraceXml(source, file) {
   const addText = (value, position) => {
     const top = stack[stack.length - 1];
     if (top !== undefined && XML_ELEMENTS[top.name].text) {
-      if (!discardsText(top)) top.texts.push(value);
+      // A CDATA section or comment ends a run of text, so the runs are joined in blocks too.
+      if (!discardsText(top) && value !== '') {
+        top.texts.push(value);
+        if (top.texts.length === JOIN_BLOCK) {
+          top.blocks.push(top.texts.join(''));
+          top.texts.length = 0;
+        }
+      }
     } else if (XML_NOT_S.test(value)) fail(top === undefined ? 'text outside <iotracelog>' : `text in <${top.name}>`, position);
   };
   const open = (name, attributes, position) => {
@@ -372,12 +379,13 @@ export function parseIoTraceXml(source, file) {
     if (name === 'iotracelog') rootSeen = true;
     const keepsText = name === 'parameter' && parent === 'input';
     const kept = keepsText || (name !== 'buffer' && name !== 'parameter');
-    stack.push({ name, attributes, texts: [], children: [], position, keepsText, kept });
+    stack.push({ name, attributes, blocks: [], texts: [], children: [], position, keepsText, kept });
   };
   const close = (name, position) => {
     const top = stack.pop();
     if (top === undefined || top.name !== name) fail(`</${name}> does not close ${top === undefined ? 'an element' : `<${top.name}>`}`, position);
-    top.text = top.texts.join('');
+    top.blocks.push(top.texts.join(''));
+    top.text = top.blocks.join('');
     if (name === 'call') calls.push(xmlCall(top, calls.length, fail));
     else if (top.kept && name !== 'iotracelog') stack[stack.length - 1].children.push(top);
   };

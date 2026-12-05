@@ -107,6 +107,8 @@ All notable changes to this repository are recorded here. The format follows
   the text of a status or buffer, which the converter discards, is checked but not kept. The XML's CRLF and lone CR
   are made LF in blocks too, and buffers and output parameters are checked and then dropped rather than kept until
   their call ends, so a 64 MiB export of line ends or of many buffers is also read within a 256 MiB heap.
+  An XML text's runs, which each CDATA section or comment ends, are joined in blocks as well, so a parameter of
+  many short CDATA sections or comments no longer holds one string per run until it ends.
 - T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
 
 ### Changed

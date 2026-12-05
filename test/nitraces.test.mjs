@@ -341,23 +341,26 @@ test('a CSV status of about 1 MB that would make the status pattern backtrack is
   }
 });
 
-test('64 MiB CSV and XML exports of "", references, line ends or buffers are each read within a 256 MiB heap', () => {
+test('64 MiB CSV and XML exports of "", references, line ends, CDATA, comments or buffers are each read within a small heap', () => {
   // Each in a child with a small heap: decoding them a piece at a time built a chain of strings that ran out of it,
-  // and every buffer, though discarded, was kept until the end of its call.
+  // every buffer, though discarded, was kept until the end of its call, and so was every run of text that a CDATA
+  // section or comment ends. The comments' runs ran out of 128 MiB, not 256 MiB.
   const N = 64 * 2 ** 20;
   const module = JSON.stringify(new URL('../src/text-exports.mjs', import.meta.url).href);
   const xml = (input) => `parseIoTraceXml('<iotracelog><call type="t" description="d" process="0x1" thread="0x2"><status code="0x0" name="s"/><input time="12:00:00.0000">' + ${input} + '</input><output time="12:00:00.0001"/></call></iotracelog>', 'x.xml')`;
   const parameter = (text, count) => xml(`'<parameter name="p">' + '${text}'.repeat(${count}) + '</parameter>'`);
   const buffer = '<buffer name="b" size="4">x</buffer>';
-  for (const [parse, length] of [
+  for (const [parse, length, heapMiB = 256] of [
     [`parseIoTraceCsv('"' + '""'.repeat(${N / 2}) + '",Process ID: 0x00000001 Thread ID: 0x00000002,Start Time: 12:00:00.0000 Call Duration 00:00:00.0001,Status: 0 (ok),\\r\\n', 'x.csv')`, N / 2],
     [parameter('&amp;', Math.floor(N / 5)), Math.floor(N / 5) + 4],
     [parameter('&#65;', Math.floor(N / 5)), Math.floor(N / 5) + 4],
     [parameter('a\\r\\n', Math.floor(N / 3)), 2 * Math.floor(N / 3) + 4],
     [xml(`'${buffer}'.repeat(${Math.floor(N / buffer.length)})`), 4],
+    [parameter('<![CDATA[a\\r\\n]]>', Math.floor(N / 15)), 2 * Math.floor(N / 15) + 4],
+    [parameter('a<!---->', N / 8), N / 8 + 4, 128],
   ]) {
     const script = `const { parseIoTraceCsv, parseIoTraceXml } = await import(${module}); console.log(${parse}[0].call.length);`;
-    const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8' });
+    const child = spawnSync(process.execPath, [`--max-old-space-size=${heapMiB}`, '--input-type=module', '-e', script], { encoding: 'utf8' });
     assert.equal(child.status, 0, `${parse.slice(0, 220)}...: ${child.stderr.slice(0, 300)}`);
     assert.equal(Number(child.stdout), length, parse.slice(0, 220));
   }
