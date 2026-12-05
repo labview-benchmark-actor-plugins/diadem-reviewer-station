@@ -9,7 +9,7 @@ import { open as openAsync, rename as renameAsync, rm as rmAsync } from 'node:fs
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource, injectedVisaSource } from '../src/convert.mjs';
+import { addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource } from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -51,7 +51,7 @@ function makeReadOnly(path) {
 
 test('T-014.1 and T-014.2: a read-only run folder converts, only <stationRoot>\\run-<uuid>\\ changes, and the run listing stays', async () => {
   const parent = join(work.dir, 'readonly');
-  const run = await writeSyntheticRun(parent, { nitraceFiles: { 'invented-trace.txt': 'TimeStamp\tVI\n' } });
+  const run = await writeSyntheticRun(parent, { dettText: { offsetMinutes: 120 }, iotrace: { format: 'xml', offsetMinutes: 120 } });
   const station = join(parent, 'station');
   const stationRun = join(station, run.runName);
   mkdirSync(stationRun, { recursive: true });
@@ -62,9 +62,11 @@ test('T-014.1 and T-014.2: a read-only run folder converts, only <stationRoot>\\
 
   const runBefore = listing(run.runDir);
   const allBefore = listing(parent);
-  const result = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), visa: injectedVisaSource(run.visaCalls) });
+  // The DETT text export and the I/O Trace XML export are read from the run folder too.
+  const result = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace) });
   assert.equal(result.tdmsPath, join(stationRun, 'run.tdms'));
   assert.ok(result.file.groups.find((g) => g.name === 'Markers').channels.find((c) => c.name === 'Kind').values.includes('station-marker'), 'the sidecar was merged');
+  assert.equal(result.file.properties.absent_inputs, '');
 
   assert.deepEqual(listing(run.runDir), runBefore, 'every run-folder file keeps its name, size and SHA-256');
   const allAfter = listing(parent);

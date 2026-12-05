@@ -78,6 +78,40 @@ All notable changes to this repository are recorded here. The format follows
   working tree, and refuses submodules, Git LFS pointers and paths with a `filter` attribute. An `APPROVED.md` row never waives these. A filter driver named `unset` or `unspecified` is refused. The `data-boundary` workflow runs the check and its tests on every
   pull request and every push to `develop` and `main`. `test/fixtures/APPROVED.md` defines the row format and lists
   no fixture yet.
+- The trace text exports (#12, DRS-REQ-008, DRS-REQ-009, ADR-0005, ADR-0014): `src/text-exports.mjs` joins DETT's
+  `.txt` export to its `.det` row by row (each row numbered as its position and within 1 µs of its event after the
+  offset), fills `VI`, `Event`, `Details` and `CpuId` of `DettEvents` from it, and derives the UTC offset from the
+  pair; it parses NI I/O Trace's XML export, or its CSV export when there is no XML, into `VisaCalls` (with
+  `export_format`), dating each time of day within 12 hours of `T0`. The root properties `utc_offset_minutes` and
+  `utc_offset_source` (`dett-pair`, `operator` or `none`) say which offset applied; `drs-convert --utc-offset
+  <+hh:mm>` gives it when there is no pair, and when given with a pair it must agree modulo 24 hours and is stored as
+  the operator's. The converter refuses two files of one kind in `NITraces`, a `.txt` without its `.det`, a pair that
+  does not match, an offset that changes, a `--utc-offset` that does not agree with the pair (`utc-offset-mismatch`),
+  a pair offset in (+12:00, +14:00] without `--utc-offset` (`utc-offset-ambiguous`, ADR-0005 amendment 1), a pair
+  whose first row is at 00:00:00, as a relative export's is, without `--utc-offset` (`dett-text-relative-ambiguous`),
+  I/O Trace times with no offset, times spanning more than 12 hours (each I/O Trace call's end included, measured on the calls in the order recorded with midnight crossings unwrapped before the first is dated nearest `T0`, ADR-0005 amendment 1 item 6), I/O Trace calls whose start is more than 1 s (the out-of-order tolerance) and at most 12 hours before the latest start before it, across midnight too, as their order is ambiguous (`time-span`), a DETT
+  export in relative time, an XML element it does not know, an XML character or character reference outside XML
+  1.0's Char production, a literal `]]>` outside CDATA, a comment holding `--` or ending in `-`, an XML declaration
+  that is not at the start of the file, does not match XML 1.0's grammar or names an encoding other than UTF-8,
+  anything but XML's white space (S) outside the root element or between a tag's parts, a CDATA section outside
+  the root, and a text export over 256 MiB, read with the `.det`'s bounded read (`src/bounded-read.mjs`). The XML
+  reader turns CRLF and a lone CR into LF and a literal tab or line end in an attribute value into a space, as XML 1.0
+  does; a character reference keeps its character, and may have any number of leading zeros. A DETT pair is refused
+  at its first bad row, whether the row fails to parse or to pair; parsing stops at the first row that does not
+  parse. The DETT text, CSV and JSON-lines readers scan their text record by record instead of splitting it or
+  building every record first, so an export of millions of empty or malformed lines under the read limit is refused
+  at its first bad record instead of exhausting the heap. A DETT row's fields are found from its first six tabs, the
+  rest kept as Details, and a CSV record of more than 5 fields (the four and the empty one after the trailing comma)
+  is refused with `bad-export` as soon as its sixth field starts; records with extra empty fields, accepted before,
+  are refused. The CSV status pattern no longer backtracks quadratically on a long status field, and a text export
+  with two BOMs is refused: only one leading BOM is stripped. A quoted CSV field's `""` and an XML text's references
+  are decoded in blocks rather than appended one at a time, so a 64 MiB field of either decodes within a 256 MiB heap;
+  the text of a status or buffer, which the converter discards, is checked but not kept. The XML's CRLF and lone CR
+  are made LF in blocks too, and buffers and output parameters are checked and then dropped rather than kept until
+  their call ends, so a 64 MiB export of line ends or of many buffers is also read within a 256 MiB heap.
+  An XML text's runs, which each CDATA section or comment ends, are joined in blocks as well, so a parameter of
+  many short CDATA sections or comments no longer holds one string per run until it ends.
+- T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
 
 ### Changed
 

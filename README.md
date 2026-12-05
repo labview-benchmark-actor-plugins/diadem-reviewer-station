@@ -7,8 +7,8 @@ and Vibration Toolkit.
 
 **Status:** design, and the first part of the converter. The design pass is
 [#1](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/1); the converter reads DETT
-`.det` traces (#10), converts a run folder to `run.tdms` (#11), merges the station markers into `Markers` (#13)
-and writes the `Uniform` waveforms (#14). The DETT `.txt` join and NI I/O Trace exports (#12) come next.
+`.det` traces (#10), converts a run folder to `run.tdms` (#11), joins the DETT `.txt` export and reads the NI I/O
+Trace exports (#12), merges the station markers into `Markers` (#13) and writes the `Uniform` waveforms (#14).
 
 ## Converter
 
@@ -17,15 +17,25 @@ The converter is a Node.js command-line program that needs no NI software
 [ADR-0013](docs/architecture/adr/ADR-0013-where-it-runs.md)). It has no runtime dependencies and needs Node.js 24 or
 later, as CI runs.
 - `bin/drs-convert.mjs`: the CLI.
-  - `node bin/drs-convert.mjs <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>]
-    [--uniform-max-mib <n>]`
+  - `node bin/drs-convert.mjs <runFolder> --station-root <dir> [--utc-offset <+hh:mm>] [--dett-max-mib <n>]
+    [--dett-max-records <n>] [--uniform-max-mib <n>]`
     converts an LBA run folder (`captures\run-<uuid>`) to `<dir>\run-<uuid>\run.tdms` in the layout
     `diadem-reviewer-station/run@1`
     ([ADR-0002](docs/architecture/adr/ADR-0002-convert-inputs-to-station-tdms.md)) and prints the file, the rows
-    per group and `absent_inputs` as JSON. It only reads the run folder; it refuses a station root inside a
+    per group, `absent_inputs` and the UTC offset as JSON. It only reads the run folder; it refuses a station root inside a
     `captures\run-*` folder or inside any LBA run folder (one holding `capture.json`, `frames.jsonl`, `NITraces` or
-    another run marker, wherever it is) before it reads anything, and refuses an LBA schema string it does not know. The DETT
-    trace is the one `.det` in the run's `NITraces` folder.
+    another run marker, wherever it is) before it reads anything, and refuses an LBA schema string it does not know. The
+    traces are in the run's `NITraces` folder
+    ([ADR-0014](docs/architecture/adr/ADR-0014-trace-recording-convention.md)), at most one file of each kind: the
+    DETT `.det` and its `.txt` export (absolute time of day, default columns), joined row by row, and the NI I/O
+    Trace `.nitrace` with its `.xml` export, or its `.csv` export when there is no `.xml`. A `.txt` without its
+    `.det` is refused.
+  - `--utc-offset <+hh:mm>`, from `-12:00` to `+14:00`, gives the run's UTC offset when `NITraces` has no DETT
+    `.det` and `.txt` pair, which otherwise gives it; the I/O Trace times of day need one
+    ([ADR-0005](docs/architecture/adr/ADR-0005-utc-offset-and-dates-for-text-exports.md)). With a pair, it must
+    agree with the pair's offset modulo 24 hours, and its value is stored; a pair offset in (+12:00, +14:00], a
+    whole day from one in (-12:00, -10:00], is refused as ambiguous without it. The converting
+    machine's time zone is never used. Write a negative offset as `--utc-offset=-05:00`.
   - `node bin/drs-convert.mjs --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]` decodes a `.det`
     and prints its counts, times and overflow state.
   - Exit codes: 0 done, 1 refused, 2 usage error.
@@ -33,11 +43,14 @@ later, as CI runs.
   and `Time`, the same instant in UTC
   ([ADR-0004](docs/architecture/adr/ADR-0004-dett-reference-time-base.md)). The root property `absent_inputs` names,
   from `frames.jsonl`, `resources.jsonl`, `gpu.jsonl`, `dett-det`, `dett-txt` and `iotrace-export`, each input the
-  run did not have.
+  run did not have. The root properties `utc_offset_minutes` and `utc_offset_source` (`dett-pair`, `operator` or
+  `none`) say which UTC offset dated the text exports.
+- `src/text-exports.mjs`: the DETT `.txt` join, the UTC offset and dates of ADR-0005, and the NI I/O Trace XML and
+  CSV parsers; each export is read with the bounded read of `src/bounded-read.mjs`, at most 256 MiB.
 - Markers ([ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)): the `Markers`
   group holds, in time order (by integer nanoseconds; rows at one instant keep the order `capture.json`, DETT,
   station), each `capture.json` marker at `Time_s` = `instantMs` / 1000, each DETT User Defined event as kind
-  `dett-user-event` with its details as the label (once the DETT `.txt` join gives the event text, #12), and each
+  `dett-user-event` with its details as the label (from the DETT `.txt` join, #12), and each
   station marker. Station markers live in `<dir>\run-<uuid>\markers.station.json`, beside `run.tdms` and never in
   the run folder: `{ "schema": "diadem-reviewer-station/markers@1", "markers": [...] }`, each entry with `kind`
   `station-marker`, `instantMs` on LBA's axis, a `label` of at most 80 characters, `createdAt` (a valid ISO 8601

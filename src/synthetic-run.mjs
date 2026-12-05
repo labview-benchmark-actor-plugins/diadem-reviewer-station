@@ -11,7 +11,8 @@
 // present-day epoch milliseconds, and resource and GPU samples are whole milliseconds as LBA's samplers write them.
 // `expected` holds each group's Time_s in time order, computed from those offsets and not by the converter.
 // The DETT trace and the NI I/O Trace calls are returned in decoded form (dettTrace, visaCalls) for the converter's
-// pluggable sources: a .det cannot be synthesised here, and NI I/O Trace exports come with #12.
+// pluggable sources, since a .det cannot be synthesised here. Their text exports can be written to `NITraces` in the
+// layouts of ADR-0014 (`dettText`, `iotrace`), with local times at an invented UTC offset.
 
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -109,11 +110,93 @@ export function syntheticVisaCalls(t0Us, { offsetsUs }) {
 const jsonl = (records) => records.map((r) => `${JSON.stringify(r)}\n`).join('');
 const byTime = (a, b) => a - b;
 
+const DAY_NS = 86_400_000_000_000n;
+
+const syntheticDurationNs = (durationS) => {
+  const duration = BigInt(Math.round(durationS * 1e9));
+  if (duration >= DAY_NS) throw new RangeError('synthetic I/O Trace duration must be less than 24 hours');
+  return duration;
+};
+
+/** A local time of day `hh:mm:ss.f...` with `decimals` places for Unix ns `epochNs` at `offsetMinutes` east of UTC. */
+export function timeOfDayText(epochNs, offsetMinutes, decimals) {
+  const local = (((epochNs + BigInt(offsetMinutes) * 60_000_000_000n) % DAY_NS) + DAY_NS) % DAY_NS;
+  const unit = 10n ** BigInt(9 - decimals);
+  if (local % unit !== 0n) throw new RangeError(`${epochNs} ns is not a whole number of 10^-${decimals} s`);
+  const s = local / 1_000_000_000n;
+  const two = (n) => String(n).padStart(2, '0');
+  const fraction = decimals > 0 ? `.${String((local % 1_000_000_000n) / unit).padStart(decimals, '0')}` : '';
+  return `${two(s / 3600n)}:${two((s / 60n) % 60n)}:${two(s % 60n)}${fraction}`;
+}
+
+/**
+ * DETT's text export of a decoded trace, as ADR-0014 describes it: no header, tab-separated number, local time of
+ * day with `decimals` places, VI, event, thread ID, CPU ID and details, CRLF line ends. VI and event names are
+ * invented. `rows` edits the rows (an array of field arrays) before they are written.
+ */
+export function dettTextExport(trace, { offsetMinutes = 0, decimals = 7, rows: edit = (rows) => rows } = {}) {
+  const rows = trace.events.map((e, k) => [
+    String(k),
+    timeOfDayText(e.epochUs * 1000n, offsetMinutes, decimals),
+    `Invented VI ${k % 3}.vi`,
+    `Invented Event ${e.eventType}`,
+    String(e.threadID),
+    String(k % 4),
+    k % 2 === 0 ? `invented detail ${k}` : '',
+  ]);
+  return edit(rows).map((fields) => `${fields.join('\t')}\r\n`).join('');
+}
+
+const xmlEscape = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const hex32 = (value) => `0x${(value >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+const callParts = (call) => {
+  const m = /^(\S+) \((.*)\)$/.exec(call.call);
+  return m === null ? { description: call.call, parameters: [] } : { description: m[1], parameters: m[2] === '' ? [] : m[2].split(', ') };
+};
+
+/**
+ * NI I/O Trace's XML export of `calls` (synthetic parsed calls with epochUs), in the schema of the operator's exports
+ * (ADR-0014): times of day with four decimals at `offsetMinutes` east of UTC.
+ */
+export function ioTraceXmlExport(calls, { offsetMinutes = 0 } = {}) {
+  const lines = ['<?xml version="1.0" encoding="utf-8" standalone="yes"?>', '<iotracelog> '];
+  for (const c of calls) {
+    const { description, parameters } = callParts(c);
+    const start = c.epochUs * 1000n;
+    const end = start + syntheticDurationNs(c.durationS);
+    lines.push(
+      `\t<call type="${xmlEscape(c.type)}" description="${xmlEscape(description)}" process="${hex32(c.processId)}" thread="${hex32(c.threadId)}">`,
+      `\t\t<status type="${c.statusCode < 0 ? 'error' : 'success'}" code="${hex32(c.statusCode)}" name="${xmlEscape(c.statusName)}">Invented status text.</status>`,
+      `\t\t<input time="${timeOfDayText(start, offsetMinutes, 4)}">`,
+      ...parameters.map((p, k) => `\t\t\t<parameter name="&amp;param${k}">${xmlEscape(p)}</parameter>`),
+      '\t\t\t<buffer name="buf" size="4">invented buffer</buffer>',
+      '\t\t</input>',
+      `\t\t<output time="${timeOfDayText(end, offsetMinutes, 4)}" />`,
+      '\t</call>',
+    );
+  }
+  lines.push('</iotracelog>');
+  return `${lines.join('\r\n')}\r\n`;
+}
+
+/** NI I/O Trace's CSV export of `calls`: no header, no call number, a trailing comma and CRLF line ends (ADR-0014). */
+export function ioTraceCsvExport(calls, { offsetMinutes = 0 } = {}) {
+  return calls
+    .map((c) => {
+      const start = timeOfDayText(c.epochUs * 1000n, offsetMinutes, 4);
+      const duration = timeOfDayText(syntheticDurationNs(c.durationS), 0, 4);
+      return `"${c.call.replace(/"/g, '""')}",Process ID: ${hex32(c.processId)}         Thread ID: ${hex32(c.threadId)},Start Time: ${start}      Call Duration ${duration},Status: ${c.statusCode} (${c.statusName}),\r\n`;
+    })
+    .join('');
+}
+
 /**
  * Write a synthetic run folder. Each of frames, resources, gpu, dett and visa may be false to leave that input out;
  * an object overrides the defaults. `resources.atMs` and `gpu.atMs` give the samples' offsets in ms (irregular, with
  * gaps) instead of `count`, `firstMs` and `intervalMs`. `detBytes` (a Buffer) is written as `NITraces/<detName>`;
- * `nitraceFiles` adds other files to `NITraces` ({ name: content }).
+ * `nitraceFiles` adds other files to `NITraces` ({ name: content }). `dettText` ({ offsetMinutes, decimals, rows,
+ * name }) writes the DETT trace's text export; `iotrace` ({ format: 'xml' | 'csv', offsetMinutes, name }) writes
+ * the calls' I/O Trace export.
  */
 export async function writeSyntheticRun(parentDir, options = {}) {
   const pick = (key) => (options[key] === false ? false : { ...DEFAULTS[key], ...(options[key] ?? {}) });
@@ -237,10 +320,14 @@ export async function writeSyntheticRun(parentDir, options = {}) {
   const visaCalls = visa === false ? null : syntheticVisaCalls(t0Us, visa);
   if (visaCalls) expected.VisaCalls = [...visa.offsetsUs].sort(byTime).map((us) => us / 1e6);
 
-  if (options.detBytes || options.nitraceFiles) {
+  const txt = options.dettText && dettTrace ? { name: 'invented-trace.txt', ...options.dettText } : null;
+  const io = options.iotrace && visaCalls ? { format: 'xml', name: `invented-capture.${options.iotrace.format ?? 'xml'}`, ...options.iotrace } : null;
+  if (options.detBytes || options.nitraceFiles || txt || io) {
     const dir = join(runDir, 'NITraces');
     await mkdir(dir, { recursive: true });
     if (options.detBytes) await writeFile(join(dir, options.detName ?? 'invented-trace.det'), options.detBytes);
+    if (txt) await writeFile(join(dir, txt.name), dettTextExport(dettTrace, txt));
+    if (io) await writeFile(join(dir, io.name), io.format === 'csv' ? ioTraceCsvExport(visaCalls, io) : ioTraceXmlExport(visaCalls, io));
     for (const [name, content] of Object.entries(options.nitraceFiles ?? {})) await writeFile(join(dir, name), content);
   }
 

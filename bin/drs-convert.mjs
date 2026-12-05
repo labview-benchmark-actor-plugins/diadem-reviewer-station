@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // drs-convert: the station converter (ADR-0002, ADR-0003).
 //
-//   drs-convert <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>] [--uniform-max-mib <n>]
+//   drs-convert <runFolder> --station-root <dir> [--utc-offset <+hh:mm>] [--dett-max-mib <n>] [--dett-max-records <n>]
+//     [--uniform-max-mib <n>]
 //   drs-convert --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]
 //
 // A run folder becomes <dir>/<run folder name>/run.tdms (layout diadem-reviewer-station/run@1); the run folder is
-// only read. The summary printed is JSON: the TDMS path, the row count per group and absent_inputs.
+// only read. The summary printed is JSON: the TDMS path, the row count per group, absent_inputs and the UTC offset.
+// --utc-offset gives the run's UTC offset when NITraces has no DETT .det and .txt pair (ADR-0005); a negative one is
+// written --utc-offset=-05:00.
 // --read-det prints the trace's counts, first and last time and overflow state as JSON, never a name or path.
 // Exit codes: 0 done, 1 refused, 2 usage error.
 
@@ -16,11 +19,15 @@ import { summarizeDett } from '../vendor/lba-dett/dett-events.mjs';
 import { ConvertRefusal, convertRun } from '../src/convert.mjs';
 import { UNIFORM_DEFAULT_MAX_MIB } from '../src/uniform.mjs';
 import { DETT_DEFAULT_MAX_MIB, DETT_DEFAULT_MAX_RECORDS, DettLimitError, readDettFile } from '../src/dett.mjs';
+import { parseUtcOffset } from '../src/text-exports.mjs';
 
 const USAGE = `usage: drs-convert --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]
-       drs-convert <runFolder> --station-root <dir> [--dett-max-mib <n>] [--dett-max-records <n>] [--uniform-max-mib <n>]
+       drs-convert <runFolder> --station-root <dir> [--utc-offset <+hh:mm>] [--dett-max-mib <n>] [--dett-max-records <n>]
+                   [--uniform-max-mib <n>]
 
   --station-root <dir>     where <run folder name>/run.tdms is written (never inside captures\run-*)
+  --utc-offset <+hh:mm>    the run's UTC offset, -12:00 to +14:00, when NITraces has no DETT .det and .txt pair;
+                           a negative one is written --utc-offset=-05:00
   --read-det <file>        decode a DETT .det trace and print its summary
   --dett-max-mib <n>       the DETT reader's input limit in MiB (default ${DETT_DEFAULT_MAX_MIB})
   --dett-max-records <n>   the DETT reader's record limit (default ${DETT_DEFAULT_MAX_RECORDS})
@@ -38,7 +45,7 @@ function positiveNumber(text, option, integer) {
   return value;
 }
 
-/** Parse the command line into { help, readDet, stationRoot, positionals, dettMaxMib, dettMaxRecords, uniformMaxMib }. Throws UsageError. */
+/** Parse the command line into { help, readDet, stationRoot, positionals, utcOffset, dettMaxMib, dettMaxRecords, uniformMaxMib }. Throws UsageError. */
 export function parseCommandLine(argv) {
   let parsed;
   try {
@@ -50,6 +57,7 @@ export function parseCommandLine(argv) {
         help: { type: 'boolean', short: 'h' },
         'read-det': { type: 'string' },
         'station-root': { type: 'string' },
+        'utc-offset': { type: 'string' },
         'dett-max-mib': { type: 'string' },
         'dett-max-records': { type: 'string' },
         'uniform-max-mib': { type: 'string' },
@@ -59,11 +67,20 @@ export function parseCommandLine(argv) {
     throw new UsageError(error.message);
   }
   const { values, positionals } = parsed;
+  let utcOffset;
+  if (values['utc-offset'] !== undefined) {
+    try {
+      utcOffset = parseUtcOffset(values['utc-offset']);
+    } catch (error) {
+      throw new UsageError(error.message);
+    }
+  }
   return {
     help: values.help === true,
     readDet: values['read-det'],
     stationRoot: values['station-root'],
     positionals,
+    utcOffset,
     dettMaxMib: positiveNumber(values['dett-max-mib'], '--dett-max-mib', false),
     dettMaxRecords: positiveNumber(values['dett-max-records'], '--dett-max-records', true),
     uniformMaxMib: positiveNumber(values['uniform-max-mib'], '--uniform-max-mib', false),
@@ -77,8 +94,8 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
     if (!options.help && options.readDet === undefined && (options.positionals.length !== 1 || options.stationRoot === undefined)) {
       throw new UsageError('give a run folder and --station-root <dir>, or --read-det <trace.det>');
     }
-    if (options.readDet !== undefined && (options.positionals.length > 0 || options.stationRoot !== undefined)) {
-      throw new UsageError('--read-det takes no run folder or station root');
+    if (options.readDet !== undefined && (options.positionals.length > 0 || options.stationRoot !== undefined || options.utcOffset !== undefined)) {
+      throw new UsageError('--read-det takes no run folder, station root or UTC offset');
     }
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
@@ -91,9 +108,9 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
   }
   if (options.readDet === undefined) {
     try {
-      const result = await convertRun({ runDir: options.positionals[0], stationRoot: options.stationRoot, dettLimits: options, uniformMaxMib: options.uniformMaxMib });
+      const result = await convertRun({ runDir: options.positionals[0], stationRoot: options.stationRoot, utcOffset: options.utcOffset, dettLimits: options, uniformMaxMib: options.uniformMaxMib });
       const groups = Object.fromEntries(result.file.groups.map((g) => [g.name, g.channels.length > 0 ? g.channels[0].values.length : 0]));
-      stdout.write(`${JSON.stringify({ tdms: result.tdmsPath, bytes: result.bytes, groups, absent_inputs: result.file.properties.absent_inputs }, null, 1)}\n`);
+      stdout.write(`${JSON.stringify({ tdms: result.tdmsPath, bytes: result.bytes, groups, absent_inputs: result.file.properties.absent_inputs, utc_offset_minutes: result.file.properties.utc_offset_minutes, utc_offset_source: result.file.properties.utc_offset_source }, null, 1)}\n`);
       return 0;
     } catch (error) {
       if (!(error instanceof ConvertRefusal || error instanceof DettLimitError)) throw error;
