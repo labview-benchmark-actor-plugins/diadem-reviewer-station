@@ -13,7 +13,7 @@
 
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readDettFile } from './dett.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
 
@@ -102,26 +102,32 @@ function insideCapturesRun(path) {
 
 const isWithin = (child, parent) => {
   const rel = relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
 
 /**
- * Check a station root before any input is read: refused inside a `captures/run-*` folder (ADR-0002), and inside
- * the run folder (DRS-REQ-014), by the path as given and by its real path. Returns the absolute root.
+ * Check a station root before any input is read (DRS-REQ-014). The root, and the folder the run would go to,
+ * `<root>/<run folder name>`, are each checked by the path as given and by its real path (that of the nearest
+ * existing ancestor while it does not exist): refused inside a `captures/run-*` folder (ADR-0002), and equal to or
+ * inside the run folder. Returns the absolute root.
  */
 export async function checkStationRoot(stationRoot, runDir) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
   const absolute = resolve(stationRoot);
-  const real = await realpathOfExisting(absolute);
-  for (const path of new Set([absolute, real])) {
-    if (insideCapturesRun(path)) {
-      refuse('root-in-run', `the station root ${stationRoot} is inside a captures${'\\'}run-* folder; the converter never writes there (ADR-0002)`);
-    }
-  }
+  const targets = [absolute, await realpathOfExisting(absolute)];
+  let runPaths = [];
   if (runDir !== undefined) {
-    const runReal = await realpathOfExisting(resolve(runDir));
-    if (isWithin(absolute, resolve(runDir)) || isWithin(real, runReal)) {
-      refuse('root-in-run', `the station root ${stationRoot} is inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
+    const runAbsolute = resolve(runDir);
+    runPaths = [runAbsolute, await realpathOfExisting(runAbsolute)];
+    const stationRunDir = join(absolute, basename(runAbsolute));
+    targets.push(stationRunDir, await realpathOfExisting(stationRunDir));
+  }
+  for (const path of new Set(targets)) {
+    if (insideCapturesRun(path)) {
+      refuse('root-in-run', `the station root ${stationRoot} puts the run inside a captures${'\\'}run-* folder (${path}); the converter never writes there (ADR-0002)`);
+    }
+    if (runPaths.some((run) => isWithin(path, run))) {
+      refuse('root-in-run', `the station root ${stationRoot} puts the run inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
     }
   }
   return absolute;

@@ -2,13 +2,17 @@
 // captures\run-* folder before it reads any input.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkStationRoot, convertRun, ConvertRefusal, injectedDettSource, injectedVisaSource } from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { workDir } from './helpers/work-dir.mjs';
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'drs-convert.mjs');
 
 let work;
 before(() => {
@@ -66,6 +70,46 @@ test('T-014.1 and T-014.2: a read-only run folder converts, only <stationRoot>\\
   assert.deepEqual(changed, [relative(parent, result.tdmsPath)], 'the conversion wrote run.tdms and nothing else');
   assert.ok(existsSync(join(stationRun, 'markers.station.json')));
   assert.deepEqual(readdirSync(stationRun).sort(), ['markers.station.json', 'run.tdms'], 'no staging file is left');
+});
+
+test('T-014.1: a station root that is the run folder\'s parent (captures) is refused, through the API and the CLI, and the run folder stays', async () => {
+  const parent = join(work.dir, 'parent-root');
+  const run = await writeSyntheticRun(parent);
+  const captures = dirname(run.runDir);
+  const before = listing(run.runDir);
+  let read = 0;
+  const spy = async () => {
+    read += 1;
+    return null;
+  };
+  await assert.rejects(convertRun({ runDir: run.runDir, stationRoot: captures, dett: spy, visa: spy }), (error) => {
+    assert.ok(error instanceof ConvertRefusal, String(error));
+    assert.equal(error.code, 'root-in-run');
+    return true;
+  });
+  assert.equal(read, 0, 'refused before any input is read');
+  const cli = spawnSync(process.execPath, [CLI, run.runDir, '--station-root', captures], { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stderr);
+  assert.match(cli.stderr, /root-in-run|captures\\run-\* folder|inside the run folder/);
+  assert.deepEqual(listing(run.runDir), before, 'no run.tdms or staging file in the run folder');
+});
+
+test('T-014.1: a run folder outside captures: a root inside it named ..out is refused, a sibling ..out is not', async () => {
+  const parent = join(work.dir, 'dotdot');
+  const generated = await writeSyntheticRun(parent);
+  const runDir = join(parent, 'runs', generated.runName);
+  mkdirSync(dirname(runDir), { recursive: true });
+  renameSync(generated.runDir, runDir);
+  const before = listing(runDir);
+  await assert.rejects(
+    convertRun({ runDir, stationRoot: `${runDir}${sep}..out`, dett: injectedDettSource(null) }),
+    (error) => error instanceof ConvertRefusal && error.code === 'root-in-run',
+  );
+  assert.deepEqual(listing(runDir), before);
+  const sibling = `${dirname(runDir)}${sep}..out`;
+  const result = await convertRun({ runDir, stationRoot: sibling, dett: injectedDettSource(null) });
+  assert.equal(result.tdmsPath, join(sibling, generated.runName, 'run.tdms'));
+  assert.deepEqual(listing(runDir), before);
 });
 
 test('T-014.3: a station root inside a captures\\run-* folder is refused before any input is read', async () => {
