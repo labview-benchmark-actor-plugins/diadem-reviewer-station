@@ -76,6 +76,22 @@ test('T-009.2: a pair is refused, naming the first bad row, for a missing, renum
   await convert(s);
 });
 
+test('T-009.2: the first bad row is refused whether it fails to parse or to pair', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 60 } });
+  const write = (edit) => writeFile(join(s.nitraces, 'invented-trace.txt'), dettTextExport(s.run.dettTrace, { offsetMinutes: 60, rows: (rows) => rows.map((f, i) => edit[i]?.(f) ?? f) }));
+  const renumber = (f) => ['7', ...f.slice(1)];
+  const badTime = (f) => [f[0], '25:00:00', ...f.slice(2)];
+  // A bad pairing at row 1 before a bad time at row 2.
+  await write({ 1: renumber, 2: badTime });
+  await refusal(convert(s), 'dett-pair', /row 1 \(line 2\) is numbered 7/);
+  // A bad time at row 1 before a bad pairing at row 2.
+  await write({ 1: badTime, 2: renumber });
+  await refusal(convert(s), 'relative-time', /row 1 \(line 2\) has the time "25:00:00"/);
+  // A bad row after the last event is refused as itself, not as an extra row.
+  await writeFile(join(s.nitraces, 'invented-trace.txt'), `${dettTextExport(s.run.dettTrace, { offsetMinutes: 60 })}8\t25:00:00\tvi\tevent\t1\t0\t\r\n`);
+  await refusal(convert(s), 'relative-time', /row 8 \(line 9\) has the time "25:00:00"/);
+});
+
 test('T-009.3: a matching pair fills VI, Event and Details of DettEvents row for row', async () => {
   const s = await syntheticRun({ dettText: { offsetMinutes: 60 } });
   const tdms = read(await convert(s));
@@ -162,6 +178,14 @@ test('the XML parser refuses character references and literal characters outside
   await writeFile(join(s.nitraces, 'invented-capture.xml'), inParameter('&#x9;&#xA;&#xD;&#x20;&#xD7FF;&#xE000;&#xFFFD;&#x10000;&#x10FFFF;\t\u{10FFFF}'));
   const tdms = readTdms(readFileSync((await convert(s, { utcOffset: 0 })).tdmsPath));
   assert.ok(tdms.groups.get('VisaCalls').channels.get('Call').values[0].includes('\t\n\r \ud7ff\ue000\ufffd\u{10000}\u{10ffff}\t\u{10ffff}'));
+  // Leading zeros are allowed in any number; past them, a value over 0x10FFFF and &#0000; are refused.
+  for (const reference of ['&#0000;', '&#x0000;', '&#00001114112;', '&#x0000110000;', '&#x00000000000001000000;']) {
+    await writeFile(join(s.nitraces, 'invented-capture.xml'), inParameter(reference));
+    await refusal(convert(s, { utcOffset: 0 }), 'bad-export', /line 6: an entity the converter does not know, or a reference to a character XML 1\.0 does not allow/);
+  }
+  await writeFile(join(s.nitraces, 'invented-capture.xml'), inParameter(`&#00000065;&#x0000041;&#${'0'.repeat(40)}1114111;&#x${'0'.repeat(40)}10FFFF;`));
+  const padded = readTdms(readFileSync((await convert(s, { utcOffset: 0 })).tdmsPath));
+  assert.ok(padded.groups.get('VisaCalls').channels.get('Call').values[0].includes('AA\u{10ffff}\u{10ffff}'));
 });
 
 test('the XML parser refuses a literal ]]>, a malformed comment and a malformed or misplaced XML declaration', async () => {

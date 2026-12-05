@@ -94,7 +94,8 @@ All notable changes to this repository are recorded here. The format follows
   anything but XML's white space (S) outside the root element or between a tag's parts, a CDATA section outside
   the root, and a text export over 256 MiB, read with the `.det`'s bounded read (`src/bounded-read.mjs`). The XML
   reader turns CRLF and a lone CR into LF and a literal tab or line end in an attribute value into a space, as XML 1.0
-  does; a character reference keeps its character.
+  does; a character reference keeps its character, and may have any number of leading zeros. A DETT pair is refused
+  at its first bad row, whether the row fails to parse or to pair.
 - T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
 
 ### Changed

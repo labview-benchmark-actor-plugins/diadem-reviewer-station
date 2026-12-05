@@ -110,20 +110,30 @@ const CPU_ID = /^\d{1,9}$/;
 /**
  * Parse a DETT text export with the default columns, tab-separated and with no header (ADR-0014): number, time of
  * day, VI, event, thread ID, CPU ID and details. A time that is not an absolute time of day is refused (ADR-0005).
+ * A row that does not parse is returned as { refusal } rather than thrown, so that joinDettText refuses the first bad
+ * row whether it is bad to parse or to pair (DRS-REQ-009).
  */
 export function parseDettText(text, file) {
   return textLines(text).map((line, k) => {
-    const where = `${file} row ${k} (line ${k + 1})`;
-    const fields = line.split('\t');
-    if (fields.length < 7) refuse('bad-export', `${where} has ${fields.length} tab-separated fields; DETT's text export with the default columns has 7 (ADR-0014)`);
-    const [number, time, vi, event, , cpuId, ...details] = fields;
-    if (!ROW_NUMBER.test(number)) refuse('bad-export', `${where} has the number ${JSON.stringify(number)}, not a row number`);
-    const timeOfDayNs = parseTimeOfDay(time);
-    if (timeOfDayNs === null) {
-      refuse('relative-time', `${where} has the time ${JSON.stringify(time)}, not an absolute time of day hh:mm:ss.fffffff; export the trace again with DETT's absolute time format (ADR-0005, ADR-0014)`);
+    try {
+      return parseDettRow(line, `${file} row ${k} (line ${k + 1})`);
+    } catch (error) {
+      if (error instanceof ConvertRefusal) return { refusal: error };
+      throw error;
     }
-    return { number: Number(number), time, timeOfDayNs, vi, event, cpuId: CPU_ID.test(cpuId) ? Number(cpuId) : null, details: details.join('\t') };
   });
+}
+
+function parseDettRow(line, where) {
+  const fields = line.split('\t');
+  if (fields.length < 7) refuse('bad-export', `${where} has ${fields.length} tab-separated fields; DETT's text export with the default columns has 7 (ADR-0014)`);
+  const [number, time, vi, event, , cpuId, ...details] = fields;
+  if (!ROW_NUMBER.test(number)) refuse('bad-export', `${where} has the number ${JSON.stringify(number)}, not a row number`);
+  const timeOfDayNs = parseTimeOfDay(time);
+  if (timeOfDayNs === null) {
+    refuse('relative-time', `${where} has the time ${JSON.stringify(time)}, not an absolute time of day hh:mm:ss.fffffff; export the trace again with DETT's absolute time format (ADR-0005, ADR-0014)`);
+  }
+  return { number: Number(number), time, timeOfDayNs, vi, event, cpuId: CPU_ID.test(cpuId) ? Number(cpuId) : null, details: details.join('\t') };
 }
 
 const TIMESTAMP = /^(\d{1,29})(?:\.(\d{1,28}))?$/;
@@ -165,6 +175,7 @@ export function joinDettText(trace, rows, { detFile, txtFile }) {
   let offsetMinutes = null;
   for (let k = 0; k < n; k += 1) {
     const row = rows[k];
+    if (row.refusal) throw row.refusal;
     const where = `${txtFile} row ${k} (line ${k + 1})`;
     if (row.number !== k) refuse('dett-pair', `${where} is numbered ${row.number}; it must be numbered ${k}, its position, to join event ${k} of ${detFile} (DRS-REQ-009)`);
     const utcNs = eventUtcTimeOfDay(events[k], detFile, k);
@@ -188,6 +199,7 @@ export function joinDettText(trace, rows, { detFile, txtFile }) {
     }
   }
   if (events.length !== rows.length) {
+    if (rows[n]?.refusal) throw rows[n].refusal;
     const where = `${txtFile} row ${n} (line ${n + 1})`;
     refuse(
       'dett-pair',
@@ -236,7 +248,8 @@ const XML_NOT_S = /[^ \t\r\n]/;
 // The Char production of XML 1.0 (section 2.2): what a document and its character references may hold.
 const isXmlChar = (c) => c === 0x9 || c === 0xa || c === 0xd || (c >= 0x20 && c <= 0xd7ff) || (c >= 0xe000 && c <= 0xfffd) || (c >= 0x10000 && c <= 0x10ffff);
 const XML_NOT_CHAR = /[^\t\n\r\x20-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
-const XML_ENTITY = /&(?:(lt|gt|amp|quot|apos)|#(\d{1,7})|#x([0-9A-Fa-f]{1,6}));/y;
+// Character references may have any number of leading zeros; past them, more digits than 0x10FFFF has are refused.
+const XML_ENTITY = /&(?:(lt|gt|amp|quot|apos)|#0*(\d{1,7})|#x0*([0-9A-Fa-f]{1,6}));/y;
 const XML_NAMED = Object.freeze({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" });
 // XMLDecl of XML 1.0 (section 2.8); the converter reads UTF-8 only, so an encoding must name it.
 const XML_DECLARATION = new RegExp(
