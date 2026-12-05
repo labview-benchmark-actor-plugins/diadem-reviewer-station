@@ -65,6 +65,24 @@ function requirementsTdms(snapshot, sha256) {
   });
 }
 
+function checkUnicode(snapshot) {
+  const pending = [{ value: snapshot, path: '$' }];
+  while (pending.length > 0) {
+    const { value, path } = pending.pop();
+    if (typeof value === 'string') {
+      if (!value.isWellFormed()) refuse('invalid-snapshot', `${path}: not well-formed Unicode`);
+    } else if (value !== null && typeof value === 'object') {
+      const entries = Object.entries(value);
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        const [key, child] = entries[i];
+        const childPath = Array.isArray(value) ? `${path}[${key}]`
+          : /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
+        pending.push({ value: child, path: childPath });
+      }
+    }
+  }
+}
+
 export async function convertRequirements({
   snapshotPath,
   stationRoot,
@@ -94,6 +112,7 @@ export async function convertRequirements({
   }
   const schemaError = validateRequirementsSnapshot(snapshot);
   if (schemaError !== null) refuse('invalid-snapshot', schemaError);
+  checkUnicode(snapshot);
 
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const directory = join(stationRoot, `requirements-${compactUtc(snapshot.builtAt)}-${sha256.slice(0, 8)}`);

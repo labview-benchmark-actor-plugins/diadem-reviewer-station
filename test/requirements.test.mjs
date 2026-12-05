@@ -134,6 +134,54 @@ for (const name of ['public.json', 'local-private-unread.json']) {
   });
 }
 
+for (const [label, change, path] of [
+  ['high surrogate', (snapshot) => { snapshot.members[0].rows[0].status = 'Rea\ud800dy'; }, '$.members[0].rows[0].status'],
+  ['low surrogate', (snapshot) => { snapshot.members[0].api[0].name = 'name\udc00'; }, '$.members[0].api[0].name'],
+]) {
+  test(`refuses a lone ${label} without creating a station directory`, async () => {
+    const snapshot = JSON.parse(readFileSync(fixture('public.json'), 'utf8'));
+    change(snapshot);
+    const bytes = Buffer.from(JSON.stringify(snapshot));
+    const snapshotPath = join(work.dir, `${label.replaceAll(' ', '-')}.json`);
+    const stationRoot = join(work.dir, `${label.replaceAll(' ', '-')}-station`);
+    writeFileSync(snapshotPath, bytes);
+    await assert.rejects(convertRequirements({ snapshotPath, stationRoot }),
+      (error) => error instanceof ConvertRefusal
+        && error.code === 'invalid-snapshot'
+        && error.message === `${path}: not well-formed Unicode`);
+    assert.deepEqual(readFileSync(snapshotPath), bytes);
+    assert.equal(existsSync(stationRoot), false);
+  });
+}
+
+test('preserves astral characters and large counts in TDMS', async () => {
+  const snapshot = JSON.parse(readFileSync(fixture('public.json'), 'utf8'));
+  snapshot.members[0].api[0].name = 'face \u{1f600}';
+  snapshot.members[0].distribution.L0 = 2 ** 32;
+  snapshot.members[1].distribution.L0 = 1e20;
+  snapshot.members[0].ci.checkRuns = 2 ** 31;
+  const bytes = Buffer.from(JSON.stringify(snapshot));
+  const snapshotPath = join(work.dir, 'unicode-large-counts.json');
+  const stationRoot = join(work.dir, 'unicode-large-counts-station');
+  writeFileSync(snapshotPath, bytes);
+  const result = await convertRequirements({ snapshotPath, stationRoot });
+  assertSnapshotReadBack(snapshot, readTdms(readFileSync(result.tdmsPath)), bytes);
+  assert.deepEqual(readFileSync(snapshotPath), bytes);
+});
+
+test('refuses an unrepresentable JSON integer with a named code', async () => {
+  const source = readFileSync(fixture('public.json'), 'utf8').replace('"L0": 1,', '"L0": 1e400,');
+  const snapshotPath = join(work.dir, 'unrepresentable-integer.json');
+  const stationRoot = join(work.dir, 'unrepresentable-integer-station');
+  writeFileSync(snapshotPath, source);
+  await assert.rejects(convertRequirements({ snapshotPath, stationRoot }),
+    (error) => error instanceof ConvertRefusal
+      && error.code === 'invalid-snapshot'
+      && error.message === '$.members[0].distribution.L0: does not match ecosystem-requirements@1');
+  assert.equal(readFileSync(snapshotPath, 'utf8'), source);
+  assert.equal(existsSync(stationRoot), false);
+});
+
 test('refuses when the snapshot path is the derived output path', async () => {
   const sourceBytes = readFileSync(fixture('public.json'));
   const sha = createHash('sha256').update(sourceBytes).digest('hex');
