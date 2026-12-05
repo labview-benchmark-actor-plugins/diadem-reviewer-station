@@ -1,2 +1,5 @@
 __pycache__/
 *.pyc
+node_modules/
+# Scratch folder of the CLI tests; removed after each run.
+test/.work/

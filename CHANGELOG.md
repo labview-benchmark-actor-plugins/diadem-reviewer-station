@@ -20,6 +20,15 @@ All notable changes to this repository are recorded here. The format follows
   sound and vibration analysis, fallback, where it runs, data boundary, relation to LBA's reviewer station), the
   decisions ADR-0002 to ADR-0016, the requirements DRS-REQ-005 to DRS-REQ-016 (Planned) and their tests T-005 to
   T-016.
+- The converter's Node.js package and its DETT reader (#10, DRS-REQ-006, ADR-0003): LBA's `nrbf.mjs` and
+  `dett-events.mjs` vendored unchanged from `ext-v2.0.1` under `vendor/lba-dett/` with their SHA-256s, the wrapper
+  `src/dett.mjs` with the reader limits 256 MiB and 8,000,000 records (`--dett-max-mib`, `--dett-max-records`) and
+  a refusal that names the `.det`, LBA's code, the limit and both remedies, and the CLI `drs-convert`, which for now
+  only reads a `.det` (`--read-det`).
+- T-006: the DETT reader decodes LBA's public trace, fetched at test time from `ext-v2.0.1` pinned by its commit (or
+  read from `DRS_LBA_FIXTURES` offline) and checked by SHA-256, to its expected values; with the limit tests of
+  DRS-REQ-009.5 and the vendored files' SHA-256 check.
+- The `tests` workflow: `npm test` on Node.js 24 on every pull request and every push to `develop` and `main`.
 
 ### Changed
 
