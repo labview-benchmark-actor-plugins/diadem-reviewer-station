@@ -1,15 +1,28 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { checkWebApproval } from '../tools/web-approval.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const directory = join(dirname(fileURLToPath(import.meta.url)), 'approvals');
-const prefix = join(directory, 'web-drs-req-020.received');
-const baseline = readFileSync(join(directory, 'web-drs-req-020.approved.txt'), 'utf8');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-test('web approval captures a screenshot and diff only on a mismatch and always closes', () => {
+async function setup(t) {
+  const sandbox = mkdtempSync(join(tmpdir(), 'drs-web-approval-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  for (const dir of ['tools', 'test/helpers', 'test/approvals']) mkdirSync(join(sandbox, dir), { recursive: true });
+  for (const file of ['tools/web-approval.mjs', 'test/helpers/approvals.mjs', 'test/helpers/tdms-read.mjs',
+    'test/approvals/web-drs-req-020.approved.txt']) copyFileSync(join(root, file), join(sandbox, file));
+  const directory = join(sandbox, 'test', 'approvals');
+  return {
+    checkWebApproval: (await import(pathToFileURL(join(sandbox, 'tools/web-approval.mjs')))).checkWebApproval,
+    prefix: join(directory, 'web-drs-req-020.received'),
+    baseline: readFileSync(join(directory, 'web-drs-req-020.approved.txt'), 'utf8'),
+  };
+}
+
+test('web approval captures a screenshot and diff only on a mismatch and always closes', async (t) => {
+  const { checkWebApproval, prefix, baseline } = await setup(t);
   const calls = [];
   let snapshot = baseline;
   const run = (args) => {
@@ -40,7 +53,8 @@ test('web approval captures a screenshot and diff only on a mismatch and always 
   }
 });
 
-test('web approval closes the browser when snapshot fails', () => {
+test('web approval closes the browser when snapshot fails', async (t) => {
+  const { checkWebApproval } = await setup(t);
   const calls = [];
   assert.throws(() => checkWebApproval((args) => {
     calls.push(args[0]);
