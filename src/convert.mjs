@@ -12,16 +12,25 @@
 //   - dett: async ({ runDir, nitracesDir, nitraceFiles }) => ({ trace, file } | null), where trace is what
 //     readDettTrace gives ({ isOverflowed, startIndex, messageCount, events: [{ index, eventType, evtSubType,
 //     threadID, callChainID, epochUs }] }). The default, detFileDettSource(), reads the one `.det` in `NITraces`.
-//   - visa: async (same context) => ({ calls, file } | null), each call { epochUs, durationS, statusCode, processId,
-//     threadId, call, type, statusName }. The default reads nothing yet: the NI I/O Trace exports come with #12.
+//   - visa: async (same context) => ({ calls, file, format? } | null), each call { epochUs, durationS, statusCode,
+//     processId, threadId, call, type, statusName }; with timesOfDay: true, each call has timeOfDayNs (local time of
+//     day) in place of epochUs. The default, ioTraceExportSource(), reads the `.xml` export, else the `.csv`.
+//
+// `NITraces` follows ADR-0014: at most one file of each kind (.det, .txt, .nitrace, .xml, .csv), and a DETT `.txt`
+// only with its `.det`. The `.txt` is joined to the trace row by row; the pair gives the UTC offset that dates the
+// I/O Trace times of day, or the operator gives it with utcOffset (ADR-0005, src/text-exports.mjs).
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readDettFile } from './dett.mjs';
+import { ConvertRefusal, refuse } from './refusal.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
 import { MIB, UNIFORM_DEFAULT_MAX_MIB, UniformLimitError, uniformGroup } from './uniform.mjs';
+import { checkUtcOffset, dateTimesOfDay, formatUtcOffset, ioTraceExportSource, joinDettText, readDettText } from './text-exports.mjs';
+
+export { ConvertRefusal };
 
 export const RUN_SCHEMA = 'diadem-reviewer-station/run@1';
 export const RUN_FILE = 'run.tdms';
@@ -47,17 +56,18 @@ const GPU_FIELDS = Object.freeze([
   ['memoryTotalMb', 'MemoryTotalMb', 'MiB'],
 ]);
 
-export class ConvertRefusal extends Error {
-  constructor(code, message) {
-    super(message);
-    this.name = 'ConvertRefusal';
-    this.code = code;
+/** The trace kinds of `NITraces`, at most one file each (ADR-0014). */
+export const TRACE_KINDS = Object.freeze(['.det', '.txt', '.nitrace', '.xml', '.csv']);
+
+const kindOf = (name) => TRACE_KINDS.find((kind) => name.toLowerCase().endsWith(kind)) ?? null;
+
+/** Refuse `NITraces` holding two files of one kind, naming them (ADR-0014, DRS-REQ-009). */
+function checkTraceKinds(nitracesDir, nitraceFiles) {
+  for (const kind of TRACE_KINDS) {
+    const files = nitraceFiles.filter((name) => kindOf(name) === kind);
+    if (files.length > 1) refuse('two-traces', `${nitracesDir} holds two ${kind} files: ${files.join(', ')} (ADR-0014)`);
   }
 }
-
-const refuse = (code, message) => {
-  throw new ConvertRefusal(code, message);
-};
 
 /** The default DETT source: the one `.det` in the run's `NITraces` folder, read with the reader limits of ADR-0003. */
 export function detFileDettSource(limits = {}) {
@@ -74,7 +84,7 @@ export function injectedDettSource(trace, file = 'injected') {
   return async () => (trace ? { trace, file } : null);
 }
 
-/** The default NI I/O Trace source of this build: none. */
+/** A NI I/O Trace source that gives none. */
 export const noVisaSource = async () => null;
 
 /** A NI I/O Trace source that gives already parsed calls, or none when `calls` is null. */
@@ -455,6 +465,7 @@ function visaGroup(source, t0Ns, firstFrameS) {
   ], {
     call_count: { type: 'int32', value: rows.length },
     clock_assumed: 'host-local',
+    export_format: typeof source?.format === 'string' ? source.format : '',
     late_start: lateStart(rows, firstFrameS),
   });
 }
@@ -575,6 +586,21 @@ async function renameReplacing(from, to, renameFile = rename, check = async () =
 }
 
 /**
+ * The run's UTC offset (ADR-0005): the DETT pair's, else the operator's, else none. An operator's offset that
+ * disagrees with the pair's is refused; one a whole day apart names the same instants, and its value is kept.
+ */
+function utcOffsetOf(pairOffset, utcOffset) {
+  if (pairOffset !== null) {
+    if (utcOffset !== undefined && (((utcOffset - pairOffset) % 1440) + 1440) % 1440 !== 0) {
+      refuse('utc-offset-disagrees', `--utc-offset ${formatUtcOffset(utcOffset)} disagrees with the DETT pair, which gives ${formatUtcOffset(pairOffset)} (ADR-0005)`);
+    }
+    return { minutes: utcOffset ?? pairOffset, source: 'dett-pair' };
+  }
+  if (utcOffset !== undefined) return { minutes: utcOffset, source: 'operator' };
+  return { minutes: Number.NaN, source: 'none' };
+}
+
+/**
  * Convert one run folder. Returns { stationRunDir, tdmsPath, file } where file is what was encoded.
  *
  * @param {object} options
@@ -582,15 +608,17 @@ async function renameReplacing(from, to, renameFile = rename, check = async () =
  * @param {string} options.stationRoot the station root; the run goes to <stationRoot>/<run folder name>/run.tdms
  * @param {Function} [options.dett] the DETT source (default detFileDettSource(dettLimits))
  * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
- * @param {Function} [options.visa] the NI I/O Trace source (default noVisaSource)
+ * @param {Function} [options.visa] the NI I/O Trace source (default ioTraceExportSource())
+ * @param {number} [options.utcOffset] the operator's UTC offset in minutes east of UTC (--utc-offset, ADR-0005)
  * @param {number} [options.uniformMaxMib] the most channel data of the Uniform group, in MiB (default 512)
  * @param {object} [options.fs] replaces node:fs/promises' open and rename (and optionally rm) for the output in tests
  * @param {string} [options.stagingName] the staging file's name in the station run folder, for tests (default random)
  */
-export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = noVisaSource, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { open, rename }, stagingName }) {
+export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = ioTraceExportSource(), utcOffset, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { open, rename }, stagingName }) {
   if (!(typeof uniformMaxMib === 'number' && Number.isFinite(uniformMaxMib) && uniformMaxMib > 0)) {
     throw new RangeError('--uniform-max-mib must be a positive number of MiB');
   }
+  if (utcOffset !== undefined) checkUtcOffset(utcOffset);
   if (stagingName !== undefined && (typeof stagingName !== 'string' || basename(stagingName) !== stagingName || stagingName === RUN_FILE || /^\.*$/.test(stagingName))) {
     throw new RangeError('stagingName must be a plain file name other than run.tdms');
   }
@@ -626,11 +654,28 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const nitracesDir = join(runPath, NITRACES_DIR);
   const nitraceFiles = existsSync(nitracesDir) ? (await readdir(nitracesDir, { withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name) : [];
   const context = { runDir: runPath, nitracesDir, nitraceFiles };
-  const dettSource = await (dett ?? detFileDettSource(dettLimits))(context);
+  checkTraceKinds(nitracesDir, nitraceFiles);
+  let dettSource = await (dett ?? detFileDettSource(dettLimits))(context);
   if (dettSource === null) absent.add('dett-det');
-  if (!nitraceFiles.some((name) => /\.txt$/i.test(name))) absent.add('dett-txt');
-  const visaSource = await visa(context);
+  const txtFile = nitraceFiles.find((name) => kindOf(name) === '.txt');
+  let pairOffset = null;
+  if (txtFile === undefined) {
+    absent.add('dett-txt');
+  } else {
+    if (dettSource === null) refuse('txt-without-det', `${nitracesDir} holds the DETT text export ${txtFile} without its .det; the .det holds the reference clock (ADR-0014)`);
+    const joined = joinDettText(dettSource.trace, await readDettText(nitracesDir, txtFile), { detFile: dettSource.file, txtFile });
+    dettSource = { ...dettSource, trace: { ...dettSource.trace, events: joined.events } };
+    pairOffset = joined.offsetMinutes;
+  }
+  const offset = utcOffsetOf(pairOffset, utcOffset);
+  let visaSource = await visa(context);
   if (visaSource === null) absent.add('iotrace-export');
+  else if (visaSource.timesOfDay === true) {
+    if (offset.source === 'none') {
+      refuse('no-utc-offset', `${visaSource.file} holds local times of day and the run has no UTC offset: add the DETT .det and .txt pair to ${nitracesDir}, or pass --utc-offset <+hh:mm> (ADR-0005)`);
+    }
+    visaSource = { ...visaSource, calls: dateTimesOfDay(visaSource.calls, { t0Ns, offsetMinutes: offset.minutes, file: visaSource.file }) };
+  }
 
   const firstFrameS = frames.channels[0].values.length > 0 ? frames.channels[0].values[0] : 0;
   const dettEvents = dettGroup(dettSource, t0Ns, firstFrameS);
@@ -666,8 +711,8 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
       lba_run_dir: runPath,
       t0_utc: { type: 'timestamp', value: t0Ns },
       t0_unix_ms: startMs,
-      utc_offset_minutes: Number.NaN,
-      utc_offset_source: 'none',
+      utc_offset_minutes: offset.minutes,
+      utc_offset_source: offset.source,
       reference_clock: 'DETT',
       frame_clock: typeof meta.frameClock === 'string' ? meta.frameClock : '',
       absent_inputs: INPUT_NAMES.filter((n) => absent.has(n)).join(', '),

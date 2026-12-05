@@ -1,0 +1,531 @@
+// The text exports of a run's traces (ADR-0005, ADR-0014): DETT's `.txt` export, joined row by row to its `.det`,
+// and NI I/O Trace's XML and CSV exports. Their times are local times of day with no date and no offset:
+//   - the DETT pair states the UTC offset (each row's local time of day against its event's UTC time in the .det);
+//   - otherwise the operator gives it with --utc-offset; the converting machine's time zone is never used;
+//   - a time of day takes the date that puts it within 12 hours of T0 in local time.
+// Each export is read like a .det (src/bounded-read.mjs): stat first, then a read bounded by TEXT_EXPORT_MAX_MIB.
+
+import { join } from 'node:path';
+import { readBounded } from './bounded-read.mjs';
+import { ConvertRefusal, refuse } from './refusal.mjs';
+
+/** The largest text export the converter reads. No requirement sizes it; it is the .det input limit (ADR-0003). */
+export const TEXT_EXPORT_MAX_MIB = 256;
+export const UTC_OFFSET_RANGE_MINUTES = Object.freeze({ min: -12 * 60, max: 14 * 60 });
+/** How far a DETT text row's time may be from its event's, after the offset (DRS-REQ-009). */
+export const JOIN_TOLERANCE_NS = 1000n;
+
+const NS_PER_S = 1_000_000_000n;
+const NS_PER_MIN = 60n * NS_PER_S;
+const HALF_DAY_NS = 12n * 3600n * NS_PER_S;
+const DAY_NS = 2n * HALF_DAY_NS;
+const MINUTES_PER_DAY = 24n * 60n;
+
+const mod = (value, m) => ((value % m) + m) % m;
+/** The representative of `ns` modulo a day in (-12 h, +12 h]. */
+const wrapHalfDay = (ns) => {
+  const r = mod(ns, DAY_NS);
+  return r > HALF_DAY_NS ? r - DAY_NS : r;
+};
+const abs = (value) => (value < 0n ? -value : value);
+
+const TIME_OF_DAY = /^(\d{1,2}):([0-5]\d):([0-5]\d)(?:\.(\d{1,9}))?$/;
+
+/** A time of day `h:mm:ss[.fffffffff]` as BigInt nanoseconds after midnight, or null when it is not one. */
+export function parseTimeOfDay(text) {
+  const m = typeof text === 'string' ? TIME_OF_DAY.exec(text) : null;
+  if (m === null || Number(m[1]) > 23) return null;
+  return ((BigInt(m[1]) * 60n + BigInt(m[2])) * 60n + BigInt(m[3])) * NS_PER_S + BigInt((m[4] ?? '').padEnd(9, '0'));
+}
+
+function formatTimeOfDay(ns) {
+  const day = mod(ns, DAY_NS);
+  const s = day / NS_PER_S;
+  const two = (n) => String(n).padStart(2, '0');
+  return `${two(s / 3600n)}:${two((s / 60n) % 60n)}:${two(s % 60n)}.${String(day % NS_PER_S).padStart(9, '0')}`;
+}
+
+const formatDuration = (ns) => `${ns < 0n ? '-' : ''}${Number(abs(ns)) / 1000} µs`;
+
+const UTC_OFFSET = /^([+-])(\d{2}):([0-5]\d)$/;
+
+/** Minutes east of UTC for `+hh:mm` or `-hh:mm`, from -12:00 to +14:00; a RangeError otherwise. */
+export function parseUtcOffset(text) {
+  const m = typeof text === 'string' ? UTC_OFFSET.exec(text.trim()) : null;
+  const minutes = m === null ? Number.NaN : (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) + 0;
+  checkUtcOffset(minutes, `--utc-offset ${JSON.stringify(text)}`);
+  return minutes;
+}
+
+/** Refuse a UTC offset in minutes that is not a whole number from -12:00 to +14:00, with a RangeError. */
+export function checkUtcOffset(minutes, what = 'the UTC offset') {
+  const { min, max } = UTC_OFFSET_RANGE_MINUTES;
+  if (!(Number.isInteger(minutes) && minutes >= min && minutes <= max)) {
+    throw new RangeError(`${what} must be +hh:mm or -hh:mm, from -12:00 to +14:00`);
+  }
+}
+
+export function formatUtcOffset(minutes) {
+  const size = Math.abs(minutes);
+  return `${minutes < 0 ? '-' : '+'}${String(Math.floor(size / 60)).padStart(2, '0')}:${String(size % 60).padStart(2, '0')}`;
+}
+
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
+
+/**
+ * Read a text export of at most `maxBytes` (stat first, then a bounded read) and decode it: UTF-8 with or without a
+ * BOM, or Windows-1252 when `windows1252` allows it and the bytes are not UTF-8. A file over the limit is refused
+ * with `limit-input`, naming it. `fs` replaces node:fs/promises' stat and open in tests.
+ */
+export async function readTextExport(path, { windows1252 = false, maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 1024, fs } = {}) {
+  const bytes = await readBounded(path, maxBytes, {
+    fs,
+    tooLarge: (detail) => new ConvertRefusal('limit-input', `${path}: the text export is ${detail}; the converter reads text exports of at most ${maxBytes} bytes`),
+  });
+  const body = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes;
+  try {
+    return UTF8.decode(body);
+  } catch {
+    if (windows1252) return new TextDecoder('windows-1252').decode(body);
+    return refuse('bad-export', `${path} is not UTF-8 text`);
+  }
+}
+
+function textLines(text) {
+  const lines = text.split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  return lines;
+}
+
+// ---- DETT's text export ----
+
+const ROW_NUMBER = /^\d{1,15}$/;
+const CPU_ID = /^\d{1,9}$/;
+
+/**
+ * Parse a DETT text export with the default columns, tab-separated and with no header (ADR-0014): number, time of
+ * day, VI, event, thread ID, CPU ID and details. A time that is not an absolute time of day is refused (ADR-0005).
+ */
+export function parseDettText(text, file) {
+  return textLines(text).map((line, k) => {
+    const where = `${file} row ${k} (line ${k + 1})`;
+    const fields = line.split('\t');
+    if (fields.length < 7) refuse('bad-export', `${where} has ${fields.length} tab-separated fields; DETT's text export with the default columns has 7 (ADR-0014)`);
+    const [number, time, vi, event, , cpuId, ...details] = fields;
+    if (!ROW_NUMBER.test(number)) refuse('bad-export', `${where} has the number ${JSON.stringify(number)}, not a row number`);
+    const timeOfDayNs = parseTimeOfDay(time);
+    if (timeOfDayNs === null) {
+      refuse('relative-time', `${where} has the time ${JSON.stringify(time)}, not an absolute time of day hh:mm:ss.fffffff; export the trace again with DETT's absolute time format (ADR-0005, ADR-0014)`);
+    }
+    return { number: Number(number), time, timeOfDayNs, vi, event, cpuId: CPU_ID.test(cpuId) ? Number(cpuId) : null, details: details.join('\t') };
+  });
+}
+
+const TIMESTAMP = /^(\d{1,29})(?:\.(\d{1,28}))?$/;
+
+/** An event's UTC time of day in ns: from its exact TimeStamp text (seconds since 1904-01-01 UTC), else from epochUs. */
+function eventUtcTimeOfDay(event, detFile, k) {
+  const m = typeof event?.timeStamp === 'string' ? TIMESTAMP.exec(event.timeStamp) : null;
+  if (m !== null) {
+    const fraction = m[2] ?? '';
+    let ns = BigInt(m[1]) * NS_PER_S + BigInt(fraction.slice(0, 9).padEnd(9, '0'));
+    if (fraction.length > 9 && fraction[9] >= '5') ns += 1n;
+    // 1904-01-01 and 1970-01-01 both start a UTC day, so seconds since either give the same time of day.
+    return mod(ns, DAY_NS);
+  }
+  if (typeof event?.epochUs === 'bigint') return mod(event.epochUs * 1000n, DAY_NS);
+  return refuse('bad-input', `event ${k} of ${detFile} has no time`);
+}
+
+/** The offset in minutes that a local time of day `localNs` has against the UTC time of day `utcNs`. */
+function offsetMinutesOf(localNs, utcNs) {
+  let minutes = mod((mod(localNs - utcNs, DAY_NS) + NS_PER_MIN / 2n) / NS_PER_MIN, MINUTES_PER_DAY);
+  if (minutes > BigInt(UTC_OFFSET_RANGE_MINUTES.max)) minutes -= MINUTES_PER_DAY;
+  return Number(minutes);
+}
+
+/**
+ * Join a DETT text export to its .det, row by row (DRS-REQ-008, DRS-REQ-009): every row's number must be its
+ * position, every row must give the same UTC offset, and its time, after the offset, must be within 1 µs of its
+ * event's; the counts must match and the events must span at most 12 hours. Refusals name the first bad row.
+ * Returns the .det's events with the row's VI, event, details and CPU ID, and the offset in minutes (null when empty).
+ */
+export function joinDettText(trace, rows, { detFile, txtFile }) {
+  const events = Array.isArray(trace?.events) ? trace.events : [];
+  const n = Math.min(events.length, rows.length);
+  let offsetMinutes = null;
+  for (let k = 0; k < n; k += 1) {
+    const row = rows[k];
+    const where = `${txtFile} row ${k} (line ${k + 1})`;
+    if (row.number !== k) refuse('dett-pair', `${where} is numbered ${row.number}; it must be numbered ${k}, its position, to join event ${k} of ${detFile} (DRS-REQ-009)`);
+    const utcNs = eventUtcTimeOfDay(events[k], detFile, k);
+    const rowOffset = offsetMinutesOf(row.timeOfDayNs, utcNs);
+    if (offsetMinutes === null) {
+      offsetMinutes = rowOffset;
+    } else if (rowOffset !== offsetMinutes) {
+      refuse(
+        'utc-offset-changes',
+        `${where}: the UTC offset changes from ${formatUtcOffset(offsetMinutes)} to ${formatUtcOffset(rowOffset)} (local ${row.time}, ` +
+          `UTC ${formatTimeOfDay(utcNs)} in ${detFile}); an export across a change of offset, such as to or from daylight saving time, is refused (ADR-0005)`,
+      );
+    }
+    const residual = wrapHalfDay(row.timeOfDayNs - BigInt(offsetMinutes) * NS_PER_MIN - utcNs);
+    if (abs(residual) > JOIN_TOLERANCE_NS) {
+      refuse(
+        'dett-pair',
+        `${where} has the time ${row.time}, ${formatDuration(residual)} from event ${k} of ${detFile} at UTC${formatUtcOffset(offsetMinutes)}; ` +
+          `a row must be within 1 µs of its event (DRS-REQ-009). An export in relative time does not match: export it again with DETT's absolute time format (ADR-0005)`,
+      );
+    }
+  }
+  if (events.length !== rows.length) {
+    const where = `${txtFile} row ${n} (line ${n + 1})`;
+    refuse(
+      'dett-pair',
+      rows.length < events.length
+        ? `${where} is missing: ${txtFile} has ${rows.length} rows and ${detFile} ${events.length} events (DRS-REQ-009)`
+        : `${where} has no event: ${txtFile} has ${rows.length} rows and ${detFile} ${events.length} events (DRS-REQ-009)`,
+    );
+  }
+  if (n > 0) {
+    let first = events[0].epochUs;
+    let last = first;
+    for (const e of events) {
+      if (e.epochUs < first) first = e.epochUs;
+      if (e.epochUs > last) last = e.epochUs;
+    }
+    if ((last - first) * 1000n > HALF_DAY_NS) refuse('time-span', `${txtFile}: its times span more than 12 hours, so their dates would be ambiguous (ADR-0005)`);
+  }
+  const joined = events.map((e, k) => {
+    const row = rows[k];
+    return { ...e, vi: row.vi, event: row.event, details: row.details, ...(row.cpuId === null ? {} : { cpuId: row.cpuId }) };
+  });
+  return { events: joined, offsetMinutes };
+}
+
+// ---- NI I/O Trace's XML export ----
+
+// The elements of the operator's exports (ADR-0014, decision 4): where each may be, the attributes it needs and
+// whether it holds text. Any other element is refused.
+const XML_ELEMENTS = Object.freeze({
+  iotracelog: { parents: [null], attributes: [], text: false },
+  call: { parents: ['iotracelog'], attributes: ['type', 'description', 'process', 'thread'], text: false },
+  status: { parents: ['call'], attributes: ['code', 'name'], text: true },
+  input: { parents: ['call'], attributes: ['time'], text: false },
+  output: { parents: ['call'], attributes: ['time'], text: false },
+  parameter: { parents: ['input', 'output'], attributes: ['name'], text: true },
+  buffer: { parents: ['input', 'output'], attributes: ['name'], text: true },
+});
+const XML_NAME = /[A-Za-z_][-\w.]*/y;
+const XML_ATTRIBUTE = /\s+([A-Za-z_][-\w.:]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+const XML_TAG_END = /\s*(\/?)>/y;
+const XML_CLOSE_END = /\s*>/y;
+const XML_ENTITY = /&(?:(lt|gt|amp|quot|apos)|#(\d{1,7})|#x([0-9A-Fa-f]{1,6}));/y;
+const XML_NAMED = Object.freeze({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" });
+
+const HEX = /^0x([0-9A-Fa-f]{1,16})$/;
+const DECIMAL = /^-?\d{1,19}$/;
+
+/** A process or thread ID, hexadecimal `0x...` or decimal, as a Number; null when it is neither or too large. */
+function parseId(text) {
+  const value = HEX.test(text) ? BigInt(text) : DECIMAL.test(text) ? BigInt(text) : null;
+  return value !== null && value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
+}
+
+/** A VISA status code: hexadecimal is a ViStatus bit pattern, read as a signed 32-bit integer; decimal as written. */
+function parseStatusCode(text) {
+  if (/^0x[0-9A-Fa-f]{1,8}$/.test(text)) return Number.parseInt(text.slice(2), 16) | 0;
+  if (/^-?\d{1,10}$/.test(text)) {
+    const value = Number(text);
+    if (value >= -(2 ** 31) && value < 2 ** 32) return value >= 2 ** 31 ? value | 0 : value;
+  }
+  return null;
+}
+
+/**
+ * Parse NI I/O Trace's XML export. Returns its calls in file order, each { timeOfDayNs, time, durationS, statusCode,
+ * processId, threadId, call, type, statusName }. The Call text is the description and the input parameters' values;
+ * buffers are left out, as they may hold instrument data. A DTD, an unknown element, text where no text belongs or a
+ * missing attribute is refused (ADR-0014, decision 4).
+ */
+export function parseIoTraceXml(text, file) {
+  let i = 0;
+  const lineAt = (position) => {
+    let line = 1;
+    for (let p = text.indexOf('\n'); p !== -1 && p < position; p = text.indexOf('\n', p + 1)) line += 1;
+    return line;
+  };
+  const fail = (message, position = i) => refuse('bad-export', `${file} line ${lineAt(position)}: ${message} (ADR-0014)`);
+  const unescape = (raw, position) => {
+    if (!raw.includes('&')) return raw;
+    let out = '';
+    let from = 0;
+    for (;;) {
+      const amp = raw.indexOf('&', from);
+      if (amp === -1) return out + raw.slice(from);
+      out += raw.slice(from, amp);
+      XML_ENTITY.lastIndex = amp;
+      const m = XML_ENTITY.exec(raw);
+      const code = m === null || m[1] ? null : Number.parseInt(m[2] ?? m[3], m[2] ? 10 : 16);
+      if (m === null || (code !== null && (code === 0 || code > 0x10ffff))) fail(`an entity the converter does not know at ${JSON.stringify(raw.slice(amp, amp + 12))}`, position);
+      out += m[1] ? XML_NAMED[m[1]] : String.fromCodePoint(code);
+      from = XML_ENTITY.lastIndex;
+    }
+  };
+  const stack = [];
+  const calls = [];
+  let rootSeen = false;
+
+  const addText = (value, position) => {
+    const top = stack[stack.length - 1];
+    if (top !== undefined && XML_ELEMENTS[top.name].text) top.text += value;
+    else if (/\S/.test(value)) fail(top === undefined ? 'text outside <iotracelog>' : `text in <${top.name}>`, position);
+  };
+  const open = (name, attributes, position) => {
+    const rule = Object.hasOwn(XML_ELEMENTS, name) ? XML_ELEMENTS[name] : null;
+    if (rule === null) fail(`an element <${name}> that the converter does not know; it reads the elements of the operator's exports only`, position);
+    const parent = stack.length > 0 ? stack[stack.length - 1].name : null;
+    if (parent === null && rootSeen) fail(`a second root element <${name}>`, position);
+    if (!rule.parents.includes(parent)) fail(`<${name}> ${parent === null ? 'as the root element' : `inside <${parent}>`}`, position);
+    for (const attribute of rule.attributes) if (!Object.hasOwn(attributes, attribute)) fail(`<${name}> without its ${attribute} attribute`, position);
+    if (name === 'iotracelog') rootSeen = true;
+    stack.push({ name, attributes, text: '', children: [], position });
+  };
+  const close = (name, position) => {
+    const top = stack.pop();
+    if (top === undefined || top.name !== name) fail(`</${name}> does not close ${top === undefined ? 'an element' : `<${top.name}>`}`, position);
+    if (name === 'call') calls.push(xmlCall(top, calls.length, fail));
+    else if (name !== 'iotracelog') stack[stack.length - 1].children.push(top);
+  };
+
+  while (i < text.length) {
+    const lt = text.indexOf('<', i);
+    const end = lt === -1 ? text.length : lt;
+    if (end > i) {
+      addText(unescape(text.slice(i, end), i), i);
+      i = end;
+      continue;
+    }
+    if (text.startsWith('<!--', i)) {
+      const closeAt = text.indexOf('-->', i + 4);
+      if (closeAt === -1) fail('a comment that does not end');
+      i = closeAt + 3;
+    } else if (text.startsWith('<![CDATA[', i)) {
+      const closeAt = text.indexOf(']]>', i + 9);
+      if (closeAt === -1) fail('a CDATA section that does not end');
+      addText(text.slice(i + 9, closeAt), i);
+      i = closeAt + 3;
+    } else if (text.startsWith('<?', i)) {
+      const closeAt = text.indexOf('?>', i + 2);
+      if (closeAt === -1 || i !== text.search(/\S/) || !/^<\?xml\s/.test(text.slice(i, i + 6))) fail('a processing instruction other than the XML declaration');
+      i = closeAt + 2;
+    } else if (text.startsWith('<!', i)) {
+      fail('a DOCTYPE or other declaration; the converter reads no DTD and no entity declarations');
+    } else if (text.startsWith('</', i)) {
+      XML_NAME.lastIndex = i + 2;
+      const name = XML_NAME.exec(text)?.[0];
+      XML_CLOSE_END.lastIndex = XML_NAME.lastIndex;
+      if (name === undefined || XML_CLOSE_END.exec(text) === null) fail('a malformed end tag');
+      const position = i;
+      i = XML_CLOSE_END.lastIndex;
+      close(name, position);
+    } else {
+      XML_NAME.lastIndex = i + 1;
+      const name = XML_NAME.exec(text)?.[0];
+      if (name === undefined) fail('a malformed tag');
+      let p = XML_NAME.lastIndex;
+      const attributes = Object.create(null);
+      for (;;) {
+        XML_ATTRIBUTE.lastIndex = p;
+        const a = XML_ATTRIBUTE.exec(text);
+        if (a === null) break;
+        if (Object.hasOwn(attributes, a[1])) fail(`<${name}> with two ${a[1]} attributes`);
+        attributes[a[1]] = unescape(a[2] ?? a[3], i);
+        p = XML_ATTRIBUTE.lastIndex;
+      }
+      XML_TAG_END.lastIndex = p;
+      const tagEnd = XML_TAG_END.exec(text);
+      if (tagEnd === null) fail(`a malformed <${name}> tag`);
+      const position = i;
+      i = XML_TAG_END.lastIndex;
+      open(name, attributes, position);
+      if (tagEnd[1] === '/') close(name, position);
+    }
+  }
+  if (stack.length > 0) fail(`<${stack[stack.length - 1].name}> does not end`, stack[stack.length - 1].position);
+  if (!rootSeen) fail('no <iotracelog> element');
+  return calls;
+}
+
+function xmlCall(element, k, fail) {
+  const one = (name) => {
+    const found = element.children.filter((c) => c.name === name);
+    if (found.length !== 1) fail(`call ${k} has ${found.length} <${name}> elements; it needs one`, element.position);
+    return found[0];
+  };
+  const status = one('status');
+  const input = one('input');
+  const output = one('output');
+  const start = parseTimeOfDay(input.attributes.time);
+  const end = parseTimeOfDay(output.attributes.time);
+  if (start === null || end === null) fail(`call ${k} has a time that is not a time of day hh:mm:ss.ffff`, element.position);
+  const { type, description, process, thread } = element.attributes;
+  const processId = parseId(process);
+  const threadId = parseId(thread);
+  if (processId === null || threadId === null) fail(`call ${k} has a process or thread that is not a number`, element.position);
+  const statusCode = parseStatusCode(status.attributes.code);
+  if (statusCode === null) fail(`call ${k} has the status code ${JSON.stringify(status.attributes.code)}, not a 32-bit number`, element.position);
+  const parameters = input.children.filter((c) => c.name === 'parameter').map((c) => c.text);
+  return {
+    timeOfDayNs: start,
+    time: input.attributes.time,
+    durationS: Number(mod(end - start, DAY_NS)) / 1e9,
+    statusCode,
+    processId,
+    threadId,
+    call: `${description} (${parameters.join(', ')})`,
+    type,
+    statusName: status.attributes.name,
+  };
+}
+
+// ---- NI I/O Trace's CSV export ----
+
+/** The records of a CSV text, each { fields, line }: fields split on commas, a quoted field may hold "" and line ends. */
+function csvRecords(text, file) {
+  const records = [];
+  let i = 0;
+  let line = 1;
+  const fail = (message) => refuse('bad-export', `${file} line ${line}: ${message} (ADR-0014)`);
+  while (i < text.length) {
+    const fields = [];
+    const startLine = line;
+    for (;;) {
+      if (text[i] === '"') {
+        let value = '';
+        let from = i + 1;
+        for (;;) {
+          const quote = text.indexOf('"', from);
+          if (quote === -1) fail('a quoted field that does not end');
+          value += text.slice(from, quote);
+          if (text[quote + 1] === '"') {
+            value += '"';
+            from = quote + 2;
+          } else {
+            i = quote + 1;
+            break;
+          }
+        }
+        for (let p = value.indexOf('\n'); p !== -1; p = value.indexOf('\n', p + 1)) line += 1;
+        fields.push(value);
+      } else {
+        let j = i;
+        while (j < text.length && text[j] !== ',' && text[j] !== '\n' && text[j] !== '\r') j += 1;
+        const value = text.slice(i, j);
+        if (value.includes('"')) fail('a quote inside an unquoted field');
+        fields.push(value);
+        i = j;
+      }
+      if (text[i] === ',') {
+        i += 1;
+      } else if (text[i] === '\r' && text[i + 1] === '\n') {
+        i += 2;
+        line += 1;
+        break;
+      } else if (text[i] === '\n') {
+        i += 1;
+        line += 1;
+        break;
+      } else if (i >= text.length) {
+        break;
+      } else {
+        fail('text after a quoted field');
+      }
+    }
+    records.push({ fields, line: startLine });
+  }
+  return records;
+}
+
+const CSV_IDS = /^Process ID:\s*(\S+)\s+Thread ID:\s*(\S+)\s*$/;
+const CSV_TIMES = /^Start Time:\s*(\S+)\s+Call Duration\s*(\S+)\s*$/;
+const CSV_STATUS = /^Status:\s*(\S+)\s*(?:\((.*)\))?\s*$/;
+
+/**
+ * Parse NI I/O Trace's CSV export: no header, one call per record with its call text, its process and thread IDs,
+ * its start time and duration, and its status. It has no call type, so Type is empty (ADR-0014: fewer fields).
+ */
+export function parseIoTraceCsv(text, file) {
+  return csvRecords(text, file).map(({ fields, line }, k) => {
+    const fail = (message) => refuse('bad-export', `${file} line ${line}: call ${k} ${message} (ADR-0014)`);
+    const [call, ids, times, status, ...rest] = fields;
+    if (fields.length < 4 || rest.some((f) => f !== '')) fail(`has ${fields.length} fields; the export has the call, its IDs, its times and its status`);
+    const idMatch = CSV_IDS.exec(ids);
+    const timeMatch = CSV_TIMES.exec(times);
+    const statusMatch = CSV_STATUS.exec(status);
+    if (idMatch === null || timeMatch === null || statusMatch === null) fail('is not in the layout Process ID / Thread ID, Start Time / Call Duration, Status');
+    const processId = parseId(idMatch[1]);
+    const threadId = parseId(idMatch[2]);
+    if (processId === null || threadId === null) fail('has a process or thread that is not a number');
+    const start = parseTimeOfDay(timeMatch[1]);
+    const duration = parseTimeOfDay(timeMatch[2]);
+    if (start === null || duration === null) fail('has a start time or duration that is not hh:mm:ss.ffff');
+    const statusCode = parseStatusCode(statusMatch[1]);
+    if (statusCode === null) fail(`has the status ${JSON.stringify(statusMatch[1])}, not a 32-bit number`);
+    return {
+      timeOfDayNs: start,
+      time: timeMatch[1],
+      durationS: Number(duration) / 1e9,
+      statusCode,
+      processId,
+      threadId,
+      call,
+      type: '',
+      statusName: statusMatch[2] ?? '',
+    };
+  });
+}
+
+/**
+ * Date the calls' local times of day (ADR-0005, decision 4): each takes the date that puts it within 12 hours of T0
+ * in local time, and becomes UTC with `offsetMinutes`. Calls spanning more than 12 hours are refused.
+ * Returns the calls with epochUs (BigInt Unix microseconds) in place of timeOfDayNs.
+ */
+export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
+  const offsetNs = BigInt(offsetMinutes) * NS_PER_MIN;
+  const t0Local = t0Ns + offsetNs;
+  const t0TimeOfDay = mod(t0Local, DAY_NS);
+  let first = null;
+  let last = null;
+  const dated = calls.map(({ timeOfDayNs, ...call }) => {
+    const local = t0Local + wrapHalfDay(timeOfDayNs - t0TimeOfDay);
+    if (first === null || local < first.local) first = { local, time: call.time };
+    if (last === null || local > last.local) last = { local, time: call.time };
+    const utcNs = local - offsetNs;
+    return { ...call, epochUs: (utcNs - mod(utcNs, 1000n)) / 1000n };
+  });
+  if (first !== null && last.local - first.local > HALF_DAY_NS) {
+    refuse('time-span', `${file}: its times span more than 12 hours (from ${first.time} to ${last.time} around T0), so their dates would be ambiguous (ADR-0005)`);
+  }
+  return dated;
+}
+
+/**
+ * The default NI I/O Trace source: the `.xml` export in `NITraces`, or its `.csv` export when there is no `.xml`
+ * (ADR-0014). Its calls carry local times of day (timesOfDay: true) for the converter to date with the UTC offset.
+ */
+export function ioTraceExportSource({ maxBytes } = {}) {
+  return async ({ nitracesDir, nitraceFiles }) => {
+    const xml = nitraceFiles.find((name) => /\.xml$/i.test(name));
+    const name = xml ?? nitraceFiles.find((n) => /\.csv$/i.test(n));
+    if (name === undefined) return null;
+    const text = await readTextExport(join(nitracesDir, name), { windows1252: xml === undefined, maxBytes });
+    const calls = xml === undefined ? parseIoTraceCsv(text, name) : parseIoTraceXml(text, name);
+    return { calls, file: name, format: xml === undefined ? 'csv' : 'xml', timesOfDay: true };
+  };
+}
+
+/** Read and parse the DETT text export `name` in `nitracesDir`. */
+export async function readDettText(nitracesDir, name, { maxBytes } = {}) {
+  return parseDettText(await readTextExport(join(nitracesDir, name), { windows1252: true, maxBytes }), name);
+}

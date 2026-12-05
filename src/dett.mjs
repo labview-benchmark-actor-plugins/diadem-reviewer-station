@@ -1,8 +1,8 @@
 // The converter's DETT reader: LBA's vendored readDettTrace with the limits of ADR-0003, decision 5.
 
-import { open, stat } from 'node:fs/promises';
 import { readDettTrace as lbaReadDettTrace } from '../vendor/lba-dett/dett-events.mjs';
 import { NrbfError } from '../vendor/lba-dett/nrbf.mjs';
+import { readBounded } from './bounded-read.mjs';
 
 export const MIB = 1024 * 1024;
 export const DETT_DEFAULT_MAX_MIB = 256;
@@ -83,49 +83,17 @@ function inputLimitError(file, dettMaxMib, limits, detail) {
   });
 }
 
-const READ_CHUNK_BYTES = 1024 * 1024;
-
 /**
  * Read and decode a .det file; refusals name it by the path given. The input limit is checked against the file's
- * size before it is opened. The file is read into one buffer of at most the limit, then a 1-byte probe read checks
- * that nothing follows, so a trace that grows after the check is refused too and the peak stays at the limit.
- * `fs` replaces node:fs/promises' stat and open in tests.
+ * size before it is opened, and the read is bounded by it (src/bounded-read.mjs), so a trace that grows after the
+ * check is refused too and the peak stays at the limit. `fs` replaces node:fs/promises' stat and open in tests.
  */
 export async function readDettFile(path, options = {}) {
-  const { fs = { stat, open }, ...rest } = options;
+  const { fs, ...rest } = options;
   const limits = dettLimits(rest);
-  const max = limits.maxInputBytes;
-  const { size } = await fs.stat(path);
-  if (size > max) throw inputLimitError(path, rest.dettMaxMib, limits, `${size} bytes`);
-  let buffer = Buffer.allocUnsafe(Math.min(Number.isSafeInteger(size) && size > 0 ? size : READ_CHUNK_BYTES, max));
-  let total = 0;
-  let grew = false;
-  const probe = Buffer.alloc(1);
-  const handle = await fs.open(path, 'r');
-  try {
-    for (;;) {
-      if (total === buffer.length) {
-        // The buffer is full: a 1-byte probe tells the end of the file from a file longer than stat said.
-        const { bytesRead } = await handle.read(probe, 0, 1, total);
-        if (bytesRead === 0) break;
-        if (total === max) {
-          grew = true;
-          break;
-        }
-        const larger = Buffer.allocUnsafe(Math.min(max, Math.max(buffer.length * 2, READ_CHUNK_BYTES)));
-        buffer.copy(larger, 0, 0, total);
-        buffer = larger;
-        buffer[total] = probe[0];
-        total += 1;
-        continue;
-      }
-      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-    }
-  } finally {
-    await handle.close();
-  }
-  if (grew) throw inputLimitError(path, rest.dettMaxMib, limits, `more than ${max} bytes; the file grew while it was read`);
-  return readDett(buffer.subarray(0, total), { ...rest, file: path });
+  const bytes = await readBounded(path, limits.maxInputBytes, {
+    fs,
+    tooLarge: (detail) => inputLimitError(path, rest.dettMaxMib, limits, detail),
+  });
+  return readDett(bytes, { ...rest, file: path });
 }

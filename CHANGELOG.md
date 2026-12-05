@@ -76,6 +76,19 @@ All notable changes to this repository are recorded here. The format follows
   working tree, and refuses submodules, Git LFS pointers and paths with a `filter` attribute. An `APPROVED.md` row never waives these. A filter driver named `unset` or `unspecified` is refused. The `data-boundary` workflow runs the check and its tests on every
   pull request and every push to `develop` and `main`. `test/fixtures/APPROVED.md` defines the row format and lists
   no fixture yet.
+- The trace text exports (#12, DRS-REQ-008, DRS-REQ-009, ADR-0005, ADR-0014): `src/text-exports.mjs` joins DETT's
+  `.txt` export to its `.det` row by row (each row numbered as its position and within 1 µs of its event after the
+  offset), fills `VI`, `Event`, `Details` and `CpuId` of `DettEvents` from it, and derives the UTC offset from the
+  pair; it parses NI I/O Trace's XML export, or its CSV export when there is no XML, into `VisaCalls` (with
+  `export_format`), dating each time of day within 12 hours of `T0`. The root properties `utc_offset_minutes` and
+  `utc_offset_source` (`dett-pair`, `operator` or `none`) say which offset applied; `drs-convert --utc-offset
+  <+hh:mm>` gives it when there is no pair. The converter refuses two files of one kind in `NITraces`, a `.txt`
+  without its `.det`, a pair that does not match, an offset that changes or disagrees with `--utc-offset`, I/O Trace
+  times with no offset, times spanning more than 12 hours, a DETT export in relative time, an XML element it does
+  not know, and a text export over 256 MiB, read with the `.det`'s bounded read (`src/bounded-read.mjs`).
+- T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
+- The converter checks the station root again right before each rename of `run.tdms` into place, after the staging
+  write and after any retry wait (#12, DRS-REQ-014); T-014.1 swaps the root for a link into the run during the write.
 
 ### Changed
 

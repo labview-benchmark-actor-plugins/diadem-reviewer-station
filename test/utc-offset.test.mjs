@@ -1,0 +1,145 @@
+// T-008 (DRS-REQ-008): the UTC offset of text exports (ADR-0005), on synthetic runs whose DETT and NI I/O Trace
+// exports are written at an invented offset. This file's process runs in a time zone other than the recording's,
+// so the converting machine's zone cannot give the right answer.
+
+process.env.TZ = 'Pacific/Honolulu';
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { convertRun, ConvertRefusal, injectedDettSource } from '../src/convert.mjs';
+import { dettTextExport, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
+import { parseUtcOffset } from '../src/text-exports.mjs';
+import { readTdms, tdmsTimeToUnixNs } from './helpers/tdms-read.mjs';
+import { workDir } from './helpers/work-dir.mjs';
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'drs-convert.mjs');
+const HOUR_US = 3_600_000_000;
+
+let work;
+before(() => {
+  work = workDir('utc-offset');
+});
+after(() => work.remove());
+
+let counter = 0;
+const nextDir = () => {
+  counter += 1;
+  return join(work.dir, `case-${counter}`);
+};
+
+async function refusal(promise, code, pattern) {
+  await assert.rejects(promise, (error) => {
+    assert.ok(error instanceof ConvertRefusal, String(error));
+    assert.equal(error.code, code, error.message);
+    if (pattern) assert.match(error.message, pattern);
+    return true;
+  });
+}
+
+/** Write a synthetic run; `txt` replaces its DETT text export with dettTextExport(trace, txt). */
+async function syntheticRun(options = {}, { txt } = {}) {
+  const parent = nextDir();
+  const run = await writeSyntheticRun(parent, options);
+  if (txt) await writeFile(join(run.runDir, 'NITraces', 'invented-trace.txt'), dettTextExport(run.dettTrace, txt));
+  return { run, station: join(parent, 'station') };
+}
+
+const convert = ({ run, station }, extra = {}) =>
+  convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), ...extra });
+
+const read = (result) => readTdms(readFileSync(result.tdmsPath));
+const visaTimesUs = (tdms) => tdms.groups.get('VisaCalls').channels.get('Time').values.map((t) => tdmsTimeToUnixNs(t) / 1000n);
+
+/** Rows from k on at another offset, as across a change to daylight saving time. */
+const changeFrom = (trace, k, offsetMinutes) => (rows) =>
+  rows.map((fields, i) => (i < k ? fields : [fields[0], timeOfDayText(trace.events[i].epochUs * 1000n, offsetMinutes, 7), ...fields.slice(2)]));
+
+test('T-008: this process converts in a time zone other than the recording\'s', () => {
+  assert.equal(new Date(Date.UTC(2031, 2, 14)).getTimezoneOffset(), 600, 'TZ is Pacific/Honolulu, UTC-10:00');
+});
+
+test('T-008.1: a pair recorded at +02:00 gives utc_offset_minutes 120 and utc_offset_source dett-pair, and dates the I/O Trace calls', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 120 }, iotrace: { format: 'xml', offsetMinutes: 120 } });
+  const tdms = read(await convert(s));
+  assert.equal(tdms.properties.utc_offset_minutes, 120);
+  assert.equal(tdms.properties.utc_offset_source, 'dett-pair');
+  assert.deepEqual(visaTimesUs(tdms), s.run.visaCalls.map((c) => c.epochUs));
+});
+
+test('T-008.2: a pair whose offset changes between rows is refused, naming the first row where it changes', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 120 } });
+  await writeFile(join(s.run.runDir, 'NITraces', 'invented-trace.txt'), dettTextExport(s.run.dettTrace, { offsetMinutes: 120, rows: changeFrom(s.run.dettTrace, 4, 180) }));
+  await refusal(convert(s), 'utc-offset-changes', /invented-trace\.txt row 4 \(line 5\): the UTC offset changes from \+02:00 to \+03:00/);
+});
+
+test('T-008.3: an I/O Trace export with no pair and no --utc-offset is refused; with it, utc_offset_source is operator', async () => {
+  for (const format of ['xml', 'csv']) {
+    const s = await syntheticRun({ dett: false, iotrace: { format, offsetMinutes: -300 } });
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'no-utc-offset', /--utc-offset/);
+    const tdms = read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: -300 }));
+    assert.equal(tdms.properties.utc_offset_minutes, -300, format);
+    assert.equal(tdms.properties.utc_offset_source, 'operator', format);
+    assert.deepEqual(visaTimesUs(tdms), s.run.visaCalls.map((c) => c.epochUs), format);
+  }
+});
+
+test('T-008.3: a .det without its .txt gives no offset; --utc-offset alone is the operator\'s', async () => {
+  const s = await syntheticRun();
+  const none = read(await convert(s));
+  assert.ok(Number.isNaN(none.properties.utc_offset_minutes));
+  assert.equal(none.properties.utc_offset_source, 'none');
+  const given = read(await convert(s, { utcOffset: 330 }));
+  assert.deepEqual([given.properties.utc_offset_minutes, given.properties.utc_offset_source], [330, 'operator']);
+});
+
+test('T-008.4: a --utc-offset that disagrees with the pair is refused; one that agrees keeps the source dett-pair', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 120 }, iotrace: { format: 'csv', offsetMinutes: 120 } });
+  await refusal(convert(s, { utcOffset: 60 }), 'utc-offset-disagrees', /--utc-offset \+01:00 disagrees with the DETT pair, which gives \+02:00/);
+  const tdms = read(await convert(s, { utcOffset: 120 }));
+  assert.deepEqual([tdms.properties.utc_offset_minutes, tdms.properties.utc_offset_source], [120, 'dett-pair']);
+});
+
+test('T-008.5: text exports whose times span more than 12 hours are refused', async () => {
+  const io = await syntheticRun({ dett: false, visa: { offsetsUs: [-HOUR_US, 12 * HOUR_US] }, iotrace: { format: 'xml', offsetMinutes: 0 } });
+  await refusal(convertRun({ runDir: io.run.runDir, stationRoot: io.station, utcOffset: 0 }), 'time-span', /invented-capture\.xml: its times span more than 12 hours/);
+  const dett = await syntheticRun({ dett: { offsetsUs: [0, 12 * HOUR_US + 1] }, dettText: { offsetMinutes: 0 } });
+  await refusal(convert(dett), 'time-span', /invented-trace\.txt: its times span more than 12 hours/);
+  const within = await syntheticRun({ dett: false, visa: { offsetsUs: [-6 * HOUR_US, 6 * HOUR_US] }, iotrace: { format: 'xml', offsetMinutes: 0 } });
+  const tdms = read(await convertRun({ runDir: within.run.runDir, stationRoot: within.station, utcOffset: 0 }));
+  assert.deepEqual(visaTimesUs(tdms), within.run.visaCalls.map((c) => c.epochUs), 'times across midnight in UTC take their own dates');
+});
+
+test('T-008.5: a DETT export in relative time is refused', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 0 } });
+  const first = s.run.dettTrace.events[0].epochUs;
+  const seconds = (rows) => rows.map((f, k) => [f[0], (Number(s.run.dettTrace.events[k].epochUs - first) / 1e6).toFixed(7), ...f.slice(2)]);
+  await writeFile(join(s.run.runDir, 'NITraces', 'invented-trace.txt'), dettTextExport(s.run.dettTrace, { rows: seconds }));
+  await refusal(convert(s), 'relative-time', /row 0 \(line 1\) has the time "0\.0000000", not an absolute time of day/);
+  const clock = (rows) => rows.map((f, k) => [f[0], timeOfDayText((s.run.dettTrace.events[k].epochUs - first) * 1000n, 0, 7), ...f.slice(2)]);
+  await writeFile(join(s.run.runDir, 'NITraces', 'invented-trace.txt'), dettTextExport(s.run.dettTrace, { rows: clock }));
+  await refusal(convert(s), 'dett-pair', /row 0 \(line 1\).*relative time/);
+});
+
+test('T-008: --utc-offset takes +hh:mm or -hh:mm from -12:00 to +14:00', () => {
+  assert.deepEqual(['+02:00', '-05:30', '+14:00', '-12:00', '-00:00'].map(parseUtcOffset), [120, -330, 840, -720, 0]);
+  for (const bad of ['2:00', '+2:00', '+02', '+14:01', '-12:30', '+05:60', 'UTC']) assert.throws(() => parseUtcOffset(bad), RangeError, bad);
+});
+
+test('T-008: drs-convert --utc-offset dates an I/O Trace export, and a malformed one is a usage error', async () => {
+  const s = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: -300 } });
+  const missing = spawnSync(process.execPath, [CLI, s.run.runDir, '--station-root', s.station], { encoding: 'utf8' });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /no UTC offset/);
+  const ok = spawnSync(process.execPath, [CLI, s.run.runDir, '--station-root', s.station, '--utc-offset=-05:00'], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  const summary = JSON.parse(ok.stdout);
+  assert.deepEqual([summary.utc_offset_minutes, summary.utc_offset_source, summary.groups.VisaCalls], [-300, 'operator', 3]);
+  const bad = spawnSync(process.execPath, [CLI, s.run.runDir, '--station-root', s.station, '--utc-offset', '5'], { encoding: 'utf8' });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /--utc-offset "5" must be \+hh:mm or -hh:mm/);
+});

@@ -1,0 +1,158 @@
+// T-009 (DRS-REQ-009): the trace files of NITraces and the DETT pair (ADR-0014), and the NI I/O Trace exports, on
+// synthetic runs. Criterion 5, the DETT reader limits, is in dett-limits.test.mjs.
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { convertRun, ConvertRefusal, injectedDettSource, TRACE_KINDS } from '../src/convert.mjs';
+import { dettTextExport, ioTraceCsvExport, ioTraceXmlExport, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
+import { readTextExport } from '../src/text-exports.mjs';
+import { readTdms } from './helpers/tdms-read.mjs';
+import { workDir } from './helpers/work-dir.mjs';
+
+let work;
+before(() => {
+  work = workDir('nitraces');
+});
+after(() => work.remove());
+
+let counter = 0;
+const nextDir = () => {
+  counter += 1;
+  return join(work.dir, `case-${counter}`);
+};
+
+async function refusal(promise, code, pattern) {
+  await assert.rejects(promise, (error) => {
+    assert.ok(error instanceof ConvertRefusal, String(error));
+    assert.equal(error.code, code, error.message);
+    if (pattern) assert.match(error.message, pattern);
+    return true;
+  });
+}
+
+async function syntheticRun(options = {}) {
+  const parent = nextDir();
+  const run = await writeSyntheticRun(parent, options);
+  return { run, station: join(parent, 'station'), nitraces: join(run.runDir, 'NITraces') };
+}
+
+const convert = ({ run, station }, extra = {}) =>
+  convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), ...extra });
+const read = (result) => readTdms(readFileSync(result.tdmsPath));
+const values = (tdms, group, channel) => tdms.groups.get(group).channels.get(channel).values;
+
+test('T-009.1: two files of one trace kind are refused, naming them', async () => {
+  for (const kind of TRACE_KINDS) {
+    const s = await syntheticRun({ nitraceFiles: { [`a${kind}`]: 'x', [`B${kind.toUpperCase()}`]: 'y' } });
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'two-traces', new RegExp(`two \\${kind} files: .*a\\${kind}.*B\\${kind.toUpperCase()}|two \\${kind} files: .*B\\${kind.toUpperCase()}.*a\\${kind}`));
+  }
+});
+
+test('T-009.1: a .txt without its .det is refused, naming it', async () => {
+  const s = await syntheticRun({ nitraceFiles: { 'invented-trace.txt': '0\t09:26:52.5005000\tInvented VI 0.vi\tInvented Event 25\t7001\t0\t\r\n' } });
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'txt-without-det', /invented-trace\.txt without its \.det/);
+});
+
+test('T-009.2: a pair is refused, naming the first bad row, for a missing, renumbered, extra or 2 µs late row', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 60 } });
+  const trace = s.run.dettTrace;
+  const late = (k, ns) => (rows) => rows.map((f, i) => (i === k ? [f[0], timeOfDayText(trace.events[i].epochUs * 1000n + ns, 60, 7), ...f.slice(2)] : f));
+  const cases = [
+    [(rows) => rows.filter((_, i) => i !== 3), /row 3 \(line 4\) is numbered 4/],
+    [(rows) => rows.map((f, i) => (i === 2 ? ['5', ...f.slice(1)] : f)), /row 2 \(line 3\) is numbered 5/],
+    [(rows) => rows.slice(0, -1), /row 7 \(line 8\) is missing: invented-trace\.txt has 7 rows and injected 8 events/],
+    [(rows) => [...rows, [String(rows.length), ...rows[rows.length - 1].slice(1)]], /row 8 \(line 9\) has no event/],
+    [late(5, 2000n), /row 5 \(line 6\) has the time \S+, 2 µs from event 5 of injected/],
+    [late(6, -2000n), /row 6 \(line 7\) has the time \S+, -2 µs from event 6/],
+  ];
+  for (const [rows, pattern] of cases) {
+    await writeFile(join(s.nitraces, 'invented-trace.txt'), dettTextExport(trace, { offsetMinutes: 60, rows }));
+    await refusal(convert(s), 'dett-pair', pattern);
+  }
+  await writeFile(join(s.nitraces, 'invented-trace.txt'), dettTextExport(trace, { offsetMinutes: 60, rows: late(5, 1000n) }));
+  await convert(s);
+});
+
+test('T-009.3: a matching pair fills VI, Event and Details of DettEvents row for row', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 60 } });
+  const tdms = read(await convert(s));
+  const index = values(tdms, 'DettEvents', 'Index');
+  assert.deepEqual(index, s.run.dettTrace.events.map((e) => e.index));
+  assert.deepEqual(values(tdms, 'DettEvents', 'VI'), index.map((k) => `Invented VI ${k % 3}.vi`));
+  assert.deepEqual(values(tdms, 'DettEvents', 'Event'), index.map((k) => `Invented Event ${s.run.dettTrace.events[k].eventType}`));
+  assert.deepEqual(values(tdms, 'DettEvents', 'Details'), index.map((k) => (k % 2 === 0 ? `invented detail ${k}` : '')));
+  assert.deepEqual(values(tdms, 'DettEvents', 'CpuId'), index.map((k) => k % 4));
+  assert.equal(tdms.properties.absent_inputs, 'iotrace-export');
+});
+
+test('T-009.4: a .det alone is converted with empty text channels, and absent_inputs names the .txt', async () => {
+  const s = await syntheticRun();
+  const tdms = read(await convert(s));
+  assert.equal(tdms.properties.absent_inputs, 'dett-txt, iotrace-export');
+  for (const channel of ['VI', 'Event', 'Details']) assert.ok(values(tdms, 'DettEvents', channel).every((v) => v === ''), channel);
+  assert.ok(values(tdms, 'DettEvents', 'CpuId').every((v) => v === -1));
+});
+
+test('the NI I/O Trace XML and CSV exports fill VisaCalls; the CSV has no Type, and is used only without an XML', async () => {
+  const xml = await syntheticRun({ dett: false, iotrace: { format: 'xml', offsetMinutes: 60 } });
+  const csv = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: 60 } });
+  for (const [s, format] of [[xml, 'xml'], [csv, 'csv']]) {
+    const tdms = read(await convert(s, { utcOffset: 60 }));
+    const calls = s.run.visaCalls;
+    assert.equal(tdms.groups.get('VisaCalls').properties.export_format, format);
+    assert.deepEqual(values(tdms, 'VisaCalls', 'Call'), calls.map((c) => c.call), format);
+    assert.deepEqual(values(tdms, 'VisaCalls', 'Type'), calls.map((c) => (format === 'xml' ? c.type : '')), format);
+    for (const channel of ['StatusCode', 'ProcessId', 'ThreadId', 'StatusName']) {
+      const key = channel[0].toLowerCase() + channel.slice(1);
+      assert.deepEqual(values(tdms, 'VisaCalls', channel).map(String), calls.map((c) => String(c[key])), `${format} ${channel}`);
+    }
+    values(tdms, 'VisaCalls', 'Duration_s').forEach((d, k) => assert.ok(Math.abs(d - calls[k].durationS) < 1e-12, `${format} duration ${k}`));
+    assert.deepEqual(values(tdms, 'VisaCalls', 'Time_s'), s.run.expected.VisaCalls, format);
+  }
+  await writeFile(join(xml.nitraces, 'invented-capture.csv'), ioTraceCsvExport(xml.run.visaCalls.slice(0, 1), { offsetMinutes: 60 }));
+  const both = read(await convert(xml, { utcOffset: 60 }));
+  assert.deepEqual([both.groups.get('VisaCalls').properties.export_format, values(both, 'VisaCalls', 'Call').length], ['xml', 3]);
+});
+
+test('a negative VISA status reads as a signed 32-bit code from the XML\'s hexadecimal and the CSV\'s decimal', async () => {
+  for (const format of ['xml', 'csv']) {
+    const s = await syntheticRun({ dett: false, iotrace: { format, offsetMinutes: 0 } });
+    const failed = s.run.visaCalls.map((c) => ({ ...c, statusCode: -1073807339, statusName: 'VI_ERROR_TMO' }));
+    await writeFile(join(s.nitraces, `invented-capture.${format}`), format === 'xml' ? ioTraceXmlExport(failed) : ioTraceCsvExport(failed));
+    const tdms = read(await convert(s, { utcOffset: 0 }));
+    assert.deepEqual(values(tdms, 'VisaCalls', 'StatusCode').map(Number), [-1073807339, -1073807339, -1073807339], format);
+    assert.deepEqual(values(tdms, 'VisaCalls', 'StatusName'), ['VI_ERROR_TMO', 'VI_ERROR_TMO', 'VI_ERROR_TMO'], format);
+  }
+});
+
+test('the XML parser refuses an element it does not know, a DTD, stray text and a missing attribute', async () => {
+  const s = await syntheticRun({ dett: false, iotrace: { format: 'xml', offsetMinutes: 0 } });
+  const good = ioTraceXmlExport(s.run.visaCalls);
+  const cases = [
+    [good.replace('</input>', '<invented-element />\r\n\t\t</input>'), /line 8: an element <invented-element> that the converter does not know/],
+    [good.replace('<iotracelog>', '<!DOCTYPE iotracelog [<!ENTITY e "x">]>\r\n<iotracelog>'), /a DOCTYPE/],
+    [good.replace('<iotracelog> ', '<iotracelog> stray'), /line 2: text in <iotracelog>/],
+    [good.replace(' thread="', ' threads="'), /<call> without its thread attribute/],
+    [good.replace('<parameter name="&amp;param0">', '<parameter name="&bogus;">'), /an entity the converter does not know/],
+    [good.replace('</iotracelog>', ''), /<iotracelog> does not end/],
+  ];
+  for (const [text, pattern] of cases) {
+    await writeFile(join(s.nitraces, 'invented-capture.xml'), text);
+    await refusal(convert(s, { utcOffset: 0 }), 'bad-export', pattern);
+  }
+  await writeFile(join(s.nitraces, 'invented-capture.xml'), good.replace('<iotracelog> ', '<iotracelog> <!-- invented comment -->'));
+  await convert(s, { utcOffset: 0 });
+});
+
+test('a text export over the read limit is refused from its size with limit-input, naming it', async () => {
+  const s = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: 0 } });
+  const path = join(s.nitraces, 'invented-capture.csv');
+  let opened = false;
+  const fs = { stat: async () => ({ size: 101 }), open: async () => { opened = true; throw new Error('opened'); } };
+  await refusal(readTextExport(path, { maxBytes: 100, fs }), 'limit-input', /invented-capture\.csv: the text export is 101 bytes; the converter reads text exports of at most 100 bytes/);
+  assert.equal(opened, false);
+  assert.match(await readTextExport(path, { maxBytes: 100_000 }), /^"viOpen/);
+});
