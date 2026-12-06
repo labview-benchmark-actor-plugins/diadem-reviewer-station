@@ -1,3 +1,4 @@
+import { finished } from 'node:stream';
 import { Agent } from './agent.mjs';
 import { COMMAND_NAMES, commandSchema, inputSchema } from './agent-contract.mjs';
 
@@ -5,13 +6,28 @@ const MAX_LINE_BYTES = 1024 * 1024;
 const PROTOCOL_VERSIONS = ['2025-06-18', '2024-11-05'];
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const write = (stream, text) => new Promise((resolve, reject) => {
-  const failed = (error) => reject(error);
-  stream.once('error', failed);
-  stream.write(text, (error) => {
-    if (error) return; // Writable emits 'error' after calling this callback.
-    stream.off('error', failed);
-    resolve();
+  const cleanup = finished(stream, { readable: false }, (error) => {
+    cleanup();
+    reject(error ?? new Error('Output stream closed before the write completed.'));
   });
+  if (stream.errored || stream.destroyed || stream.writableEnded) {
+    reject(stream.errored ?? new Error('Output stream is not writable.'));
+    return;
+  }
+  try {
+    stream.write(text, (error) => {
+      if (error) {
+        // Keep finished's listener until Writable emits the error after this callback.
+        reject(error);
+        return;
+      }
+      cleanup();
+      resolve();
+    });
+  } catch (error) {
+    cleanup();
+    reject(error);
+  }
 });
 const send = (stream, value) => write(stream, `${JSON.stringify(value)}\n`);
 

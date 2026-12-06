@@ -25,6 +25,10 @@ Node 24 or later; no runtime dependencies or build step.
   text `content`; nonzero command exit sets `isError`. Invalid names/arguments use JSON-RPC
   `-32602`, with the common result in `error.data`. Malformed JSON uses `-32700`.
   A tool failure does not terminate the server. Input lines are capped at 1 MiB and must be UTF-8.
+- A transport failure is fatal: an already failed output or a close during a write
+  returns process exit code 1 rather than leaving a CLI/MCP caller waiting.
+  The diagnostic is fixed and contains no exception, stack or private data;
+  if stderr has also failed, the nonzero exit remains the failure signal.
 - `--help` is transport help, not a command. There is **no** reveal argument, tool, or environment switch.
 
 CLI request example (substitute an operator-approved run and a separate station root):

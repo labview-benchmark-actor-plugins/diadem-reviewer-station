@@ -240,3 +240,35 @@ test('T-023 E7: transport I/O failures are nonzero with no exception, stack or p
     assert.equal(stderr, 'drs-agent: stdio or internal failure; no acceptance result\n');
   }
 });
+
+test('T-023 E7: failed or closed streams cannot leave CLI or MCP callers pending', async (t) => {
+  const failedStream = async () => {
+    const stream = new Writable({
+      write(chunk, encoding, callback) { callback(new Error('invented private transport detail')); },
+    });
+    await new Promise((resolve) => {
+      stream.once('error', resolve);
+      stream.write('prior write');
+    });
+    return stream;
+  };
+  for (const args of [[], ['--mcp']]) {
+    for (const failure of ['already-failed', 'closes-during-write', 'both-failed']) {
+      await t.test(`${args[0] ?? 'CLI'} ${failure}`, { timeout: 1000 }, async () => {
+        const output = failure === 'closes-during-write'
+          ? new Writable({ write() { this.destroy(); } }) : await failedStream();
+        let stderr = '';
+        const error = failure === 'both-failed' ? await failedStream()
+          : new Writable({ write(chunk, encoding, callback) { stderr += chunk; callback(); } });
+        const input = Readable.from([jsonl(args.length ? [initialize] : [request('state')])]);
+        assert.equal(await main(args, { input, output, error }), 1);
+        assert.equal(stderr, failure === 'both-failed' ? ''
+          : 'drs-agent: stdio or internal failure; no acceptance result\n');
+        await new Promise(setImmediate);
+        for (const stream of [output, error]) {
+          for (const event of ['error', 'close', 'end', 'finish']) assert.equal(stream.listenerCount(event), 0);
+        }
+      });
+    }
+  }
+});
