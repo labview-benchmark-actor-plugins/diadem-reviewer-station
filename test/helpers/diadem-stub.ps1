@@ -3,8 +3,9 @@
 # launch mutex was held by the entry at that moment.
 #
 # stub.json: mutexName, instances (none | one | two | other-session), registered (bool), locked (bool), scenario
-# (opened | portal | error | pending | unreadable | read-threw | command-refused | command-threw | set-refused |
-# create-threw).
+# (opened | portal | exists | unmarked-portal | error | pending | unreadable | read-threw | command-refused |
+# command-threw | set-refused | create-threw). portal and exists return diadem/review.vbs's session refusals with
+# their [DRS-SESSION] marker; unmarked-portal is an error that only mentions the Data Portal.
 
 $DrsStubFolder = $env:DRS_DIADEM_STUB
 $DrsStub = Get-Content -LiteralPath (Join-Path $DrsStubFolder 'stub.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -68,7 +69,9 @@ function New-DrsAutomation {
         if ($Command -like '*"DrsLaunchOpen")') {
             switch ($this.Scenario) {
                 'opened' { $this.Variables['DrsLaunchResult'] = 'opened' }
-                'portal' { $this.Variables['DrsLaunchResult'] = 'error: Data Portal is not empty. Use an empty review session; DRS will not clear your data.' }
+                'portal' { $this.Variables['DrsLaunchResult'] = 'error: [DRS-SESSION] Data Portal is not empty. Use an empty review session; DRS will not clear your data.' }
+                'exists' { $this.Variables['DrsLaunchResult'] = 'error: [DRS-SESSION] DRS Review already exists. Use its sheet or start a separate review session.' }
+                'unmarked-portal' { $this.Variables['DrsLaunchResult'] = 'error: Data Portal export failed.' }
                 'error' { $this.Variables['DrsLaunchResult'] = 'error: Stub layout failure.' }
                 'command-refused' { return 0 }
                 'command-threw' { throw 'Stub command failed.' }

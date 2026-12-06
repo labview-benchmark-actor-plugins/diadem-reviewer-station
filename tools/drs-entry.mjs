@@ -33,17 +33,23 @@ async function readRequest() {
 }
 
 async function checkDIAdem() {
-  const { detectDIAdem, validateDIAdemSupport } = await import('../src/diadem-support.mjs');
+  const [{ readFile, stat }, { detectDIAdem, registrationScript, validateDIAdemSupport }] = await Promise.all([
+    import('node:fs/promises'), import('../src/diadem-support.mjs'),
+  ]);
   const { default: support } = await import('../diadem-support.json', { with: { type: 'json' } });
   try {
     validateDIAdemSupport(support);
   } catch (error) {
     return failure(CODE.station, error.message);
   }
+  // A missing probe is a broken station, not a broken DIAdem; detection would report it as unregistered (code 6).
+  if (!(await stat(registrationScript).catch(() => null))?.isFile()) {
+    return failure(CODE.station, 'The station is incomplete: tools/diadem-registration.ps1 is missing. Reinstall the pinned station release.');
+  }
   const stub = process.env.DRS_DIADEM_STUB;
   const options = { support };
   if (stub) {
-    const [{ readFile }, { join }] = await Promise.all([import('node:fs/promises'), import('node:path')]);
+    const { join } = await import('node:path');
     options.platform = 'win32';
     options.readRegistration = async () => JSON.parse(await readFile(join(stub, 'registration.json'), 'utf8'));
   }
@@ -60,6 +66,12 @@ async function review({ runFolder, stationRoot }) {
   const [{ stat }, { isAbsolute }, { checkStationRoot, convertRun }] = await Promise.all([
     import('node:fs/promises'), import('node:path'), import('../src/convert.mjs'),
   ]);
+  // diadem/review.vbs opens frames only from a drive-letter capture folder; refuse UNC (\\server\share) and device
+  // (\\?\, \\.\) paths here, before anything is converted or DIAdem is started.
+  if (typeof runFolder === 'string' && (/^[\\/]{2}/.test(runFolder)
+    || (process.platform === 'win32' && isAbsolute(runFolder) && !/^[A-Za-z]:\\/.test(runFolder)))) {
+    return failure(CODE.arguments, `The run folder ${runFolder} is not on a local drive. Give -RunFolder as a drive-letter path on this laptop; nothing was written and DIAdem was not contacted.`);
+  }
   if (typeof runFolder !== 'string' || !isAbsolute(runFolder) || typeof stationRoot !== 'string' || !isAbsolute(stationRoot)) {
     return failure(CODE.arguments, 'Give -RunFolder and -StationRoot as absolute paths. Nothing was written and DIAdem was not contacted.');
   }

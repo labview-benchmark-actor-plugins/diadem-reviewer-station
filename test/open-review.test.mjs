@@ -8,7 +8,8 @@ import { join, relative } from 'node:path';
 import test from 'node:test';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import {
-  holdMutex, readCalls, runEntry, skipWithoutPowerShell as skip, supportedRegistration, treeDigest, writeStub,
+  holdMutex, readCalls, runEntry, skipWithoutPowerShell as skip, stationWithout, supportedRegistration, treeDigest,
+  writeStub,
 } from './helpers/open-review.mjs';
 
 const OPENED = /^DRS Review opened(\r?\n)?$/;
@@ -52,16 +53,18 @@ async function stationTdms(stationRoot, runDir) {
 /**
  * Runs one refusal: the code, one line matching `line`, the run folder byte for byte as it was, and the stub's
  * calls equal to `calls` (an array) or accepted by it (a function). `written` false: nothing under the station root.
+ * `missing` runs a copy of the station without that file.
  */
-async function refusal(t, { stub: config = {}, args = reviewArgs, setup, code, line, calls = [], written = false, hold, node }) {
+async function refusal(t, { stub: config = {}, args = reviewArgs, setup, code, line, calls = [], written = false, hold, node, missing }) {
   const f = await fixture(t);
   if (setup) await setup(f);
   const stub = await writeStub(f.stub, config);
+  const script = missing ? await stationWithout(join(f.parent, 'install'), missing) : undefined;
   const before = await treeDigest(f.runDir);
   const release = hold ? await holdMutex(stub.mutexName, hold) : null;
   let result;
   try {
-    result = await runEntry(args(f), { stub: f.stub, node, emptyDir: f.parent });
+    result = await runEntry(args(f), { stub: f.stub, node, emptyDir: f.parent, script });
   } finally {
     await release?.();
   }
@@ -89,6 +92,8 @@ const CASES = [
   ['the developer route mixed in', { args: (f) => [...reviewArgs(f), '-UseOpenDIAdem'], code: 2, line: /^-Tdms and -UseOpenDIAdem cannot be combined/ }],
   ['a relative run folder', { args: (f) => ['-RunFolder', 'captures', '-StationRoot', f.stationRoot], code: 2, line: /absolute paths/ }],
   ['a run folder that does not exist', { args: (f) => ['-RunFolder', join(f.parent, 'absent'), '-StationRoot', f.stationRoot], code: 2, line: /is not a folder\. Select a finished LBA run folder/ }],
+  ['a UNC run folder', { args: (f) => ['-RunFolder', '\\\\server\\share\\run', '-StationRoot', f.stationRoot], code: 2, line: /^The run folder \\\\server\\share\\run is not on a local drive\. Give -RunFolder as a drive-letter path/ }],
+  ['a device-path run folder', { args: (f) => ['-RunFolder', `\\\\?\\${f.runDir}`, '-StationRoot', f.stationRoot], code: 2, line: /^The run folder \\\\\?\\.* is not on a local drive\./ }],
   // 3: a refused station root, before anything is written.
   ['a station root inside the run folder', { args: (f) => ['-RunFolder', f.runDir, '-StationRoot', join(f.runDir, 'station')], code: 3, line: /^Station root refused: .*Choose a station root outside every LBA run folder; nothing was written\.$/ }],
   ['the run folder as station root', { args: (f) => ['-RunFolder', f.runDir, '-StationRoot', f.runDir], code: 3, line: /^Station root refused: / }],
@@ -117,6 +122,7 @@ const CASES = [
   ['invalid registration metadata', { stub: { registration: { ...supportedRegistration, executable: 'DIAdem.exe' } }, code: 6, line: /^Invalid DIAdem registration metadata\. Repair/ }],
   ['no DIAdem.ToCommand class', { stub: { registered: false }, written: true, code: 6, line: /^DIAdem automation \(DIAdem\.ToCommand\) is not registered/, calls: ['registered'] }],
   // 7: a DIAdem session that cannot take the review.
+  ['a DRS Review already open', { stub: { instances: 'one', scenario: 'exists' }, written: true, code: 7, line: /^DIAdem did not open the review: DRS Review already exists\. Use its sheet or start a separate review session\.$/, calls: fullHandshake }],
   ['a Data Portal that is not empty', { stub: { instances: 'one', scenario: 'portal' }, written: true, code: 7, line: /^DIAdem did not open the review: Data Portal is not empty\. Use an empty review session; DRS will not clear your data\.$/, calls: fullHandshake }],
   ['DIAdem busy', { stub: { instances: 'one', locked: true }, written: true, code: 7, line: /^DIAdem is busy\./, calls: noCommand(['registered', 'instances', 'create held']) }],
   ['two DIAdem instances', { stub: { instances: 'two' }, written: true, code: 7, line: /^Cannot identify a single DIAdem instance/, calls: ['registered', 'instances'] }],
@@ -125,6 +131,7 @@ const CASES = [
   ['a launch that stopped unexpectedly', { hold: 'abandoned', written: true, code: 7, line: /^A previous DRS launch stopped unexpectedly/, calls: ['registered'] }],
   // 8: DIAdem did not confirm the layout.
   ['a review error', { stub: { scenario: 'error' }, written: true, code: 8, line: /^DIAdem did not open the review: Stub layout failure\. See the DIAdem window/, calls: fullHandshake }],
+  ['an unmarked error that names the Data Portal', { stub: { scenario: 'unmarked-portal' }, written: true, code: 8, line: /^DIAdem did not open the review: Data Portal export failed\. See the DIAdem window/, calls: fullHandshake }],
   ['a pending result', { stub: { scenario: 'pending' }, written: true, code: 8, line: /^DIAdem did not confirm the review \(DrsLaunchResult: pending\)/, calls: fullHandshake }],
   ['an unreadable result', { stub: { scenario: 'unreadable' }, written: true, code: 8, line: /DrsLaunchResult: unreadable/, calls: fullHandshake }],
   ['a failed result read', { stub: { scenario: 'read-threw' }, written: true, code: 8, line: /^DIAdem automation failed: Stub result read failed\./, calls: fullHandshake }],
@@ -134,6 +141,9 @@ const CASES = [
   ['automation that does not start', { stub: { scenario: 'create-threw' }, written: true, code: 8, line: /^DIAdem automation did not start: Stub automation did not start\./, calls: ['registered', 'instances', 'create held'] }],
   // 1: the station cannot run.
   ['Node.js not on PATH', { node: false, code: 1, line: /^Node\.js is not on PATH\. Install Node\.js 24 or later and retry\.$/ }],
+  ...['diadem/launch.vbs', 'diadem/review.vbs', 'tools/diadem-registration.ps1'].map((missing) => [`a station without ${missing}`, {
+    missing, code: 1, line: new RegExp(`^The station is incomplete: ${missing.replaceAll('.', '\\.')} is missing\\. Reinstall the pinned station release\\.$`),
+  }]),
 ];
 
 test('T-018: each refusal exits with its code and one line, and leaves the run folder unchanged', { skip, concurrency: 4 }, async (t) => {

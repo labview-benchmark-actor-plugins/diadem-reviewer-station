@@ -2,14 +2,24 @@
 // Windows PowerShell on Windows, PowerShell 7 elsewhere; the stub never contacts DIAdem.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import support from '../../diadem-support.json' with { type: 'json' };
 
 export const entry = fileURLToPath(new URL('../../tools/open-review.ps1', import.meta.url));
+const repo = fileURLToPath(new URL('../../', import.meta.url));
 const stubScript = fileURLToPath(new URL('./diadem-stub.ps1', import.meta.url));
 const mutexScript = fileURLToPath(new URL('./review-mutex.ps1', import.meta.url));
+
+/** Copies the station's runtime files to folder, less `missing` (a repository path); resolves the copy's entry. */
+export async function stationWithout(folder, missing) {
+  for (const name of ['diadem', 'src', 'tools', 'vendor', 'diadem-support.json', 'diadem-support.schema.json', 'package.json']) {
+    await cp(join(repo, name), join(folder, name), { recursive: true });
+  }
+  await rm(join(folder, ...missing.split('/')));
+  return join(folder, 'tools', 'open-review.ps1');
+}
 
 export const supportedRegistration = Object.freeze({
   productVersion: support.releases[0].productVersion, bitness: 64, executable: 'C:\\NI\\DIAdem\\DIAdem.exe',
@@ -62,12 +72,12 @@ function environment(stub, { node = true, emptyDir } = {}) {
   return env;
 }
 
-/** Runs the entry with LBA's command line; resolves { status, stdout, stderr }. */
-export function runEntry(args, { stub, node = true, emptyDir, timeout = 120_000 } = {}) {
+/** Runs the entry (or the station copy's `script`) with LBA's command line; resolves { status, stdout, stderr }. */
+export function runEntry(args, { stub, node = true, emptyDir, timeout = 120_000, script = entry } = {}) {
   if (!stub) throw new Error('runEntry needs a stub folder; tests never reach DIAdem.');
   return new Promise((resolve, reject) => {
     const child = spawn(powershell, [
-      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', entry, ...args,
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script, ...args,
     ], { env: environment(stub, { node, emptyDir }), windowsHide: true });
     let stdout = '';
     let stderr = '';

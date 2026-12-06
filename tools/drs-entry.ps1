@@ -19,6 +19,8 @@ $DrsExit = @{
     Unsupported = 5; Unregistered = 6; Session = 7; NotConfirmed = 8
 }
 $DrsLaunchMutexName = 'Local\DRS.ReviewLaunch'
+# diadem/review.vbs (DrsSessionRefusal) starts each refusal of a session that cannot take the review with this.
+$DrsSessionMarker = '[DRS-SESSION]'
 
 function Format-DrsLine([string] $Text) { return ($Text -replace '\s+', ' ').Trim() }
 
@@ -159,15 +161,23 @@ function Set-DrsVariable($Automation, [string] $Name, [string] $Value) {
     }
 }
 
+# Returns the full path of diadem/launch.vbs once it and diadem/review.vbs, which it loads with ScriptCmdAdd, are
+# both installed; otherwise refuses the incomplete station (code 1) before DIAdem is contacted.
+function Get-DrsLaunchScript {
+    $folder = Join-Path (Split-Path -Parent $PSScriptRoot) 'diadem'
+    foreach ($name in 'launch.vbs', 'review.vbs') {
+        if (-not (Test-Path -LiteralPath (Join-Path $folder $name) -PathType Leaf)) {
+            Stop-DrsEntry $DrsExit.Station "The station is incomplete: diadem/$name is missing. Reinstall the pinned station release."
+        }
+    }
+    return (Get-Item -LiteralPath (Join-Path $folder 'launch.vbs')).FullName
+}
+
 # Opens a converted run.tdms through the live route and returns only after DIAdem reports the layout built
 # (DrsLaunchResult 'opened'). The whole transaction holds a Windows-session mutex. With -AllowOpenDIAdem an open
 # DIAdem in this Windows session is used; diadem/review.vbs refuses it unless its Data Portal is empty.
 function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
-    $launch = Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'diadem') 'launch.vbs'
-    if (-not (Test-Path -LiteralPath $launch -PathType Leaf)) {
-        Stop-DrsEntry $DrsExit.Station 'The station is incomplete: diadem/launch.vbs is missing. Reinstall the pinned station release.'
-    }
-    $launch = (Get-Item -LiteralPath $launch).FullName
+    $launch = Get-DrsLaunchScript
     if (-not (Test-DrsAutomationRegistered)) {
         Stop-DrsEntry $DrsExit.Unregistered 'DIAdem automation (DIAdem.ToCommand) is not registered for this PowerShell. Repair the 64-bit DIAdem installation and run 64-bit Windows PowerShell.'
     }
@@ -219,8 +229,10 @@ function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
         $result = [string] $result
         if ($result -like 'error: *') {
             $cause = Format-DrsLine $result.Substring(7)
-            # diadem/review.vbs refuses a Data Portal that holds data with its own fix hint.
-            if ($cause -like 'Data Portal *') { Stop-DrsEntry $DrsExit.Session "DIAdem did not open the review: $cause" }
+            # diadem/review.vbs marks the refusals of a session that cannot take the review; they carry their own fix hint.
+            if ($cause.StartsWith($DrsSessionMarker, [StringComparison]::Ordinal)) {
+                Stop-DrsEntry $DrsExit.Session "DIAdem did not open the review: $($cause.Substring($DrsSessionMarker.Length).Trim())"
+            }
             Stop-DrsEntry $DrsExit.NotConfirmed (Join-DrsCause 'DIAdem did not open the review' $cause 'See the DIAdem window for details; existing data was not cleared.')
         }
         if ($result -ne 'opened') {

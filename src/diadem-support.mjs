@@ -7,10 +7,12 @@ import { validateJsonSchema } from './requirements-schema.mjs';
 
 const execute = promisify(execFile);
 
+/** The station script that reads the 64-bit DIAdem registration for detectDIAdem on Windows. */
+export const registrationScript = fileURLToPath(new URL('../tools/diadem-registration.ps1', import.meta.url));
+
 async function readWindowsRegistration() {
-  const script = fileURLToPath(new URL('../tools/diadem-registration.ps1', import.meta.url));
   const { stdout } = await execute('powershell.exe', [
-    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script,
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', registrationScript,
   ], {
     encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024,
   });
