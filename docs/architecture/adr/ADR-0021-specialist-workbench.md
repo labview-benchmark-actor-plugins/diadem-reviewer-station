@@ -124,7 +124,14 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    always in that run's `Time_s`. Applying the context to a worksheet
    subtracts `o` from the instant and from both section endpoints, and
    storing from it adds `o` back, so DRS Compare's aligned plots take part in
-   the transfer. `Time_s` itself is never rewritten. A
+   the transfer. Because that sum is rounded, a converted time that lands
+   within 1 ns of a sample of the run it is converted into takes that
+   sample's own `Time_s` (or aligned X) instead. Every conversion through
+   `o` or an anchor does this, so a round trip returns the exact boundary
+   that DRS Review's frame lookup compares with `<=` (`diadem/review.vbs`).
+   1 ns is far above the rounding error of one sum at a run's length and far
+   below any timestamp's resolution, so no cursor genuinely before a sample
+   moves onto it. `Time_s` itself is never rewritten. A
    histogram or any other plot whose X is not time is not a timeline. It uses
    its own cursor dimension, and it never sets or receives the instant. A DRS
    worksheet without a timeline, such as DRS Orient, neither reads nor
@@ -219,7 +226,9 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    the instant set on W, and the reverse sequence, with the cursor moved
    >    on DRS Review, leaves W's `X1` at that instant less W's `o`. On DRS
    >    Compare this runs on runs aligned on an anchor after the reviewed
-   >    run's start, so `o` is not 0. A cursor moved on the histogram of
+   >    run's start, so `o` is not 0, and includes round trips that put the
+   >    cursor exactly on a frame's `Time_s`: DRS Review then shows that
+   >    frame, not the one before. A cursor moved on the histogram of
    >    DRS Orient does not change the instant, and entering or leaving DRS
    >    Orient leaves the context and DRS Orient's cursor unchanged.
    > 3. A worksheet without a DRS tag, created by the test and holding no
