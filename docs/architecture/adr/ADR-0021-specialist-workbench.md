@@ -108,14 +108,16 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
 
    A **timeline** is a 2D axis system whose X is a `Time_s` channel or an
    aligned time channel of ADR-0009, decision 2. The layout script records
-   which areas are timelines when it builds them, and for each one the offset
-   `o` in seconds between its X and the `Time_s` of the run open on DRS
-   Review: `o` is 0 for `Time_s`, and for DRS Compare's aligned axis it is the
-   offset the alignment applied to that run. The context's instant and
-   section are always in that run's `Time_s`. Applying the context to a
-   timeline subtracts `o` from the instant and from both section endpoints,
-   and storing from a timeline adds `o` back, so DRS Compare's aligned plots
-   take part in the transfer. `Time_s` itself is never rewritten. A
+   which areas are timelines when it builds them, and for each DRS worksheet
+   with a timeline its offset `o` in seconds between its timelines' X and
+   the `Time_s` of the run open on DRS Review. All timelines of one
+   worksheet share one `o`, because the worksheet has one cursor: `o` is 0
+   for `Time_s`, and on DRS Compare's aligned axis it is the offset the
+   alignment applied to that run. The context's instant and section are
+   always in that run's `Time_s`. Applying the context to a worksheet
+   subtracts `o` from the instant and from both section endpoints, and
+   storing from it adds `o` back, so DRS Compare's aligned plots take part in
+   the transfer. `Time_s` itself is never rewritten. A
    histogram or any other plot whose X is not time is not a timeline. It uses
    its own cursor dimension, and it never sets or receives the instant. A DRS
    worksheet without a timeline, such as DRS Orient, neither reads nor
@@ -126,17 +128,17 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    of a DRS worksheet. The station keeps them in one global variable, declared
    with `GlobalDim` only when `ItemInfoGet` says it does not exist.
    - When the cursor changes on a DRS worksheet whose `ActiveArea` is a
-     timeline, `OnCursorChanged` stores the cursor's `X1`, plus that
-     timeline's `o`, as the instant.
+     timeline, `OnCursorChanged` stores the cursor's `X1`, plus the
+     worksheet's `o`, as the instant.
    - When the worksheet changes and the old one is a DRS worksheet with a
      timeline, `OnActiveSheetChanged` stores the section read with `XBegin`
-     and `XEnd`, plus `o`, from its active timeline, or from its first
-     timeline when the active area is not one. A section zoomed by hand
-     therefore travels.
+     and `XEnd`, plus the worksheet's `o`, from its active timeline, or from
+     its first timeline when the active area is not one. A section zoomed by
+     hand therefore travels.
    - When the new worksheet is a DRS worksheet with a timeline, the same
      command checks the context, sets the worksheet cursor's `X1` to the
-     instant less its active timeline's `o`, and applies the section, less
-     each timeline's `o`, to each of its timelines with `SetZoom`.
+     instant less the worksheet's `o`, whichever area is active, and applies
+     the section, less that `o`, to each of its timelines with `SetZoom`.
    - A worksheet without a `drs-review/` tag, or a DRS worksheet without a
      timeline, is never changed, and passing through one keeps the context.
      DRS Review → DRS DETT → another worksheet → DRS Review shows the instant
@@ -195,7 +197,7 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    equal to the instant last used on a timeline of a DRS worksheet, and
    >    each of its timelines showing the section read when the last DRS
    >    worksheet with a timeline was left, including a section zoomed by
-   >    hand, both in the run's `Time_s` less that timeline's offset `o`
+   >    hand, both in the run's `Time_s` less the worksheet's offset `o`
    >    (decision 1; `o` is 0 except on DRS Compare's aligned axis). The sequence DRS Review → DRS DETT (cursor moved) → a worksheet
    >    without a DRS tag → DRS Review shows the instant set on DRS DETT. A
    >    cursor moved on the histogram of DRS Orient does not change the
