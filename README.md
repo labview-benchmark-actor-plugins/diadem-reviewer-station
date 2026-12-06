@@ -154,7 +154,9 @@ it prints one line, `<cause>. <fix hint>`, to stderr and exits with a code from 
 under [DRS-REQ-018](docs/requirements/srs.md#drs-req-018-entry-from-lba). It finds
 DIAdem through its registration, without starting it or reading its license. An open
 DIAdem in the same Windows session is used only while its Data Portal is empty; the
-entry never clears existing data. It does not start LabVIEW or record the screen.
+entry never clears existing data. When no DIAdem is open, it starts one, shows its
+window and clears only the data that DIAdem loaded at startup, such as its example
+data. It does not start LabVIEW or record the screen.
 
 For the T-015 operator trial, a run already converted with the converter opens through
 the developer route of the same script. Convert a finished, operator-approved capture

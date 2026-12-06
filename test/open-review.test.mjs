@@ -33,15 +33,20 @@ function assertRefused(result, code, line) {
   assert.match(cause, line);
 }
 
-function assertHandshake(calls, tdms) {
+// `started`: no DIAdem was open, so the entry started one; it shows that DIAdem and asks launch.vbs to empty it.
+function assertHandshake(calls, tdms, started = true) {
   assert.deepEqual(calls.slice(0, 3), ['registered', 'instances', 'create held']);
   const transaction = calls.slice(3);
-  assert.equal(transaction.length, 5, calls.join('\n'));
-  assert.match(transaction[0], /^command held keep=True ScriptStart\(".+launch\.vbs", "DrsLaunchInit"\)$/);
-  assert.equal(transaction[1], `set held DrsLaunchTdms=${tdms}`);
-  assert.equal(transaction[2], 'set held DrsLaunchResult=pending');
-  assert.match(transaction[3], /^command held keep=True ScriptStart\(".+launch\.vbs", "DrsLaunchOpen"\)$/);
-  assert.equal(transaction[4], 'get held DrsLaunchResult');
+  const shown = started ? ["command held keep=True wndshow('shell','normal')"] : [];
+  assert.equal(transaction.length, shown.length + 6, calls.join('\n'));
+  assert.deepEqual(transaction.slice(0, shown.length), shown);
+  const [init, setTdms, setFresh, setResult, open, get] = transaction.slice(shown.length);
+  assert.match(init, /^command held keep=True ScriptStart\(".+launch\.vbs", "DrsLaunchInit"\)$/);
+  assert.equal(setTdms, `set held DrsLaunchTdms=${tdms}`);
+  assert.equal(setFresh, `set held DrsLaunchFresh=${started ? 1 : 0}`);
+  assert.equal(setResult, 'set held DrsLaunchResult=pending');
+  assert.match(open, /^command held keep=True ScriptStart\(".+launch\.vbs", "DrsLaunchOpen"\)$/);
+  assert.equal(get, 'get held DrsLaunchResult');
 }
 
 async function stationTdms(stationRoot, runDir) {
@@ -71,14 +76,14 @@ async function refusal(t, { stub: config = {}, args = reviewArgs, setup, code, l
   assertRefused(result, code, line);
   assert.equal(await treeDigest(f.runDir), before, 'the run folder is unchanged');
   const made = await readCalls(f.stub);
-  if (typeof calls === 'function') calls(made, f);
+  if (typeof calls === 'function') calls(made, f, config);
   else assert.deepEqual(made, calls);
   assert.ok(!made.some((call) => /^(command|set|get) /.test(call)) || code >= 7, 'no review command before a refusal');
   if (!written) assert.equal(await exists(f.stationRoot), false, 'nothing was written under the station root');
 }
 
 const noCommand = (expected) => (calls) => assert.deepEqual(calls, expected);
-const fullHandshake = (calls, f) => assertHandshake(calls, join(f.stationRoot, relative(join(f.runDir, '..'), f.runDir), 'run.tdms'));
+const fullHandshake = (calls, f, config) => assertHandshake(calls, join(f.stationRoot, relative(join(f.runDir, '..'), f.runDir), 'run.tdms'), (config.instances ?? 'none') === 'none');
 const throughCreate = (calls) => assert.deepEqual(calls.slice(0, 3), ['registered', 'instances', 'create held']);
 
 const CASES = [
@@ -124,6 +129,7 @@ const CASES = [
   // 7: a DIAdem session that cannot take the review.
   ['a DRS Review already open', { stub: { instances: 'one', scenario: 'exists' }, written: true, code: 7, line: /^DIAdem did not open the review: DRS Review already exists\. Use its sheet or start a separate review session\.$/, calls: fullHandshake }],
   ['a Data Portal that is not empty', { stub: { instances: 'one', scenario: 'portal' }, written: true, code: 7, line: /^DIAdem did not open the review: Data Portal is not empty\. Use an empty review session; DRS will not clear your data\.$/, calls: fullHandshake }],
+  ['a session refusal after DIAdem\'s own words', { stub: { instances: 'one', scenario: 'prefixed-portal' }, written: true, code: 7, line: /^DIAdem did not open the review: Data Portal is not empty\. Use an empty review session; DRS will not clear your data\.$/, calls: fullHandshake }],
   ['DIAdem busy', { stub: { instances: 'one', locked: true }, written: true, code: 7, line: /^DIAdem is busy\./, calls: noCommand(['registered', 'instances', 'create held']) }],
   ['two DIAdem instances', { stub: { instances: 'two' }, written: true, code: 7, line: /^Cannot identify a single DIAdem instance/, calls: ['registered', 'instances'] }],
   ['DIAdem in another Windows session', { stub: { instances: 'other-session' }, written: true, code: 7, line: /^Cannot identify a single DIAdem instance/, calls: ['registered', 'instances'] }],
@@ -135,9 +141,9 @@ const CASES = [
   ['a pending result', { stub: { scenario: 'pending' }, written: true, code: 8, line: /^DIAdem did not confirm the review \(DrsLaunchResult: pending\)/, calls: fullHandshake }],
   ['an unreadable result', { stub: { scenario: 'unreadable' }, written: true, code: 8, line: /DrsLaunchResult: unreadable/, calls: fullHandshake }],
   ['a failed result read', { stub: { scenario: 'read-threw' }, written: true, code: 8, line: /^DIAdem automation failed: Stub result read failed\./, calls: fullHandshake }],
-  ['a refused command', { stub: { scenario: 'command-refused' }, written: true, code: 8, line: /^DIAdem refused the review command\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 7); } }],
-  ['a failed command', { stub: { scenario: 'command-threw' }, written: true, code: 8, line: /^DIAdem automation failed: Stub command failed\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 7); } }],
-  ['a refused variable', { stub: { scenario: 'set-refused' }, written: true, code: 8, line: /^DIAdem did not accept DrsLaunchTdms\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 5); } }],
+  ['a refused command', { stub: { scenario: 'command-refused' }, written: true, code: 8, line: /^DIAdem refused the review command\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 9); } }],
+  ['a failed command', { stub: { scenario: 'command-threw' }, written: true, code: 8, line: /^DIAdem automation failed: Stub command failed\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 9); } }],
+  ['a refused variable', { stub: { scenario: 'set-refused' }, written: true, code: 8, line: /^DIAdem did not accept DrsLaunchTdms\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 6); } }],
   ['automation that does not start', { stub: { scenario: 'create-threw' }, written: true, code: 8, line: /^DIAdem automation did not start: Stub automation did not start\./, calls: ['registered', 'instances', 'create held'] }],
   // 1: the station cannot run.
   ['Node.js not on PATH', { node: false, code: 1, line: /^Node\.js is not on PATH\. Install Node\.js 24 or later and retry\.$/ }],
@@ -169,7 +175,7 @@ test('T-018: success prints only "DRS Review opened" after DIAdem confirms the l
       assert.equal(result.stderr, '');
       assert.equal(await treeDigest(f.runDir), before, 'the run folder is unchanged');
       const tdms = await stationTdms(f.stationRoot, f.runDir);
-      assertHandshake(await readCalls(f.stub), tdms);
+      assertHandshake(await readCalls(f.stub), tdms, instances === 'none');
       assert.equal((await readFile(tdms)).subarray(0, 4).toString('latin1'), 'TDSm');
     },
   )));

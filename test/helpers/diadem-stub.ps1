@@ -3,9 +3,10 @@
 # launch mutex was held by the entry at that moment.
 #
 # stub.json: mutexName, instances (none | one | two | other-session), registered (bool), locked (bool), scenario
-# (opened | portal | exists | unmarked-portal | error | pending | unreadable | read-threw | command-refused |
-# command-threw | set-refused | create-threw). portal and exists return diadem/review.vbs's session refusals with
-# their [DRS-SESSION] marker; unmarked-portal is an error that only mentions the Data Portal.
+# (opened | portal | prefixed-portal | exists | unmarked-portal | error | pending | unreadable | read-threw |
+# command-refused | command-threw | set-refused | create-threw). portal and exists return diadem/review.vbs's session
+# refusals with their [DRS-SESSION] marker; prefixed-portal is the portal refusal as a native DIAdem reports it, after
+# its own words about the registered user command; unmarked-portal is an error that only mentions the Data Portal.
 
 $DrsStubFolder = $env:DRS_DIADEM_STUB
 $DrsStub = Get-Content -LiteralPath (Join-Path $DrsStubFolder 'stub.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -70,6 +71,7 @@ function New-DrsAutomation {
             switch ($this.Scenario) {
                 'opened' { $this.Variables['DrsLaunchResult'] = 'opened' }
                 'portal' { $this.Variables['DrsLaunchResult'] = 'error: [DRS-SESSION] Data Portal is not empty. Use an empty review session; DRS will not clear your data.' }
+                'prefixed-portal' { $this.Variables['DrsLaunchResult'] = 'error: Incorrect instruction or user command. In <review.vbs> (line: 4, column: 25): [DRS-SESSION] Data Portal is not empty. Use an empty review session; DRS will not clear your data.' }
                 'exists' { $this.Variables['DrsLaunchResult'] = 'error: [DRS-SESSION] DRS Review already exists. Use its sheet or start a separate review session.' }
                 'unmarked-portal' { $this.Variables['DrsLaunchResult'] = 'error: Data Portal export failed.' }
                 'error' { $this.Variables['DrsLaunchResult'] = 'error: Stub layout failure.' }

@@ -20,6 +20,8 @@ $DrsExit = @{
 }
 $DrsLaunchMutexName = 'Local\DRS.ReviewLaunch'
 # diadem/review.vbs (DrsSessionRefusal) starts each refusal of a session that cannot take the review with this.
+# DIAdem puts its own words before the description of an error raised in a registered user command, such as
+# "Incorrect instruction or user command. In <review.vbs> (line: 4, column: 25): ", so it is found anywhere.
 $DrsSessionMarker = '[DRS-SESSION]'
 
 function Format-DrsLine([string] $Text) { return ($Text -replace '\s+', ' ').Trim() }
@@ -175,7 +177,9 @@ function Get-DrsLaunchScript {
 
 # Opens a converted run.tdms through the live route and returns only after DIAdem reports the layout built
 # (DrsLaunchResult 'opened'). The whole transaction holds a Windows-session mutex. With -AllowOpenDIAdem an open
-# DIAdem in this Windows session is used; diadem/review.vbs refuses it unless its Data Portal is empty.
+# DIAdem in this Windows session is used; diadem/review.vbs refuses it unless its Data Portal is empty. With no
+# DIAdem open, DIAdem.ToCommand starts one that stays hidden and holds only what DIAdem loads at startup, such as
+# its example data; the entry shows it and diadem/launch.vbs empties its Data Portal (DrsLaunchFresh).
 function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
     $launch = Get-DrsLaunchScript
     if (-not (Test-DrsAutomationRegistered)) {
@@ -202,6 +206,7 @@ function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
             $instances[0].SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId)) {
             Stop-DrsEntry $DrsExit.Session 'Cannot identify a single DIAdem instance in this Windows session. Close the other DIAdem instances and retry; no review command was sent.'
         }
+        $started = $instances.Count -eq 0
         try {
             $diadem = New-DrsAutomation
         } catch {
@@ -209,11 +214,14 @@ function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
         }
         try {
             $diadem.bDontCloseApplication = $true
+            # NI's documented call to show a DIAdem started through DIAdem.ToCommand.
+            if ($started) { Invoke-DrsCommand $diadem "wndshow('shell','normal')" }
             # CmdExecuteSync runs DIAdem commands only: a user command such as DrsOpenReview is
             # "Undefined command" there, and the call can still return 1 once that error is dismissed.
             # Windows file names cannot contain the double quote used for its string arguments.
             Invoke-DrsCommand $diadem ('ScriptStart("{0}", "DrsLaunchInit")' -f $launch)
             Set-DrsVariable $diadem 'DrsLaunchTdms' $Tdms
+            Set-DrsVariable $diadem 'DrsLaunchFresh' $(if ($started) { '1' } else { '0' })
             Set-DrsVariable $diadem 'DrsLaunchResult' 'pending'
             Invoke-DrsCommand $diadem ('ScriptStart("{0}", "DrsLaunchOpen")' -f $launch)
             $result = $null
@@ -230,8 +238,9 @@ function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
         if ($result -like 'error: *') {
             $cause = Format-DrsLine $result.Substring(7)
             # diadem/review.vbs marks the refusals of a session that cannot take the review; they carry their own fix hint.
-            if ($cause.StartsWith($DrsSessionMarker, [StringComparison]::Ordinal)) {
-                Stop-DrsEntry $DrsExit.Session "DIAdem did not open the review: $($cause.Substring($DrsSessionMarker.Length).Trim())"
+            $marker = $cause.IndexOf($DrsSessionMarker, [StringComparison]::Ordinal)
+            if ($marker -ge 0) {
+                Stop-DrsEntry $DrsExit.Session "DIAdem did not open the review: $($cause.Substring($marker + $DrsSessionMarker.Length).Trim())"
             }
             Stop-DrsEntry $DrsExit.NotConfirmed (Join-DrsCause 'DIAdem did not open the review' $cause 'See the DIAdem window for details; existing data was not cleared.')
         }

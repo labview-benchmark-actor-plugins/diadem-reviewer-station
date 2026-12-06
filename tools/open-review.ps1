@@ -7,7 +7,8 @@
 # release that diadem-support.json does not list as supported 64-bit before contacting DIAdem (DRS-REQ-019), converts
 # the run under the station root with the station's converter (DRS-REQ-014), and opens it through the live route
 # (DIAdem.ToCommand, diadem/launch.vbs; DRS-REQ-015). The run folder is only read. An open DIAdem in this Windows
-# session is used only while its Data Portal is empty; diadem/review.vbs never clears existing data.
+# session is used only while its Data Portal is empty; diadem/review.vbs never clears existing data. A DIAdem that
+# the entry starts itself is shown, and its startup data, such as DIAdem's example data, is cleared before the review.
 #
 # On success it exits 0 and writes exactly one line to stdout, "DRS Review opened", after DIAdem reports the
 # layout built. On failure it writes nothing to stdout and one line "<cause>. <fix hint>" to stderr, and exits:

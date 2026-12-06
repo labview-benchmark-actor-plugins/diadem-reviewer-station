@@ -239,6 +239,13 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
   | 6 | DIAdem automation not registered: the registration metadata cannot be read or is invalid, `DIAdem.ToCommand` has no class, or the PowerShell host is 32-bit. |
   | 7 | The DIAdem session cannot take the review: a DRS Review sheet already open, a Data Portal that is not empty, DIAdem busy, more than one DIAdem or one in another Windows session, or another DRS launch in progress or one that stopped unexpectedly. Existing data is not cleared. |
   | 8 | DIAdem did not confirm the layout: it refused or failed the review command, or did not report the layout built. |
+
+  When no DIAdem is open, the entry starts one through `DIAdem.ToCommand`. DIAdem starts it hidden and can load its
+  example data into the Data Portal at startup, so the entry shows that window (`wndshow('shell','normal')`) and
+  `diadem/launch.vbs` empties its Data Portal before the review opens. Only that DIAdem, started by this launch while
+  it holds the launch mutex, is emptied; an open DIAdem is used only while its Data Portal is already empty.
+  DIAdem reports an error raised in a registered user command after its own words, so a session refusal of
+  `diadem/review.vbs` is recognised by its marker anywhere in the error and still gives code 7.
 - Verification: Test (T-018).
 
 ### DRS-REQ-019: Supported DIAdem releases
