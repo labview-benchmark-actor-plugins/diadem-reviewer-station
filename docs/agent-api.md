@@ -129,7 +129,7 @@ The operator owns these files:
 | Path under station root | Purpose |
 | --- | --- |
 | `.drs-agent-salt` | 32 random bytes, exclusively created once (mode 0600 where supported); never returned or logged |
-| `.drs-agent-salt.lock` | Temporary owned lock serializing salt creation and reads across sessions; the same 2-second wait and ownership rules as marker edits |
+| `.drs-agent-salt.lock` | Temporary owned lock serializing salt creation across sessions; a waiter that finds the complete 32-byte salt reads it without the lock; the same 2-second wait and ownership rules as marker edits |
 | `run-<uuid>\agent\reveal.json` | Optional operator file, exactly `{"revealNames":true}` or `{"revealNames":false}` |
 | `run-<uuid>\agent\commands.jsonl` | Append-only local command arguments, exit code, cause, evidence kind, redaction flag and elapsed milliseconds |
 | `run-<uuid>\markers.station.json` | Existing station marker sidecar; add/remove share its existing lock and staged-write helpers |
