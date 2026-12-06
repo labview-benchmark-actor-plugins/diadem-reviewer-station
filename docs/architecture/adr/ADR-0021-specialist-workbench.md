@@ -112,8 +112,11 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    with a timeline its offset `o` in seconds between its timelines' X and
    the `Time_s` of the run open on DRS Review. All timelines of one
    worksheet share one `o`, because the worksheet has one cursor: `o` is 0
-   for `Time_s`, and on DRS Compare's aligned axis it is the offset the
-   alignment applied to that run. The context's instant and section are
+   for `Time_s`. On DRS Compare's aligned axis, `o` is the reviewed run's
+   `Time_s` less the aligned X of the same sample of that run. The second
+   run's own shift onto the aligned axis is only its frame lookup (below) and
+   never enters `o` or the context, so the same aligned X always maps to the
+   same instant. The context's instant and section are
    always in that run's `Time_s`. Applying the context to a worksheet
    subtracts `o` from the instant and from both section endpoints, and
    storing from it adds `o` back, so DRS Compare's aligned plots take part in
@@ -139,6 +142,14 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
      command checks the context, sets the worksheet cursor's `X1` to the
      instant less the worksheet's `o`, whichever area is active, and applies
      the section, less that `o`, to each of its timelines with `SetZoom`.
+     The layout script puts every timeline of a worksheet on one cursor
+     dimension and any other plot on another, so the `X1` set here is the
+     timelines' instant even when the picture, the table or the context strip
+     is the active area. While it applies the context, the command marks the
+     context as being applied, and `OnCursorChanged` stores nothing while that
+     mark is set. The command clears the mark when it returns, also on
+     failure, so a cursor event raised by its own `X1` change never
+     overwrites the saved context.
    - A worksheet without a `drs-review/` tag, or a DRS worksheet without a
      timeline, is never changed, and passing through one keeps the context.
      DRS Review → DRS DETT → another worksheet → DRS Review shows the instant
@@ -264,7 +275,9 @@ T-024 must establish these, on the laptop, before Phase 1 is accepted:
 - Whether the areas of inactive worksheets cost time during a cursor step on
   DRS Review.
 - Which cursor dimension a worksheet cursor's `X1` reports when the worksheet
-  holds a timeline and a plot on another cursor dimension.
+  holds a timeline and a plot on another cursor dimension. Phase 1 is not
+  accepted unless the `X1` that decision 2 sets lands on the timelines'
+  dimension while a non-timeline area is active.
 - What the station's event registrations and the context do after
   `ScriptCmdReset`. The help says only that it deletes global variables.
 
