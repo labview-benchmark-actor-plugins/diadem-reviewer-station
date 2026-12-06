@@ -275,9 +275,10 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    axis only by rounding and have adjacent context-side values, a
    >    cursor strictly between the two rows returns from the same round
    >    trip onto the earlier row, and both runs show the same frames as
-   >    before the round trip. A context section whose two endpoints lie
-   >    strictly between those two rows returns from the same round trip
-   >    with its end after its begin, and no worksheet shows a cause. A
+   >    before the round trip. A section zoomed on DRS Compare whose two
+   >    endpoints lie strictly between the two rows' aligned X returns from
+   >    the same round trip with its end after its begin, and no worksheet
+   >    shows a cause. A
    >    cursor moved on the histogram of
    >    DRS Orient does not change the instant, and entering or leaving DRS
    >    Orient leaves the context and DRS Orient's cursor unchanged.
