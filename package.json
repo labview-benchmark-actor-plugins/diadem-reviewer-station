@@ -12,7 +12,10 @@
   "files": [
     "bin/",
     "src/",
-    "vendor/"
+    "vendor/",
+    "diadem-support.json",
+    "diadem-support.schema.json",
+    "tools/diadem-registration.ps1"
   ],
   "engines": {
     "node": ">=24"

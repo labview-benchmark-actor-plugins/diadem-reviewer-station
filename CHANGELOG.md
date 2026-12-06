@@ -13,6 +13,8 @@ All notable changes to this repository are recorded here. The format follows
   launcher reports success only when DIAdem confirms the sheet opened. A run is
   checked from its file header before loading, and a failed open removes what it
   added to the Data Portal and VIEW, so a retry is not blocked.
+- Exact-build DIAdem support metadata and a non-starting 64-bit registration probe with host-free T-019 checks (#52).
+- Frame correlation channels and a shared nanosecond-derived time key for synthetic and converted runs (ADR-0019, #38).
 - ADR-0020 proposes approval checks against reviewed baselines, with A1 to A6 in the test plan (#39).
 - The proposed frame-correlator design and acceptance test (DRS-REQ-023, ADR-0019, T-023; #35).
 - The design of the station's part of the ecosystem's DIAdem adoption (grant G25): ADR-0017 runs the station on each
