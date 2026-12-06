@@ -209,11 +209,14 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    each of its timelines showing the section read when the last DRS
    >    worksheet with a timeline was left, including a section zoomed by
    >    hand, both in the run's `Time_s` less the worksheet's offset `o`
-   >    (decision 1; `o` is 0 except on DRS Compare's aligned axis). The sequence DRS Review → DRS DETT (cursor moved) → a worksheet
-   >    without a DRS tag → DRS Review shows the instant set on DRS DETT. A
-   >    cursor moved on the histogram of DRS Orient does not change the
-   >    instant, and entering or leaving DRS Orient leaves the context and
-   >    DRS Orient's cursor unchanged.
+   >    (decision 1; `o` is 0 except on DRS Compare's aligned axis). For each
+   >    delivered DRS worksheet W with a timeline, the sequence DRS Review →
+   >    W (cursor moved) → a worksheet without a DRS tag → DRS Review shows
+   >    the instant set on W, and the reverse sequence, with the cursor moved
+   >    on DRS Review, leaves W's `X1` at that instant less W's `o`. On DRS
+   >    Compare this runs with `o` not 0. A cursor moved on the histogram of
+   >    DRS Orient does not change the instant, and entering or leaving DRS
+   >    Orient leaves the context and DRS Orient's cursor unchanged.
    > 3. A worksheet without a DRS tag, created by the test and holding no
    >    data, keeps its cursor and its areas after every DRS handler has run.
    > 4. E6 is recorded on DRS Review with and without the other worksheets, on
@@ -221,9 +224,10 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    limit the operator sets for E6.
    > 5. On the real run, with the worksheet without a DRS tag active, the test
    >    sets the context's section to one whose end is not after its start,
-   >    then activates DRS Review. DRS Review shows the cause; its cursor, its
-   >    sections and the context are unchanged; and every run-folder file's
-   >    name, size and SHA-256 are unchanged.
+   >    then activates each delivered DRS worksheet with a timeline in turn,
+   >    returning to that worksheet without a DRS tag before each. Each shows
+   >    the cause; its cursor, its sections and the context are unchanged;
+   >    and every run-folder file's name, size and SHA-256 are unchanged.
    > 6. Only verdicts and timings are recorded (DRS-REQ-016).
    >
    > Verification: Test (T-024).
