@@ -109,7 +109,9 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    A **timeline** is a 2D axis system whose X is a `Time_s` channel. The
    layout script records which areas are timelines when it builds them. A
    histogram or any other plot whose X is not time is not a timeline. It uses
-   its own cursor dimension, and it never sets or receives the instant.
+   its own cursor dimension, and it never sets or receives the instant. A DRS
+   worksheet without a timeline, such as DRS Orient, neither reads nor
+   receives the context.
 
 2. **One investigation context, kept by the station.** The context is one
    instant and one X section: the last ones the specialist used on a timeline
@@ -117,16 +119,17 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    with `GlobalDim` only when `ItemInfoGet` says it does not exist.
    - When the cursor changes on a DRS worksheet whose `ActiveArea` is a
      timeline, `OnCursorChanged` stores the cursor's `X1` as the instant.
-   - When the worksheet changes and the old one is a DRS worksheet,
-     `OnActiveSheetChanged` stores the section read with `XBegin` and `XEnd`
-     from its active timeline, or from its first timeline when the active
-     area is not one. A section zoomed by hand therefore travels.
-   - When the new worksheet is a DRS worksheet, the same command sets its
-     cursor's `X1` to the instant and applies the section to each of its
-     timelines with `SetZoom`.
-   - A worksheet without a `drs-review/` tag is never changed, and passing
-     through one keeps the context. DRS Review → DRS DETT → another
-     worksheet → DRS Review shows the instant last used on DRS DETT.
+   - When the worksheet changes and the old one is a DRS worksheet with a
+     timeline, `OnActiveSheetChanged` stores the section read with `XBegin`
+     and `XEnd` from its active timeline, or from its first timeline when the
+     active area is not one. A section zoomed by hand therefore travels.
+   - When the new worksheet is a DRS worksheet with a timeline, the same
+     command checks the context, sets the worksheet cursor's `X1` to the
+     instant and applies the section to each of its timelines with `SetZoom`.
+   - A worksheet without a `drs-review/` tag, or a DRS worksheet without a
+     timeline, is never changed, and passing through one keeps the context.
+     DRS Review → DRS DETT → another worksheet → DRS Review shows the instant
+     last used on DRS DETT.
 
    Copying the cursor straight from the old worksheet, as NI's example does,
    would lose the instant on such a detour. It would also copy a histogram's
@@ -176,23 +179,25 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    > 1. On the laptop, the layout script builds every worksheet of decision 1
    >    from an authorized, converted real run. Each worksheet carries its role
    >    tag. T-015 passes unchanged.
-   > 2. Switching to a DRS worksheet leaves its cursor's `X1` equal to the
-   >    instant last used on a timeline of a DRS worksheet, and each of its
-   >    timelines showing the section read when the last DRS worksheet was
-   >    left, including a section zoomed by hand. The sequence DRS Review → DRS
-   >    DETT (cursor moved) → a worksheet without a DRS tag → DRS Review shows
-   >    the instant set on DRS DETT. A cursor moved on the histogram of DRS
-   >    Orient does not change the instant.
+   > 2. Switching to a DRS worksheet with a timeline leaves its cursor's `X1`
+   >    equal to the instant last used on a timeline of a DRS worksheet, and
+   >    each of its timelines showing the section read when the last DRS
+   >    worksheet with a timeline was left, including a section zoomed by
+   >    hand. The sequence DRS Review → DRS DETT (cursor moved) → a worksheet
+   >    without a DRS tag → DRS Review shows the instant set on DRS DETT. A
+   >    cursor moved on the histogram of DRS Orient does not change the
+   >    instant, and entering or leaving DRS Orient leaves the context and
+   >    DRS Orient's cursor unchanged.
    > 3. A worksheet without a DRS tag, created by the test and holding no
    >    data, keeps its cursor and its areas after every DRS handler has run.
    > 4. E6 is recorded on DRS Review with and without the other worksheets, on
    >    the same real run. With them, the median and the maximum are within the
    >    limit the operator sets for E6.
-   > 5. On the real run, the test sets the context's section to one whose end
-   >    is not after its start, then activates a DRS worksheet. That worksheet
-   >    shows the cause, its cursor and the context are unchanged, and every
-   >    run-folder file's name, size and SHA-256 are unchanged. The same check
-   >    on the synthetic run is regression evidence, not acceptance.
+   > 5. On the real run, with the worksheet without a DRS tag active, the test
+   >    sets the context's section to one whose end is not after its start,
+   >    then activates DRS Review. DRS Review shows the cause; its cursor, its
+   >    sections and the context are unchanged; and every run-folder file's
+   >    name, size and SHA-256 are unchanged.
    > 6. Only verdicts and timings are recorded (DRS-REQ-016).
    >
    > Verification: Test (T-024).
@@ -236,8 +241,8 @@ T-024 must establish these, on the laptop, before Phase 1 is accepted:
   well as on a tab click.
 - Whether the areas of inactive worksheets cost time during a cursor step on
   DRS Review.
-- Which cursor dimension a worksheet cursor's `X1` reports when the worksheet's
-  areas use different dimensions, as DRS Orient's do.
+- Which cursor dimension a worksheet cursor's `X1` reports when the worksheet
+  holds a timeline and a plot on another cursor dimension.
 - What the station's event registrations and the context do after
   `ScriptCmdReset`. The help says only that it deletes global variables.
 
