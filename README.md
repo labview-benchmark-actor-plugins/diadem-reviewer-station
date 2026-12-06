@@ -135,6 +135,53 @@ test time, from `ext-v2.0.1` pinned by its commit, so it needs network access; t
 `experiments/dett-timing/fixtures/` in a folder outside the repository and set `DRS_LBA_FIXTURES` to it; the SHA-256
 checks still apply.
 
+## Open an authorized real run in DIAdem VIEW (Windows laptop)
+
+With Node.js 24+ and 64-bit DIAdem installed, convert a finished, operator-approved
+capture to a station root outside the capture. From the repository in PowerShell:
+
+```powershell
+node .\bin\drs-convert.mjs '<approved capture folder>' --station-root '<station root>'
+```
+
+Keep the returned `tdms` path and its original capture together on the laptop.
+Pass that path explicitly to the launcher; it never generates input data. The
+review opens through `DIAdem.ToCommand` and `ScriptStart` ([`diadem/launch.vbs`](diadem/launch.vbs)).
+It prints `DRS Review opened` only when DIAdem confirms it; otherwise it stops with
+DIAdem's reason. It does not start LabVIEW or record the screen.
+
+```powershell
+.\tools\open-review.ps1 -Tdms '<converted run.tdms>'
+```
+
+If DIAdem is already open, the default is to stop **without contacting it**.
+Only when you are ready to switch to VIEW in your idle DIAdem session, with no
+loaded channels, add `-UseOpenDIAdem` to the same command. The command adds a
+sheet; it does not clear the portal, replace a layout, change a registry setting or
+close DIAdem. A DIAdem started from its icon may already show NI's `EXAMPLE` data;
+that counts as loaded channels, so the launcher refuses until the portal is empty.
+If there is other work open, leave it alone and defer the trial.
+No Python or PyWin32 is needed for this VBScript route.
+
+The entire launch is serialized by a Windows-session mutex, including the
+input variables and the result read. A concurrent launch is refused before
+DIAdem contact. After an abandoned launch, inspect DIAdem before retrying.
+A failed open restores pre-existing root-property values as well as removing
+its additions; any incomplete rollback is reported alongside the original
+failure, not as success.
+
+The live cursor uses `Frames/ShownRow` from the current converter, with no
+backward scan through unwritten packets. An older or incomplete index is
+refused and rolled back. Reconvert the original capture to a **new station
+output** rather than modifying the capture or overwriting previous evidence.
+
+See the [T-015 operator trial](docs/testing/test-plan.md#t-015-operator-trial)
+for the real-data checks and what to report. Host-free tests may still use
+`tools/prepare-review.mjs`; neither that fixture nor the legacy
+`diadem/check-synthetic.vbs` is part of the real-only laptop trial.
+The production `-RunFolder/-StationRoot` entry is tracked separately by
+DRS-REQ-018; this explicit `-Tdms` foundation does not complete it.
+
 ## Documentation
 
 The [wiki](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/wiki) is generated from

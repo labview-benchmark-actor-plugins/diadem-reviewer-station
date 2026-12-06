@@ -197,10 +197,10 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
 - Statement: The review layout shall show the latest written frame at or before the cursor, on the one cursor that every curve, trace and marker area follows.
 - Rationale: The specialist reads frames, curves and trace events at one instant (ADR-0006, ADR-0007).
 - Acceptance Criteria:
-  1. On the laptop, the layout script builds the layout from a converted synthetic run; every axis system's X is `Time_s`, and one cursor step moves every area's cursor.
+  1. On the laptop, the layout script builds the layout from an authorized, converted real run; every axis system's X is `Time_s`, and one cursor step moves every area's cursor.
   2. At a cursor before the first frame, on a frame, between frames, on an unwritten frame and after the last, the picture and its text box show what ADR-0007 specifies.
   3. The delay from a cursor step to the new picture is recorded as the median and maximum of 100 steps.
-  4. Criteria 1 and 2 also pass on one real run; only the verdict and timings are recorded.
+  4. Record each position's verdict using only actual recorded data. A position absent from the authorized capture is not exercised, not passed; it remains outstanding for full acceptance. Only the verdicts and timings are recorded.
 - Verification: Test (T-015).
 
 ### DRS-REQ-016: No capture data in the repository
@@ -254,7 +254,7 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
 - Statement: The Ecosystem Review layout shall show, for each repository of a snapshot, its number of requirements at each normalized status, its API confidence level with its label, and beside that level the conclusion of ALW's `alw-judge` check run.
 - Rationale: The operator and the partners review the ecosystem's requirements and API confidence in one DIAdem sheet (ADR-0018).
 - Acceptance Criteria:
-  1. On the laptop, the layout script builds the "DRS Ecosystem Review" sheet from a converted synthetic snapshot, with one table row per repository showing the counts, the level, the label, the distribution, for `UNKNOWN` the reason, and beside the level the `alw-judge` conclusion: the snapshot's value for a repository with a run, and `none` for a repository without one.
+  1. On the laptop, the layout script builds the "DRS Ecosystem Review" sheet from a converted actual ecosystem snapshot, with one table row per repository showing the counts, the level, the label, the distribution, for `UNKNOWN` the reason, and beside the level the `alw-judge` conclusion: the snapshot's value for a repository with a run, and `none` for a repository without one.
   2. Selecting a repository lists its requirements and its API elements.
   3. The sheet shows the snapshot's scope and build time. No confidence below L4 is shown without `heuristic`.
 - Verification: Test (T-021).
@@ -276,9 +276,9 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
 - Statement: The review layout shall act as the frame correlator of a LabVIEW-launch capture. On one cursor it shall offer every capability of LBA's frame correlator, and the extensions of ADR-0019.
 - Rationale: The operator's acceptance test for the DIAdem adoption (grant G25) is a DIAdem-based LabVIEW frame correlator with extended capabilities (#35). The station already shows the frame at the cursor (DRS-REQ-015); this requirement makes it a full correlator (ADR-0019).
 - Acceptance Criteria:
-  1. On the laptop, for a converted synthetic run with a gap, an unwritten frame, two markers, DETT events of two types and NI I/O Trace calls, each parity capability P1 to P7 of ADR-0019 gives its known answer.
+  1. On the laptop, each parity capability P1 to P7 of ADR-0019 is checked against authorized real capture data and deliberate station-side marker actions. Use actual recorded gaps, unwritten frames, DETT event types and NI I/O Trace calls; do not inject missing cases or rewrite the capture. An unavailable case is not exercised, not passed, and remains outstanding for full acceptance.
   2. On the same run, each extension E1 to E5 and E7 of ADR-0019 gives its known answer.
-  3. On the synthetic run, each E7 command gives its known answer, and no unrevealed name appears in its output or its local log (#35).
+  3. On the real run, each native E7 command gives the answer derived from the recorded data, and no unrevealed name appears in its output or its local log (#35). Synthetic commands against the host-free stub remain separate regression evidence.
   4. The `Frames` group holds the correlation channels of ADR-0019, decision 3. For the synthetic run, each value equals its known answer, and a run without a trace gives the values ADR-0019 names for that case.
   5. The median and maximum delay from a cursor step to the new picture, with E1's text shown, are recorded over 100 steps (E6).
   6. In the operator's acceptance run, on one real LabVIEW-launch capture opened from LBA 3.0.0 (DRS-REQ-018), each of P1 to E7 has a verdict. For E7, Copilot CLI on the laptop answers the fixed task list in #35 using only E7; the redaction check runs on its transcript. Only the verdicts, the timings and the notes are recorded, with no run data (DRS-REQ-016).
