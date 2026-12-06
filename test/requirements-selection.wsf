@@ -1,0 +1,164 @@
+<?xml version="1.0"?>
+<job id="RequirementsSelection">
+  <script language="VBScript" src="../diadem/requirements.vbs"/>
+  <script language="VBScript"><![CDATA[
+Class Channel
+  Public Rows
+  Public Property Get Values(i)
+    Values = Rows(i - 1)
+  End Property
+  Public Property Get Size()
+    Size = UBound(Rows) + 1
+  End Property
+End Class
+
+Class Node
+  Public Root, ChannelGroups, Channels, Properties, Value, Sheet, Areas, Name
+  Public TagTemporary, DisplayObjType, DisplayObj, ActiveRow, Text, Tag
+End Class
+
+Function MakeChannel(rows)
+  Set MakeChannel = New Channel
+  MakeChannel.Rows = rows
+End Function
+
+Function MakeValue(value)
+  Set MakeValue = New Node
+  MakeValue.Value = value
+End Function
+
+Function MakeGroup(name)
+  Dim g, key
+  Set g = New Node
+  Set g.Properties = CreateObject("Scripting.Dictionary")
+  Set g.Channels = CreateObject("Scripting.Dictionary")
+  Set g.Properties("repository") = MakeValue(name)
+  Set g.Properties("level") = MakeValue("L2")
+  For Each key In Array("ReqID", "Status", "Normalized", "TestIDs", "ApiID", "Kind", "Name", "Level", "Label")
+    Set g.Channels(key) = MakeChannel(Array(key & "-" & name))
+  Next
+  Set MakeGroup = g
+End Function
+
+Class Groups
+  Public Members, Summary
+  Public Property Get Count()
+    Count = UBound(Members) + 1
+  End Property
+  Public Default Property Get Item(key)
+    If key = "DRS Requirements Summary" Then
+      Set Item = Summary
+    Else
+      Set Item = Members(key - 1)
+    End If
+  End Property
+End Class
+
+Class Points
+  Public Added, LastPoint
+  Public Function IsIDUsed(id)
+    IsIDUsed = (id = 22000)
+  End Function
+  Public Function Add(caption, id)
+    If IsIDUsed(id) Or id < 1 Or id > 22000 Then Err.Raise 5, "test", "Invalid or occupied menu ID"
+    Added = Added + 1
+    Set LastPoint = New Node
+    LastPoint.Text = caption
+    Set Add = LastPoint
+  End Function
+End Class
+
+Class TestView
+  Public Refreshes, Sheets, Events
+  Public Sub Refresh()
+    Refreshes = Refreshes + 1
+  End Sub
+End Class
+
+Class TestEvents
+  Public OnShowingContextMenu, OnContextMenuPointSelected
+End Class
+
+Sub AddUserCommandToEvent(eventName, command)
+  Select Case eventName
+    Case "View.Events.OnShowingContextMenu"
+      View.Events.OnShowingContextMenu = View.Events.OnShowingContextMenu & "; " & command
+    Case "View.Events.OnContextMenuPointSelected"
+      View.Events.OnContextMenuPointSelected = View.Events.OnContextMenuPointSelected & "; " & command
+    Case Else
+      Err.Raise 1521, "Selection test", "Unexpected event: " & eventName
+  End Select
+End Sub
+
+Sub Check(ok, message)
+  If Not ok Then Err.Raise 1521, "Selection test", message
+End Sub
+
+Dim Data, View, sheet, area, detail, menu, summary, point, foreign, row, name, other
+Set Data = New Node
+Set Data.Root = New Node
+Set Data.Root.ChannelGroups = New Groups
+Set summary = New Node
+Set summary.Properties = CreateObject("Scripting.Dictionary")
+Set summary.Channels = CreateObject("Scripting.Dictionary")
+Set summary.Channels("Repository") = MakeChannel(Array("alpha", "beta"))
+Set Data.Root.ChannelGroups.Summary = summary
+Data.Root.ChannelGroups.Members = Array(MakeGroup("beta"), MakeGroup("alpha"), summary)
+Set View = New TestView
+Set View.Sheets = CreateObject("Scripting.Dictionary")
+Set View.Events = New TestEvents
+View.Events.OnShowingContextMenu = "OtherShowing"
+View.Events.OnContextMenuPointSelected = "OtherSelected"
+Call DrsRequirementsRegisterMenu()
+Call DrsRequirementsRegisterMenu()
+Call Check(View.Events.OnShowingContextMenu = "OtherShowing; DrsRequirementsMenuShowing", "Showing callback registration")
+Call Check(View.Events.OnContextMenuPointSelected = "OtherSelected; DrsRequirementsMenuSelected", "Selected callback registration")
+Set sheet = New Node
+sheet.Name = "DRS Ecosystem Review"
+Set sheet.Areas = CreateObject("Scripting.Dictionary")
+Set detail = New Node
+Set detail.DisplayObj = New Node
+Set sheet.Areas("Selected repository") = detail
+Set area = New Node
+Set area.Sheet = sheet
+area.DisplayObjType = "ChannelTable"
+area.Name = "Repositories"
+Set area.DisplayObj = New Node
+area.DisplayObj.ActiveRow = 1
+Set menu = New Points
+Call DrsRequirementsMenuShowing(area, menu)
+Call Check(IsEmpty(menu.Added), "A lookalike sheet received a DRS menu")
+sheet.TagTemporary = "drs-requirements/snapshot@1"
+For Each row In Array(0, 3)
+  area.DisplayObj.ActiveRow = row
+  Call DrsRequirementsMenuShowing(area, menu)
+Next
+Call Check(IsEmpty(menu.Added), "A non-repository row received a DRS menu")
+
+For Each row In Array(2, 1)
+  name = summary.Channels("Repository").Values(row)
+  other = summary.Channels("Repository").Values(3 - row)
+  area.DisplayObj.ActiveRow = row
+  Call DrsRequirementsMenuShowing(area, menu)
+  Set point = menu.LastPoint
+  Call Check(point.Text = "Show details for " & name, "The menu named the wrong repository")
+  area.DisplayObj.ActiveRow = 3 - row
+  Call DrsRequirementsMenuSelected(area, point)
+  Call Check(InStr(detail.DisplayObj.Text, "ReqID-" & name) > 0, "Missing selected requirement")
+  Call Check(InStr(detail.DisplayObj.Text, "ApiID-" & name) > 0, "Missing selected API element")
+  Call Check(InStr(detail.DisplayObj.Text, other) = 0, "Details from another repository remain")
+Next
+Set foreign = New Node
+foreign.Tag = "another-extension"
+Call DrsRequirementsMenuSelected(area, foreign)
+area.Name = "Other table"
+Call DrsRequirementsMenuShowing(area, menu)
+Call DrsRequirementsMenuSelected(area, point)
+Call Check(menu.Added = 2 And View.Refreshes = 2, "An unrelated table or command changed the review")
+Set Data.Root.Properties = CreateObject("Scripting.Dictionary")
+Call Check(DrsRequirementsUndo(3, Data.Root.Properties, "OtherShowing", "OtherSelected") = "", "Rollback failed")
+Call Check(View.Events.OnShowingContextMenu = "OtherShowing", "Showing callbacks not restored")
+Call Check(View.Events.OnContextMenuPointSelected = "OtherSelected", "Selected callbacks not restored")
+WScript.Echo "Repository selection: beta then alpha; isolated menu and matching requirements/API details (no DIAdem)."
+  ]]></script>
+</job>

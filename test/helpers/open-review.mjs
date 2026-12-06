@@ -8,17 +8,18 @@ import { fileURLToPath } from 'node:url';
 import support from '../../diadem-support.json' with { type: 'json' };
 
 export const entry = fileURLToPath(new URL('../../tools/open-review.ps1', import.meta.url));
+export const requirementsEntry = fileURLToPath(new URL('../../tools/open-requirements.ps1', import.meta.url));
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const stubScript = fileURLToPath(new URL('./diadem-stub.ps1', import.meta.url));
 const mutexScript = fileURLToPath(new URL('./review-mutex.ps1', import.meta.url));
 
 /** Copies the station's runtime files to folder, less `missing` (a repository path); resolves the copy's entry. */
-export async function stationWithout(folder, missing) {
+export async function stationWithout(folder, missing, entryName = 'open-review.ps1') {
   for (const name of ['diadem', 'src', 'tools', 'vendor', 'diadem-support.json', 'diadem-support.schema.json', 'package.json']) {
     await cp(join(repo, name), join(folder, name), { recursive: true });
   }
   await rm(join(folder, ...missing.split('/')));
-  return join(folder, 'tools', 'open-review.ps1');
+  return join(folder, 'tools', entryName);
 }
 
 export const supportedRegistration = Object.freeze({

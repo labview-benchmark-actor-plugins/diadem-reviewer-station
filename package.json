@@ -1,6 +1,6 @@
 {
   "name": "diadem-reviewer-station",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "The DIAdem reviewer station's converter: LBA run folders and their DETT and NI I/O traces to one TDMS file per run.",
   "license": "MIT",

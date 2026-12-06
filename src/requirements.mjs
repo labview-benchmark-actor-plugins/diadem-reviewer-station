@@ -3,7 +3,7 @@ import { open, lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { TextDecoder } from 'node:util';
 import { readBounded } from './bounded-read.mjs';
-import { isWithin, realpathOfExisting, sameFile } from './convert.mjs';
+import { checkStationRoot, isWithin, realpathOfExisting, sameFile } from './convert.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 import { encodeTdms } from './tdms-writer.mjs';
 import { validateRequirementsSnapshot } from './requirements-schema.mjs';
@@ -110,6 +110,7 @@ export async function convertRequirements({
   writeFs = { open, mkdir, rename, rm },
   stagingName,
 }) {
+  await checkStationRoot(stationRoot);
   let bytes;
   try {
     bytes = await readBounded(snapshotPath, REQUIREMENTS_SNAPSHOT_MAX_BYTES, {
@@ -154,6 +155,7 @@ export async function convertRequirements({
   }
   const canonicalRoot = await realpathOfExisting(resolve(stationRoot));
   const checkContainment = async () => {
+    await checkStationRoot(stationRoot);
     const root = await realpathOfExisting(resolve(stationRoot));
     const target = await realpathOfExisting(resolve(directory));
     if (root !== canonicalRoot || !isWithin(target, canonicalRoot)) {

@@ -198,8 +198,30 @@ See the [T-015 operator trial](docs/testing/test-plan.md#t-015-operator-trial)
 for the real-data checks and what to report. Host-free tests may still use
 `tools/prepare-review.mjs`; neither that fixture nor the legacy
 `diadem/check-synthetic.vbs` is part of the real-only laptop trial.
-The tests run `tools/open-review.ps1` against a DIAdem stub on every platform with
-PowerShell (T-018, T-019); the native acceptance of DRS-REQ-018 on the laptop is still outstanding.
+The tests run `tools/open-review.ps1` and `tools/open-requirements.ps1` against a
+DIAdem stub on every platform with PowerShell (T-018, T-019, T-022). Stubbed
+results are not native acceptance; the laptop trials remain separate.
+
+## Open an ecosystem requirements snapshot in DIAdem VIEW
+
+With Node.js 24+ on `PATH` and a supported 64-bit DIAdem installed, LBA can open a
+local `ecosystem-requirements@1` snapshot with the station entry
+(DRS-REQ-020 to DRS-REQ-022, [ADR-0018](docs/architecture/adr/ADR-0018-ecosystem-requirements-review.md)):
+
+```powershell
+powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File '<station>\tools\open-requirements.ps1' -Snapshot '<local snapshot file>' -StationRoot '<station root>'
+```
+
+The station reads only the snapshot and writes the converted TDMS under the
+station root. It uses the same DIAdem session guards and live route as
+`open-review.ps1`, and prints exactly `DRS Requirements opened` only after
+DIAdem reports the Ecosystem Review layout built. T-022's host-free entry tests
+run against a DIAdem stub; the T-021 layout and T-022 native acceptance on the
+laptop are not claimed by those tests.
+
+In **Repositories**, select a cell in the repository's row. Open that cell's
+context menu and choose **Show details for &lt;repository&gt;**. The details pane
+names the repository and lists its requirements and API elements.
 
 ## Documentation
 

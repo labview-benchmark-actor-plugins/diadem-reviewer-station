@@ -58,6 +58,12 @@ test('a refused or failed open leaves the Data Portal and VIEW as they were', { 
   assert.match(output, /a refused run never loads; a failed open leaves the portal and VIEW as they were/);
 });
 
+test('the repository table command shows only the repository named when its menu opened', { skip: process.platform !== 'win32' }, () => {
+  const script = fileURLToPath(new URL('./requirements-selection.wsf', import.meta.url));
+  const output = execFileSync('cscript.exe', ['//nologo', script], { encoding: 'utf8' });
+  assert.match(output, /beta then alpha; isolated menu and matching requirements\/API details/);
+});
+
 // T-015's developer route: -Tdms opens an already converted run.tdms with the same exit codes and success line.
 test('the -Tdms developer route refuses bad input and an open DIAdem, and opens with one line', {
   skip: process.platform !== 'win32' ? 'the -Tdms route takes only a local Windows path' : skipWithoutPowerShell,
