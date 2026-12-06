@@ -87,7 +87,9 @@ export class AgentStore {
     await checkStationRoot(path, this.runDir);
     try {
       const info = await lstat(path);
-      if (info.isSymbolicLink() || (info.isFile() && info.nlink !== 1)) throw new AgentError('unsafe-path');
+      if ((!info.isFile() && !info.isDirectory()) || (info.isFile() && info.nlink !== 1)) {
+        throw new AgentError('unsafe-path');
+      }
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }

@@ -107,6 +107,8 @@ is performed to find the shown frame/E1 window; materializing returned lists has
 
 The input run is read-only. The existing station-root checks run before input access/writes;
 agent/report outputs additionally reject escaping links, final symlinks and hard-linked files.
+Special files, including POSIX FIFOs at log, salt or reveal paths, are refused before opening
+them so a refused path cannot stall subsequent CLI or MCP requests.
 As with the converter, directory checks are path-based: the residual directory-swap race
 of ADR-0008 / DRS#22 is not claimed fixed by this increment. Restrict station-root write access
 to the operator. No permission/ACL changes to other folders or station policies are made.

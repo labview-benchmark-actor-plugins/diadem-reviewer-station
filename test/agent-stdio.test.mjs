@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { after, before, test } from 'node:test';
@@ -8,7 +9,7 @@ import { COMMAND_NAMES, validResult } from '../src/agent-contract.mjs';
 import { Agent } from '../src/agent.mjs';
 import { StubDriver } from '../src/agent-stub.mjs';
 import { main, runCli, runMcp } from '../src/agent-stdio.mjs';
-import { LOG_FILE } from '../src/agent-store.mjs';
+import { LOG_FILE, REVEAL_FILE, SALT_FILE } from '../src/agent-store.mjs';
 import { agentFixture, request, treeDigest } from './helpers/agent-fixture.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -24,9 +25,11 @@ const initialize = rpc(1, 'initialize', {
 const ready = { jsonrpc: '2.0', method: 'notifications/initialized' };
 const jsonl = (values) => values.map((value) => typeof value === 'string' ? value : JSON.stringify(value)).join('\n') + '\n';
 
-function child(argv, text) {
+function child(argv, text, timeout = 0) {
   return new Promise((resolve, reject) => {
-    const process = spawn(globalThis.process.execPath, [join('bin', 'drs-agent.mjs'), ...argv], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const process = spawn(globalThis.process.execPath, [join('bin', 'drs-agent.mjs'), ...argv], {
+      stdio: ['pipe', 'pipe', 'pipe'], timeout,
+    });
     let stdout = '';
     let stderr = '';
     process.on('error', reject);
@@ -37,6 +40,42 @@ function child(argv, text) {
     process.stdin.end(text);
   });
 }
+
+test('T-023 E7: FIFOs at log, salt and reveal paths are refused without stalling either transport',
+  { skip: process.platform === 'win32' }, async (t) => {
+    for (const name of [LOG_FILE, SALT_FILE, REVEAL_FILE]) {
+      await t.test(name, async () => {
+        // Use a native temporary filesystem: a Windows-backed checkout cannot create POSIX FIFOs.
+        const directory = await mkdtemp(join(tmpdir(), 'drs-agent-fifo-'));
+        try {
+          const f = await agentFixture(directory);
+          assert.equal((await f.agent.execute(request('open', f.args))).exitCode, 0);
+          const file = name === SALT_FILE ? join(f.args.stationRoot, name)
+            : join(f.converted.stationRunDir, 'agent', name);
+          await rm(file, { force: true });
+          const made = spawnSync('mkfifo', [file], { encoding: 'utf8' });
+          assert.equal(made.status, 0, made.error?.message ?? made.stderr);
+          const cli = await child([], jsonl([request('open', f.args), request('state')]), 10000);
+          assert.equal(cli.code, 1, 'a FIFO must fail promptly, not require process termination');
+          assert.equal(cli.stderr, '');
+          const replies = cli.stdout.trim().split('\n').map(JSON.parse);
+          assert.equal(replies.length, 2, 'the next request is still processed');
+          assert.ok(replies.every(validResult));
+          assert.equal(replies[0].data.code, 'unsafe-path');
+          const mcp = await child(['--mcp'], jsonl([
+            initialize, ready, rpc(2, 'tools/call', { name: 'open', arguments: f.args }), rpc(3, 'ping'),
+          ]), 10000);
+          assert.equal(mcp.code, 0, 'a refused path must not stall MCP');
+          assert.equal(mcp.stderr, '');
+          const rpcReplies = mcp.stdout.trim().split('\n').map(JSON.parse);
+          assert.equal(rpcReplies[1].result.structuredContent.data.code, 'unsafe-path');
+          assert.deepEqual(rpcReplies[2], { jsonrpc: '2.0', id: 3, result: {} });
+        } finally {
+          await rm(directory, { recursive: true, force: true });
+        }
+      });
+    }
+  });
 
 test('T-023 E7: actual CLI process exposes the command contract as stateful JSONL and returns its worst exit code', async () => {
   const f = await fixture();
