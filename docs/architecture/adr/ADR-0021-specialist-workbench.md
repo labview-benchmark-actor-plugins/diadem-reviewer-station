@@ -177,8 +177,9 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    > between them shall keep the investigation context.
    >
    > 1. On the laptop, the layout script builds every worksheet of decision 1
-   >    from an authorized, converted real run. Each worksheet carries its role
-   >    tag. T-015 passes unchanged.
+   >    that the phase under test and the phases before it deliver
+   >    (decision 7), from an authorized, converted real run. Each worksheet
+   >    carries its role tag. T-015 passes unchanged.
    > 2. Switching to a DRS worksheet with a timeline leaves its cursor's `X1`
    >    equal to the instant last used on a timeline of a DRS worksheet, and
    >    each of its timelines showing the section read when the last DRS
@@ -213,6 +214,13 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
      event on DRS DETT and DRS I/O Trace. It is adopted only if E6 and #48's
      measurement on the same real run are faster and DRS-REQ-015, criterion 1
      still holds. It would amend ADR-0006.
+
+   Each phase is accepted when T-024 passes all six criteria over the
+   worksheets delivered by that phase and the phases before it. Phase 1 is
+   therefore accepted on DRS Review, DRS Orient, DRS DETT and DRS I/O Trace.
+   Criteria 2, 3 and 5 apply to every worksheet delivered with a timeline.
+   DRS-REQ-024 is satisfied only when Phase 3 is accepted. Phase 4 changes
+   no criterion.
 
 ## Consequences
 
