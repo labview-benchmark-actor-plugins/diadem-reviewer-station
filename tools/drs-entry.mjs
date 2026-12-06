@@ -2,9 +2,13 @@
 // stdin and writes one JSON result on stdout, {"code":0,...} or {"code":<n>,"message":"<cause>. <fix hint>"}, and
 // exits with that code. The codes are those of tools/drs-entry.ps1.
 //
-//   {"action":"detect"}                                          the supported DIAdem only (DRS-REQ-019)
-//   {"action":"review","runFolder":<dir>,"stationRoot":<dir>}     the station root, the supported DIAdem, then the
-//                                                                 run converted under the root (DRS-REQ-014)
+//   {"action":"detect"}                                                          the supported DIAdem only (DRS-REQ-019)
+//   {"action":"review","runFolder":<dir>,"stationRoot":<dir>}                     the station root, the supported
+//                                                                                 DIAdem, then the run converted
+//                                                                                 under the root (DRS-REQ-014)
+//   {"action":"requirements","snapshotPath":<file>,"stationRoot":<dir>}           the station root, supported
+//                                                                                 DIAdem, then the snapshot
+//                                                                                 converted under the root
 //
 // Nothing is written before the station root and the DIAdem release are accepted. The DIAdem check reads the 64-bit
 // registration only; it never starts DIAdem or inspects its license. DRS_DIADEM_STUB (tests only) names a folder
@@ -101,6 +105,36 @@ async function review({ runFolder, stationRoot }) {
   }
 }
 
+async function requirements({ snapshotPath, stationRoot }) {
+  const [{ stat }, path, { checkStationRoot }, { convertRequirements }] = await Promise.all([
+    import('node:fs/promises'), import('node:path'), import('../src/convert.mjs'), import('../src/requirements.mjs'),
+  ]);
+  const { isAbsolute, resolve } = path;
+  const isLocalAbsolute = (value) => typeof value === 'string'
+    && isAbsolute(value)
+    && (process.platform !== 'win32' || /^[A-Za-z]:[\\/]/.test(value));
+  if (!isLocalAbsolute(snapshotPath) || !isLocalAbsolute(stationRoot)) {
+    return failure(CODE.arguments, 'Give -Snapshot and -StationRoot as absolute local paths. Nothing was written and DIAdem was not contacted.');
+  }
+  try {
+    await checkStationRoot(stationRoot);
+    const root = await stat(stationRoot).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+    if (root !== null && !root.isDirectory()) {
+      return failure(CODE.stationRoot, `Station root refused: ${stationRoot} is not a folder. Choose a folder outside every LBA run folder; nothing was written.`);
+    }
+  } catch (error) {
+    return failure(CODE.stationRoot, `Station root refused: ${clause(error.message)}. Choose a station root outside every LBA run folder; nothing was written.`);
+  }
+  const refusal = await checkDIAdem();
+  if (refusal !== null) return refusal;
+  try {
+    const result = await convertRequirements({ snapshotPath: resolve(snapshotPath), stationRoot: resolve(stationRoot) });
+    return { code: 0, tdms: result.tdmsPath };
+  } catch (error) {
+    return failure(CODE.conversion, `The snapshot was not converted: ${clause(error.message)}. Select a valid ecosystem-requirements@1 snapshot and check the station root; DIAdem was not contacted.`);
+  }
+}
+
 async function main() {
   const version = process.versions.node;
   if (!(Number(version.split('.')[0]) >= MINIMUM_NODE)) {
@@ -115,7 +149,8 @@ async function main() {
   try {
     if (request?.action === 'detect') return (await checkDIAdem()) ?? { code: 0 };
     if (request?.action === 'review') return await review(request);
-    return failure(CODE.station, 'The station entry received an unknown request. Run tools/open-review.ps1 rather than this file.');
+    if (request?.action === 'requirements') return await requirements(request);
+    return failure(CODE.station, 'The station entry received an unknown request. Run a tools/open-*.ps1 entry rather than this file.');
   } catch (error) {
     return failure(CODE.station, `The station failed unexpectedly: ${clause(error?.message)}. Reinstall the pinned station release and retry.`);
   }

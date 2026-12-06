@@ -28,3 +28,20 @@ Sub DrsLaunchOpen()
     DrsLaunchResult = "error: " & Err.Description
   End If
 End Sub
+
+Sub DrsLaunchOpenRequirements()
+  Dim fso, folder, library
+  Set fso = CreateObject("Scripting.FileSystemObject")
+  folder = CurrentScriptPath
+  If LCase(Right(folder, 4)) = ".vbs" Then folder = fso.GetParentFolderName(folder)
+  library = fso.BuildPath(folder, "requirements.vbs")
+  On Error Resume Next
+  If Not ScriptCmdIsLoaded(library) Then Call ScriptCmdAdd(library, "temporary")
+  If Err.Number = 0 And CStr(DrsLaunchFresh) = "1" Then Call Data.Root.Clear()
+  If Err.Number = 0 Then Call DrsOpenRequirements(DrsLaunchTdms)
+  If Err.Number = 0 Then
+    DrsLaunchResult = "opened"
+  Else
+    DrsLaunchResult = "error: " & Err.Description
+  End If
+End Sub

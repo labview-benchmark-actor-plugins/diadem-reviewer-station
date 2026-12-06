@@ -165,9 +165,10 @@ function Set-DrsVariable($Automation, [string] $Name, [string] $Value) {
 
 # Returns the full path of diadem/launch.vbs once it and diadem/review.vbs, which it loads with ScriptCmdAdd, are
 # both installed; otherwise refuses the incomplete station (code 1) before DIAdem is contacted.
-function Get-DrsLaunchScript {
+function Get-DrsLaunchScript([string] $Layout = 'review') {
     $folder = Join-Path (Split-Path -Parent $PSScriptRoot) 'diadem'
-    foreach ($name in 'launch.vbs', 'review.vbs') {
+    $layoutScript = if ($Layout -eq 'requirements') { 'requirements.vbs' } else { 'review.vbs' }
+    foreach ($name in 'launch.vbs', $layoutScript) {
         if (-not (Test-Path -LiteralPath (Join-Path $folder $name) -PathType Leaf)) {
             Stop-DrsEntry $DrsExit.Station "The station is incomplete: diadem/$name is missing. Reinstall the pinned station release."
         }
@@ -181,8 +182,10 @@ function Get-DrsLaunchScript {
 # DIAdem open, DIAdem.ToCommand starts one that stays hidden and holds only what DIAdem loads at startup, such as
 # its example data; the entry shows it and diadem/launch.vbs empties its Data Portal (DrsLaunchFresh) while it is
 # still the only DIAdem.
-function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
-    $launch = Get-DrsLaunchScript
+function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem, [string] $Layout = 'review') {
+    $layoutName = if ($Layout -eq 'requirements') { 'requirements review' } else { 'review' }
+    $openProcedure = if ($Layout -eq 'requirements') { 'DrsLaunchOpenRequirements' } else { 'DrsLaunchOpen' }
+    $launch = Get-DrsLaunchScript $Layout
     if (-not (Test-DrsAutomationRegistered)) {
         Stop-DrsEntry $DrsExit.Unregistered 'DIAdem automation (DIAdem.ToCommand) is not registered for this PowerShell. Repair the 64-bit DIAdem installation and run 64-bit Windows PowerShell.'
     }
@@ -227,7 +230,7 @@ function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
             Set-DrsVariable $diadem 'DrsLaunchTdms' $Tdms
             Set-DrsVariable $diadem 'DrsLaunchFresh' $(if ($fresh) { '1' } else { '0' })
             Set-DrsVariable $diadem 'DrsLaunchResult' 'pending'
-            Invoke-DrsCommand $diadem ('ScriptStart("{0}", "DrsLaunchOpen")' -f $launch)
+            Invoke-DrsCommand $diadem ('ScriptStart("{0}", "{1}")' -f $launch, $openProcedure)
             $result = $null
             if ($diadem.VariantVarGet('DrsLaunchResult', [ref] $result) -ne 1) { $result = 'unreadable' }
         } catch {
@@ -241,15 +244,15 @@ function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
         $result = [string] $result
         if ($result -like 'error: *') {
             $cause = Format-DrsLine $result.Substring(7)
-            # diadem/review.vbs marks the refusals of a session that cannot take the review; they carry their own fix hint.
+            # The layout script marks session refusals; they carry their own fix hint.
             $marker = $cause.IndexOf($DrsSessionMarker, [StringComparison]::Ordinal)
             if ($marker -ge 0) {
-                Stop-DrsEntry $DrsExit.Session "DIAdem did not open the review: $($cause.Substring($marker + $DrsSessionMarker.Length).Trim())"
+                Stop-DrsEntry $DrsExit.Session "DIAdem did not open the $layoutName`: $($cause.Substring($marker + $DrsSessionMarker.Length).Trim())"
             }
-            Stop-DrsEntry $DrsExit.NotConfirmed (Join-DrsCause 'DIAdem did not open the review' $cause 'See the DIAdem window for details; existing data was not cleared.')
+            Stop-DrsEntry $DrsExit.NotConfirmed (Join-DrsCause "DIAdem did not open the $layoutName" $cause 'See the DIAdem window for details; existing data was not cleared.')
         }
         if ($result -ne 'opened') {
-            Stop-DrsEntry $DrsExit.NotConfirmed "DIAdem did not confirm the review (DrsLaunchResult: $result). See the DIAdem window; existing data was not cleared."
+            Stop-DrsEntry $DrsExit.NotConfirmed "DIAdem did not confirm the $layoutName (DrsLaunchResult: $result). See the DIAdem window; existing data was not cleared."
         }
     } finally {
         if ($ownsMutex) { $mutex.ReleaseMutex() }

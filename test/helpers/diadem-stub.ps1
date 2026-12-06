@@ -74,7 +74,7 @@ function New-DrsAutomation {
     Add-Member -InputObject $automation -MemberType ScriptMethod -Name CmdExecuteSync -Value {
         param([string] $Command)
         Write-DrsStubCall "command $(Get-DrsStubMutexState) keep=$($this.bDontCloseApplication) $Command"
-        if ($Command -like '*"DrsLaunchOpen")') {
+        if ($Command -like '*"DrsLaunchOpen")' -or $Command -like '*"DrsLaunchOpenRequirements")') {
             switch ($this.Scenario) {
                 'opened' { $this.Variables['DrsLaunchResult'] = 'opened' }
                 'portal' { $this.Variables['DrsLaunchResult'] = 'error: [DRS-SESSION] Data Portal is not empty. Use an empty review session; DRS will not clear your data.' }

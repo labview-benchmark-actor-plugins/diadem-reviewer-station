@@ -8,6 +8,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { REQUIREMENTS_SNAPSHOT_MAX_BYTES, convertRequirements } from '../src/requirements.mjs';
 import { ConvertRefusal } from '../src/refusal.mjs';
+import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { verifyApproval } from './helpers/approvals.mjs';
 import { readTdms } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -136,6 +137,16 @@ for (const name of ['public.json', 'local-private-unread.json']) {
     await verifyApproval(t, `requirements-${name.slice(0, -'.json'.length)}`, tdms);
   });
 }
+
+test('refuses a requirements station root inside an LBA run before writing', async () => {
+  const { runDir } = await writeSyntheticRun(join(work.dir, 'requirements-root-in-run'));
+  const stationRoot = join(runDir, 'station');
+  const before = readdirSync(runDir).sort();
+  await assert.rejects(convertRequirements({ snapshotPath: fixture('public.json'), stationRoot }),
+    (error) => error instanceof ConvertRefusal && error.code === 'root-in-run');
+  assert.deepEqual(readdirSync(runDir).sort(), before);
+  assert.equal(existsSync(stationRoot), false);
+});
 
 for (const [label, change, path] of [
   ['high surrogate', (snapshot) => { snapshot.members[0].rows[0].status = 'Rea\ud800dy'; }, '$.members[0].rows[0].status'],
