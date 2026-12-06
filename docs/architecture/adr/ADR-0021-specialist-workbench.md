@@ -150,6 +150,11 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    takes the earlier row's other-side value: no row lies between that row
    and the position, so every lookup with `<=` selects the same rows as the
    position did, and a round trip returns the cursor onto that earlier row.
+   A section converts both its endpoints by this rule. If its converted end
+   is then not after its converted begin, which a section narrower than one
+   rounding step can cause, the end takes the next representable value
+   after the begin, so a zoomed section never collapses and always passes
+   decision 4's check.
    A round trip
    therefore returns a frame's exact
    `Time_s`, which DRS Review's frame lookup compares with `<=`
@@ -270,7 +275,9 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    axis only by rounding and have adjacent context-side values, a
    >    cursor strictly between the two rows returns from the same round
    >    trip onto the earlier row, and both runs show the same frames as
-   >    before the round trip. A
+   >    before the round trip. A context section whose two endpoints lie
+   >    strictly between those two rows returns from the same round trip
+   >    with its end after its begin, and no worksheet shows a cause. A
    >    cursor moved on the histogram of
    >    DRS Orient does not change the instant, and entering or leaving DRS
    >    Orient leaves the context and DRS Orient's cursor unchanged.
