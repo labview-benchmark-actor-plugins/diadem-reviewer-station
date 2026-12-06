@@ -112,8 +112,12 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    with a timeline its offset `o` in seconds between its timelines' X and
    the `Time_s` of the run open on DRS Review. All timelines of one
    worksheet share one `o`, because the worksheet has one cursor: `o` is 0
-   for `Time_s`. On DRS Compare's aligned axis, `o` is the reviewed run's
-   `Time_s` less the aligned X of the same sample of that run. The second
+   for `Time_s`. DRS Compare's aligned time channel of each run is that
+   run's `Time_s` less its anchor instant (ADR-0009, decision 2), so every
+   run's anchor is at X = 0. On that axis, `o` is the reviewed run's
+   `Time_s` less the aligned X of the same sample of that run, which is the
+   reviewed run's anchor instant. Runs aligned by cross-correlation instead
+   leave the reviewed run unshifted, so there `o` is 0. The second
    run's own shift onto the aligned axis is only its frame lookup (below) and
    never enters `o` or the context, so the same aligned X always maps to the
    same instant. The context's instant and section are
@@ -214,7 +218,8 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    W (cursor moved) → a worksheet without a DRS tag → DRS Review shows
    >    the instant set on W, and the reverse sequence, with the cursor moved
    >    on DRS Review, leaves W's `X1` at that instant less W's `o`. On DRS
-   >    Compare this runs with `o` not 0. A cursor moved on the histogram of
+   >    Compare this runs on runs aligned on an anchor after the reviewed
+   >    run's start, so `o` is not 0. A cursor moved on the histogram of
    >    DRS Orient does not change the instant, and entering or leaving DRS
    >    Orient leaves the context and DRS Orient's cursor unchanged.
    > 3. A worksheet without a DRS tag, created by the test and holding no
@@ -222,12 +227,12 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    > 4. E6 is recorded on DRS Review with and without the other worksheets, on
    >    the same real run. With them, the median and the maximum are within the
    >    limit the operator sets for E6.
-   > 5. On the real run, with the worksheet without a DRS tag active, the test
-   >    sets the context's section to one whose end is not after its start,
-   >    then activates each delivered DRS worksheet with a timeline in turn,
-   >    returning to that worksheet without a DRS tag before each. Each shows
-   >    the cause; its cursor, its sections and the context are unchanged;
-   >    and every run-folder file's name, size and SHA-256 are unchanged.
+   > 5. On the real run, for each delivered DRS worksheet with a timeline in
+   >    turn, the test activates the worksheet without a DRS tag, sets the
+   >    context's section to one whose end is not after its start, and
+   >    activates that DRS worksheet. Each shows the cause; its cursor, its
+   >    sections and the context are unchanged; and every run-folder file's
+   >    name, size and SHA-256 are unchanged.
    > 6. Only verdicts and timings are recorded (DRS-REQ-016).
    >
    > Verification: Test (T-024).
