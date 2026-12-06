@@ -8,7 +8,7 @@ import { correlate } from './correlate.mjs';
 import { readBounded } from './bounded-read.mjs';
 import { readTdms, TdmsReadError, tdmsTimeToUnixNs } from './tdms-reader.mjs';
 import { CURVE_CHANNELS, MIB } from './uniform.mjs';
-import { AgentError } from './agent-contract.mjs';
+import { AgentError, validInstant } from './agent-contract.mjs';
 
 const INDEX_NAMES = ['ShownRow', 'PrevWrittenRow', 'NextWrittenRow', 'Gap',
   'DettCount', 'VisaCount', 'MarkerCount', 'FirstDettRow', 'FirstVisaRow', 'FirstMarkerRow'];
@@ -93,7 +93,7 @@ export class StubDriver {
         }
       }
       for (let i = 0; i < times.length; i += 1) {
-        if (!Number.isFinite(times[i]) || Math.abs(times[i]) >= 86400 || (i && times[i] < times[i - 1])
+        if (!validInstant(times[i]) || (i && times[i] < times[i - 1])
             || typeof instants[i]?.seconds !== 'bigint'
             || times[i] !== Number(tdmsTimeToUnixNs(instants[i]) - this.t0Ns) / 1e9) throw new AgentError('tdms-invalid');
       }

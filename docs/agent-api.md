@@ -49,8 +49,9 @@ Failed opens preserve the previously opened session. Failed steps preserve the c
 ## Commands
 
 All arguments are objects; unknown properties are refused. Instants are finite seconds relative
-to `capture.json` `startMs`, within ±86,400 seconds; a converted input must span less than
-24 hours on either side of that origin. Rows are 1-based; `ShownRow: 0` means no causal picture.
+to `capture.json` `startMs`, within ±86,400 seconds, endpoints included. Converted input
+uses the same schema bounds, so endpoint markers remain valid after reconversion and
+reopening; rows beyond either bound are refused. Rows are 1-based; `ShownRow: 0` means no causal picture.
 Selectors accept an exact raw id/VI or its station HMAC from a previous result. Ambiguous marker
 selectors are refused; labels are never selectors.
 

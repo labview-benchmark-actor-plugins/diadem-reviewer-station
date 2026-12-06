@@ -18,6 +18,7 @@ assertSupportedSchema(schema);
 
 export const validCommand = (request) => validateSchema(request, schema) === null;
 export const validResult = (result) => validateSchema(result, schema.$defs.result, schema) === null;
+export const validInstant = (value) => validateSchema(value, schema.$defs.instant, schema) === null;
 
 export function inputSchema(command) {
   return { ...schema.$defs[command], $defs: { instant: schema.$defs.instant, selector: schema.$defs.selector } };

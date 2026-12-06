@@ -10,7 +10,7 @@ import { StubDriver } from '../src/agent-stub.mjs';
 import { commandSchema, inputSchema, validCommand, validResult } from '../src/agent-contract.mjs';
 import { validateSchema } from '../src/json-schema.mjs';
 import { encodeTdms } from '../src/tdms-writer.mjs';
-import { convertRun, injectedDettSource, injectedVisaSource, readStationMarkers } from '../src/convert.mjs';
+import { addStationMarker, convertRun, injectedDettSource, injectedVisaSource, readStationMarkers } from '../src/convert.mjs';
 import { syntheticDettTrace, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { agentFixture, LABELS, request, TEST_SALT, treeDigest } from './helpers/agent-fixture.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -42,6 +42,7 @@ test('T-023 E7: schema and shared dispatcher reject malformed commands without e
     null, [], {}, request('invented secret command'), request('state', { 'Invented VI 1.vi': true }),
     request('cursor.set', {}), request('cursor.set', { instantS: 0, markerId: 'fixture-start' }),
     request('cursor.set', { instantS: NaN }), request('cursor.set', { instantS: Infinity }),
+    request('cursor.set', { instantS: -86400.000000001 }), request('cursor.set', { instantS: 86400.000000001 }),
     request('cursor.step', { by: 'dett', direction: 'next' }),
     request('cursor.step', { by: 'frame', direction: 'next', vi: 'Invented VI 1.vi' }),
     request('cursor.step', { by: 'visa', direction: 'next', minimumDurationS: -1 }),
@@ -258,6 +259,29 @@ test('T-023 E7: station-only marker add/remove refreshes E1 and leaves capture a
   assert.equal((await ok(new Agent(), 'open', { ...f.args, instantS: 0.2 })).state.E1.markerCount, 2, 'new process remerges the station sidecar');
   assert.deepEqual(await readFile(f.converted.tdmsPath), tdms, 'stub does not pretend to reconvert/render');
   assert.deepEqual(await treeDigest(f.run.runDir), before);
+});
+
+test('T-023 E7: markers at both accepted time endpoints survive conversion and reopening', async () => {
+  for (const instantS of [-86400, 86400]) {
+    const f = await fixture();
+    const before = await treeDigest(f.run.runDir);
+    await ok(f.agent, 'open', { ...f.args, instantS });
+    const added = await ok(f.agent, 'marker.add', { label: 'invented endpoint marker' });
+    assert.equal(added.marker.instantS, instantS);
+    assert.equal((await readStationMarkers(f.converted.stationRunDir))[0].instantMs, instantS * 1000);
+    await convertRun(f.args);
+    const reopened = await ok(new Agent(), 'open', { ...f.args, markerId: added.marker.id });
+    assert.equal(reopened.state.instantS, instantS);
+    assert.ok(reopened.state.markers.some(marker => marker.id === added.marker.id && marker.instantS === instantS));
+    await addStationMarker({
+      ...f.args, instantMs: instantS * 1000 + Math.sign(instantS), id: 'outside-range', label: 'invented outside-range marker',
+    });
+    await convertRun(f.args);
+    const outside = await new Agent().execute(request('open', f.args));
+    assert.equal(outside.exitCode, 1);
+    assert.equal(outside.data.code, 'tdms-invalid', 'converted rows beyond the command bounds remain refused');
+    assert.deepEqual(await treeDigest(f.run.runDir), before);
+  }
 });
 
 test('T-023 E7: reports are redacted stub JSON evidence, clip is inclusive and includes every written tie', async () => {
