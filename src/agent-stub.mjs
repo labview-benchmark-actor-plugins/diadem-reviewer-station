@@ -145,15 +145,17 @@ export class StubDriver {
   }
 
   async cursorSet({ instantS, markerId }) {
-    if (markerId !== undefined) await this.refreshMarkers();
-    this.instantS = markerId === undefined ? instantS : this.marker(markerId).instantS;
+    await this.refreshMarkers();
+    const target = markerId === undefined ? instantS : this.marker(markerId).instantS;
+    const state = this.stateAt(target);
+    this.instantS = target;
     this.selection = null;
-    return { state: await this.state() };
+    return { state };
   }
 
   async cursorStep(args) {
     const { by, direction } = args;
-    if (by === 'marker') await this.refreshMarkers();
+    await this.refreshMarkers();
     const times = this.values('Frames', 'Time_s');
     const packet = upperBound(times, this.instantS) - 1;
     let row;
@@ -191,9 +193,10 @@ export class StubDriver {
       instantS = chosen?.instantS;
     }
     if (!row) throw new AgentError('step-boundary');
+    const state = this.stateAt(instantS);
     this.instantS = instantS;
     this.selection = { key, by, index };
-    return { selection: { by, row, instantS }, state: await this.state() };
+    return { selection: { by, row, instantS }, state };
   }
 
   frame(row, instantS) {

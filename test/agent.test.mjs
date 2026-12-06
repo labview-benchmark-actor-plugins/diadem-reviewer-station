@@ -155,6 +155,37 @@ test('T-023 E7: repeated filtered steps reuse their index across cursor seeks', 
     'each event is filtered only once, not once per step or cursor seek');
 });
 
+test('T-023 E7: failed cursor changes leave position and tied selection available for retry', async () => {
+  const f = await fixture();
+  await ok(f.agent, 'open', { ...f.args, instantS: 0.1 });
+  await ok(f.agent, 'marker.add', { label: 'marker sidecar for failed navigation' });
+  const sidecar = join(f.converted.stationRunDir, 'markers.station.json');
+  const original = await readFile(sidecar);
+  const filter = { by: 'dett', direction: 'next', eventType: 26 };
+  const cases = [
+    ['cursor.set', { instantS: 0.6 }],
+    ['cursor.set', { markerId: 'fixture-end' }],
+    ['cursor.step', { by: 'frame', direction: 'next' }],
+    ['cursor.step', filter],
+    ['cursor.step', { by: 'visa', direction: 'next', minimumDurationS: 0.001 }],
+    ['cursor.step', { by: 'gap', direction: 'next' }],
+    ['cursor.step', { by: 'marker', direction: 'next' }],
+  ];
+  for (const [command, args] of cases) {
+    await ok(f.agent, 'cursor.set', { instantS: 0.1 });
+    assert.equal((await ok(f.agent, 'cursor.step', filter)).selection.row, 4);
+    const before = await ok(f.agent, 'state');
+    await writeFile(sidecar, 'invalid JSON');
+    const failed = await f.agent.execute(request(command, args));
+    assert.equal(failed.exitCode, 1, `${command} ${JSON.stringify(args)}`);
+    assert.equal(failed.logged, true);
+    await writeFile(sidecar, original);
+    assert.deepEqual(await ok(f.agent, 'state'), before, 'failed navigation must not move the cursor');
+    assert.equal((await ok(f.agent, 'cursor.step', filter)).selection.row, 5,
+      'a retry must not skip the next tied event or reset its selection');
+  }
+});
+
 test('T-023 E7: open sessions see each other\'s marker edits and invalidate tied selections', async () => {
   const f = await fixture();
   const other = new Agent();

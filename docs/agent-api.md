@@ -77,6 +77,9 @@ Stepping:
   The stub caches one filtered index per step kind, replacing it when that kind's filter
   changes. A first lookup uses binary search; repeated steps advance directly through the
   index, without rescanning the trace or recalculating every VI HMAC.
+- Cursor changes refresh markers and construct the next state before committing the position
+  or tied-row selection. A malformed/unreadable marker sidecar cannot turn a failed move into
+  a skipped target on retry. Successful marker refreshes still invalidate stale marker selections.
 
 State:
 
