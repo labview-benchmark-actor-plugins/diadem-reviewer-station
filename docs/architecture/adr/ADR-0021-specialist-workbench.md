@@ -119,17 +119,25 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    reviewed run's anchor instant. Runs aligned by cross-correlation instead
    leave the reviewed run unshifted, so there `o` is 0. The second
    run's own shift onto the aligned axis is only its frame lookup (below) and
-   never enters `o` or the context, so the same aligned X always maps to the
-   same instant. The context's instant and section are
+   never enters `o`; its rows enter the conversion below only as fixed
+   boundaries, so the same aligned X always maps to the same instant. The
+   context's instant and section are
    always in that run's `Time_s`. Applying the context to a worksheet
    subtracts `o` from the instant and from both section endpoints, and
    storing from it adds `o` back, so DRS Compare's aligned plots take part in
    the transfer. That sum is rounded, and cursors are free (`arbitrary`
    mode, `diadem/review.vbs`) and may sit anywhere, not only on a sample, so
    every conversion through `o` or an anchor preserves order instead of
-   trusting the sum. The rows of every group of the run converted into
-   have known values on both sides: their `Time_s` and, on an aligned axis,
-   their aligned X. A position exactly on a row's value takes that row's
+   trusting the sum. Each conversion uses rows whose values on both sides
+   are known. Between a run's `Time_s` and its aligned X, they are the rows
+   of every group of that run. Between the context and DRS Compare's
+   aligned X, they are the rows of both runs: each of the reviewed run's
+   rows has its `Time_s` and its aligned X, and each of the second run's
+   rows has its aligned X and, as its context-side value, its aligned X
+   plus `o`, moved to the nearest representable value that keeps every row
+   in the same order on both sides. Where rows of both runs share one
+   aligned X, the reviewed run's `Time_s` is that row's context-side value.
+   A position exactly on a row's value takes that row's
    own value on the other side. Any other position takes the converted
    sum, kept strictly between the other-side values of the two rows that
    bracket it (the nearest representable value inside, if rounding put the
@@ -138,9 +146,11 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    after the last row's other-side value in the same way. A round trip
    therefore returns a frame's exact
    `Time_s`, which DRS Review's frame lookup compares with `<=`
-   (`diadem/review.vbs`), and a cursor before a row, however close, stays
-   before it, so DRS Review shows the same frame as the worksheet the
-   cursor was moved on. `Time_s` itself is never rewritten. A
+   (`diadem/review.vbs`), and on DRS Compare the exact aligned X of a
+   frame of the second run. A cursor before a row of either run, however
+   close, stays before it, so DRS Review and DRS Compare show the same
+   frames as the worksheet the cursor was moved on. `Time_s` itself is
+   never rewritten. A
    histogram or any other plot whose X is not time is not a timeline. It uses
    its own cursor dimension, and it never sets or receives the instant. A DRS
    worksheet without a timeline, such as DRS Orient, neither reads nor
@@ -242,6 +252,11 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    that is on no row: DRS Review then shows the frame before that frame
    >    in both cases. A cursor 0.5 ns before the reviewed run's first row
    >    leaves DRS Review with no written frame at or before the cursor. A
+   >    round trip DRS Compare → DRS Review → DRS Compare with the cursor
+   >    exactly on a frame of the second run whose aligned X is on no row of
+   >    the reviewed run, with anchors whose sum with that aligned X is not
+   >    exact, returns DRS Compare's `X1` to that aligned X exactly, and DRS
+   >    Compare then shows that frame of the second run, not the one before. A
    >    cursor moved on the histogram of
    >    DRS Orient does not change the instant, and entering or leaving DRS
    >    Orient leaves the context and DRS Orient's cursor unchanged.
