@@ -520,6 +520,12 @@ function checkStationMarker(m, where) {
  */
 export async function readStationMarkers(stationRunDir) {
   const path = join(stationRunDir, STATION_MARKERS_FILE);
+  try {
+    if (!(await stat(path)).isFile()) refuse('bad-input', `${path} is not a regular file`);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
   const textValue = await readText(path);
   if (textValue === null) return null;
   const sidecar = parseJson(textValue, path);

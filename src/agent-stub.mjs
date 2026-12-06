@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import {
   addStationMarker, readStationMarkers, removeStationMarker, RUN_FILE, RUN_SCHEMA, STATION_MARKER_KIND,
@@ -48,7 +49,9 @@ export class StubDriver {
 
   async open(args, context) {
     this.context = context;
-    const bytes = await readBounded(join(context.stationRunDir, RUN_FILE), 256 * MIB, {
+    const path = join(context.stationRunDir, RUN_FILE);
+    if (!(await stat(path)).isFile()) throw new AgentError('tdms-invalid');
+    const bytes = await readBounded(path, 256 * MIB, {
       tooLarge: () => new AgentError('tdms-invalid'),
     });
     try {
