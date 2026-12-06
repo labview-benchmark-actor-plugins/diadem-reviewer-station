@@ -125,13 +125,16 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    subtracts `o` from the instant and from both section endpoints, and
    storing from it adds `o` back, so DRS Compare's aligned plots take part in
    the transfer. Because that sum is rounded, a converted time that lands
-   within 1 ns of a sample of the run it is converted into takes that
+   within 0.25 ns of a sample of the run it is converted into takes that
    sample's own `Time_s` (or aligned X) instead. Every conversion through
    `o` or an anchor does this, so a round trip returns the exact boundary
    that DRS Review's frame lookup compares with `<=` (`diadem/review.vbs`).
-   1 ns is far above the rounding error of one sum at a run's length and far
-   below any timestamp's resolution, so no cursor genuinely before a sample
-   moves onto it. `Time_s` itself is never rewritten. A
+   Instants are whole nanoseconds (ADR-0004, decision 3) and equal instants
+   have identical `Time_s` (ADR-0019, decision 3), so at most one sample is
+   ever that close. 0.25 ns is far above the rounding error of a round trip
+   at a run's length and below half the 1 ns spacing of instants, so no
+   cursor on or before another sample moves onto a later one. `Time_s`
+   itself is never rewritten. A
    histogram or any other plot whose X is not time is not a timeline. It uses
    its own cursor dimension, and it never sets or receives the instant. A DRS
    worksheet without a timeline, such as DRS Orient, neither reads nor
@@ -228,7 +231,9 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    Compare this runs on runs aligned on an anchor after the reviewed
    >    run's start, so `o` is not 0, and includes round trips that put the
    >    cursor exactly on a frame's `Time_s`: DRS Review then shows that
-   >    frame, not the one before. A cursor moved on the histogram of
+   >    frame, not the one before. It also puts the cursor on a station
+   >    marker 1 ns before a frame: DRS Review then shows the frame before
+   >    that one. A cursor moved on the histogram of
    >    DRS Orient does not change the instant, and entering or leaving DRS
    >    Orient leaves the context and DRS Orient's cursor unchanged.
    > 3. A worksheet without a DRS tag, created by the test and holding no
