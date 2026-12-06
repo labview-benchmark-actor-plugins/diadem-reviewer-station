@@ -68,6 +68,10 @@ It is text, so it diffs, and it carries no data.
   area only while the value ranges match (`GenView/genview/VIEW_Cursor.htm`),
   so the script gives every area the same X range and offers one command that
   zooms all areas to the same span.
+- A DETT or VISA trace with more than 1,000 events still plots every event as a
+  spike, but omits the extra square symbols and displays at most 25 labels
+  per curve. All event labels remain available in the channel table. Short
+  traces and station markers retain their per-point labels and symbols.
 - The script must be checked on the laptop, because DIAdem runs only there
   (ADR-0013).
 
