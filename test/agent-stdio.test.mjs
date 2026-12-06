@@ -44,9 +44,10 @@ function child(argv, text, timeout = 0) {
 
 test('T-023 E7: FIFOs at station input and output paths are refused without stalling either transport',
   { skip: process.platform === 'win32' }, async (t) => {
+    const markerLock = `${STATION_MARKERS_FILE}.lock`;
     for (const [name, code] of [
       [LOG_FILE, 'unsafe-path'], [SALT_FILE, 'unsafe-path'], [REVEAL_FILE, 'unsafe-path'],
-      [RUN_FILE, 'tdms-invalid'], [STATION_MARKERS_FILE, 'bad-input'],
+      [RUN_FILE, 'tdms-invalid'], [STATION_MARKERS_FILE, 'bad-input'], [markerLock, 'busy'],
     ]) {
       await t.test(name, async () => {
         // Use a native temporary filesystem: a Windows-backed checkout cannot create POSIX FIFOs.
@@ -54,27 +55,46 @@ test('T-023 E7: FIFOs at station input and output paths are refused without stal
         try {
           const f = await agentFixture(directory);
           assert.equal((await f.agent.execute(request('open', f.args))).exitCode, 0);
+          const lockCase = name === markerLock;
+          const commands = [request('open', f.args)];
+          if (lockCase) {
+            const added = await f.agent.execute(request('marker.add', { label: 'invented FIFO fixture marker' }));
+            assert.equal(added.exitCode, 0);
+            commands.push(request('marker.add', { label: 'blocked by FIFO lock' }),
+              request('marker.remove', { id: added.data.marker.id }));
+          }
+          commands.push(request('state'));
+          const expected = lockCase ? [0, 1, 1, 0] : [1, 1];
+          const refused = lockCase ? [1, 2] : [0];
           const file = name === SALT_FILE ? join(f.args.stationRoot, name)
-            : [RUN_FILE, STATION_MARKERS_FILE].includes(name) ? join(f.converted.stationRunDir, name)
+            : [RUN_FILE, STATION_MARKERS_FILE, markerLock].includes(name) ? join(f.converted.stationRunDir, name)
             : join(f.converted.stationRunDir, 'agent', name);
           await rm(file, { force: true });
           const made = spawnSync('mkfifo', [file], { encoding: 'utf8' });
           assert.equal(made.status, 0, made.error?.message ?? made.stderr);
-          const cli = await child([], jsonl([request('open', f.args), request('state')]), 10000);
+          const cli = await child([], jsonl(commands), 10000);
           assert.equal(cli.code, 1, 'a FIFO must fail promptly, not require process termination');
           assert.equal(cli.stderr, '');
           const replies = cli.stdout.trim().split('\n').map(JSON.parse);
-          assert.equal(replies.length, 2, 'the next request is still processed');
+          assert.equal(replies.length, commands.length, 'the next request is still processed');
           assert.ok(replies.every(validResult));
-          assert.equal(replies[0].data.code, code);
+          assert.deepEqual(replies.map((reply) => reply.exitCode), expected);
+          for (const index of refused) assert.equal(replies[index].data.code, code);
+          if (lockCase) assert.deepEqual(replies.at(-1).data, replies[0].data.state);
+          const pingId = commands.length + 2;
           const mcp = await child(['--mcp'], jsonl([
-            initialize, ready, rpc(2, 'tools/call', { name: 'open', arguments: f.args }), rpc(3, 'ping'),
+            initialize, ready, ...commands.map((command, i) =>
+              rpc(i + 2, 'tools/call', { name: command.command, arguments: command.arguments })), rpc(pingId, 'ping'),
           ]), 10000);
           assert.equal(mcp.code, 0, 'a refused path must not stall MCP');
           assert.equal(mcp.stderr, '');
           const rpcReplies = mcp.stdout.trim().split('\n').map(JSON.parse);
-          assert.equal(rpcReplies[1].result.structuredContent.data.code, code);
-          assert.deepEqual(rpcReplies[2], { jsonrpc: '2.0', id: 3, result: {} });
+          const results = rpcReplies.slice(1, -1).map((reply) => reply.result.structuredContent);
+          assert.ok(results.every(validResult));
+          assert.deepEqual(results.map((reply) => reply.exitCode), expected);
+          for (const index of refused) assert.equal(results[index].data.code, code);
+          if (lockCase) assert.deepEqual(results.at(-1).data, results[0].data.state);
+          assert.deepEqual(rpcReplies.at(-1), { jsonrpc: '2.0', id: pingId, result: {} });
         } finally {
           await rm(directory, { recursive: true, force: true });
         }

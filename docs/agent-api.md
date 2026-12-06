@@ -107,8 +107,10 @@ is performed to find the shown frame/E1 window; materializing returned lists has
 
 The input run is read-only. The existing station-root checks run before input access/writes;
 agent/report outputs additionally reject escaping links, final symlinks and hard-linked files.
-Special files, including POSIX FIFOs at log, salt, reveal, converted TDMS or station-marker paths,
-are refused before opening them so a refused path cannot stall subsequent CLI or MCP requests.
+Special files, including POSIX FIFOs at log, salt, reveal, converted TDMS, station-marker and
+marker-lock paths, are refused before opening them so a refused path cannot stall subsequent
+CLI or MCP requests. Marker-lock contention still returns `busy` after the bounded wait;
+non-regular lock files are never read, and foreign or unreadable locks are left in place.
 A missing station-marker sidecar still means there are no station markers.
 As with the converter, directory checks are path-based: the residual directory-swap race
 of ADR-0008 / DRS#22 is not claimed fixed by this increment. Restrict station-root write access
