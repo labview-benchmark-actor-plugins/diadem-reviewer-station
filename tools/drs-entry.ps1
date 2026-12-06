@@ -179,7 +179,8 @@ function Get-DrsLaunchScript {
 # (DrsLaunchResult 'opened'). The whole transaction holds a Windows-session mutex. With -AllowOpenDIAdem an open
 # DIAdem in this Windows session is used; diadem/review.vbs refuses it unless its Data Portal is empty. With no
 # DIAdem open, DIAdem.ToCommand starts one that stays hidden and holds only what DIAdem loads at startup, such as
-# its example data; the entry shows it and diadem/launch.vbs empties its Data Portal (DrsLaunchFresh).
+# its example data; the entry shows it and diadem/launch.vbs empties its Data Portal (DrsLaunchFresh) while it is
+# still the only DIAdem.
 function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
     $launch = Get-DrsLaunchScript
     if (-not (Test-DrsAutomationRegistered)) {
@@ -212,6 +213,9 @@ function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
         } catch {
             Stop-DrsEntry $DrsExit.NotConfirmed (Join-DrsCause 'DIAdem automation did not start' $_.Exception.GetBaseException().Message 'Check that DIAdem starts normally, then retry.')
         }
+        # A DIAdem the user opened while DIAdem.ToCommand was starting one can be the instance it reached: only a
+        # started DIAdem that is still the only one is emptied; otherwise diadem/review.vbs refuses a full Data Portal.
+        $fresh = $started -and @(Get-DrsDIAdemInstances).Count -eq 1
         try {
             $diadem.bDontCloseApplication = $true
             # NI's documented call to show a DIAdem started through DIAdem.ToCommand.
@@ -221,7 +225,7 @@ function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem) {
             # Windows file names cannot contain the double quote used for its string arguments.
             Invoke-DrsCommand $diadem ('ScriptStart("{0}", "DrsLaunchInit")' -f $launch)
             Set-DrsVariable $diadem 'DrsLaunchTdms' $Tdms
-            Set-DrsVariable $diadem 'DrsLaunchFresh' $(if ($started) { '1' } else { '0' })
+            Set-DrsVariable $diadem 'DrsLaunchFresh' $(if ($fresh) { '1' } else { '0' })
             Set-DrsVariable $diadem 'DrsLaunchResult' 'pending'
             Invoke-DrsCommand $diadem ('ScriptStart("{0}", "DrsLaunchOpen")' -f $launch)
             $result = $null

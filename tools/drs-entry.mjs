@@ -95,7 +95,7 @@ async function review({ runFolder, stationRoot }) {
     return { code: 0, tdms: tdmsPath };
   } catch (error) {
     if (error.runFileInUse) {
-      return failure(CODE.session, `The station's copy of this run is in use, most likely by its DRS Review open in DIAdem: ${error.runFileInUse} could not be replaced. Use that review, or close it in DIAdem without saving and retry; the copy was left as it was and DIAdem was not contacted.`);
+      return failure(CODE.session, `The station's copy of this run is in use, most likely by its DRS Review open in DIAdem: ${error.runFileInUse} could not be replaced. Use that review, or close DIAdem without saving and retry; the copy was left as it was and DIAdem was not contacted.`);
     }
     return failure(CODE.conversion, `The run was not converted: ${clause(error.message)}. Select a finished LBA run folder and check the station root; DIAdem was not contacted.`);
   }

@@ -243,7 +243,9 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
   When no DIAdem is open, the entry starts one through `DIAdem.ToCommand`. DIAdem starts it hidden and can load its
   example data into the Data Portal at startup, so the entry shows that window (`wndshow('shell','normal')`) and
   `diadem/launch.vbs` empties its Data Portal before the review opens. Only that DIAdem, started by this launch while
-  it holds the launch mutex, is emptied; an open DIAdem is used only while its Data Portal is already empty.
+  it holds the launch mutex and still the only DIAdem once started, is emptied; if another DIAdem appeared meanwhile,
+  nothing is emptied and a Data Portal that is not empty gives code 7. An open DIAdem is used only while its Data
+  Portal is already empty.
   DIAdem reports an error raised in a registered user command after its own words, so a session refusal of
   `diadem/review.vbs` is recognised by its marker anywhere in the error and still gives code 7.
 - Verification: Test (T-018).

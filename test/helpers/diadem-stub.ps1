@@ -2,15 +2,18 @@
 # It never contacts DIAdem: it reads stub.json beside it and appends each call to calls.log, with whether the
 # launch mutex was held by the entry at that moment.
 #
-# stub.json: mutexName, instances (none | one | two | other-session), registered (bool), locked (bool), scenario
+# stub.json: mutexName, instances (none | one | two | other-session | joined), registered (bool), locked (bool), scenario
 # (opened | portal | prefixed-portal | exists | unmarked-portal | error | pending | unreadable | read-threw |
 # command-refused | command-threw | set-refused | create-threw). portal and exists return diadem/review.vbs's session
 # refusals with their [DRS-SESSION] marker; prefixed-portal is the portal refusal as a native DIAdem reports it, after
 # its own words about the registered user command; unmarked-portal is an error that only mentions the Data Portal.
+# Once the automation is created, none becomes the one DIAdem it started; joined is none until then and two after,
+# as when the user opens DIAdem while DIAdem.ToCommand is starting one.
 
 $DrsStubFolder = $env:DRS_DIADEM_STUB
 $DrsStub = Get-Content -LiteralPath (Join-Path $DrsStubFolder 'stub.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $DrsLaunchMutexName = [string] $DrsStub.mutexName
+$script:DrsStubCreated = $false
 
 function Write-DrsStubCall([string] $Call) {
     [IO.File]::AppendAllText((Join-Path $DrsStubFolder 'calls.log'), "$Call`n")
@@ -43,7 +46,10 @@ function Get-DrsStubMutexState {
 function Get-DrsDIAdemInstances {
     Write-DrsStubCall 'instances'
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-    switch ([string] $DrsStub.instances) {
+    $mode = [string] $DrsStub.instances
+    if ($mode -eq 'joined') { $mode = if ($script:DrsStubCreated) { 'two' } else { 'none' } }
+    elseif ($mode -eq 'none' -and $script:DrsStubCreated) { $mode = 'one' }
+    switch ($mode) {
         'one' { return [pscustomobject] @{ SessionId = $session } }
         'two' { return @([pscustomobject] @{ SessionId = $session }, [pscustomobject] @{ SessionId = $session }) }
         'other-session' { return [pscustomobject] @{ SessionId = $session + 1 } }
@@ -58,6 +64,7 @@ function Test-DrsAutomationRegistered {
 function New-DrsAutomation {
     Write-DrsStubCall "create $(Get-DrsStubMutexState)"
     if ($DrsStub.scenario -eq 'create-threw') { throw 'Stub automation did not start.' }
+    $script:DrsStubCreated = $true
     $automation = [pscustomobject] @{
         bInterfaceLocked = [bool] $DrsStub.locked
         bDontCloseApplication = $false

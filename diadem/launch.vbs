@@ -2,7 +2,7 @@ Option Explicit
 ' tools/open-review.ps1 starts these procedures with ScriptStart, the documented OLE route to a script.
 ' CmdExecuteSync cannot call user commands and can return 1 after DIAdem shows an error, so the
 ' launcher trusts only the DrsLaunchResult text that DrsLaunchOpen writes. DrsLaunchFresh is "1" only when the
-' launcher started this DIAdem itself; its Data Portal then holds only what DIAdem loaded at startup.
+' launcher started this DIAdem itself and it is the only DIAdem; its Data Portal then holds only what DIAdem loaded at startup.
 
 Sub DrsLaunchInit()
   If Not ItemInfoGet("DrsLaunchTdms") Then Call GlobalDim("DrsLaunchTdms")

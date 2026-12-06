@@ -34,17 +34,19 @@ function assertRefused(result, code, line) {
   assert.match(cause, line);
 }
 
-// `started`: no DIAdem was open, so the entry started one; it shows that DIAdem and asks launch.vbs to empty it.
-function assertHandshake(calls, tdms, started = true) {
-  assert.deepEqual(calls.slice(0, 3), ['registered', 'instances', 'create held']);
-  const transaction = calls.slice(3);
+// `started`: no DIAdem was open, so the entry started one, counts the instances again and shows it. `fresh`: that
+// DIAdem is still the only one, so the entry asks launch.vbs to empty it.
+function assertHandshake(calls, tdms, started = true, fresh = started) {
+  const opening = ['registered', 'instances', 'create held', ...(started ? ['instances'] : [])];
+  assert.deepEqual(calls.slice(0, opening.length), opening);
+  const transaction = calls.slice(opening.length);
   const shown = started ? ["command held keep=True wndshow('shell','normal')"] : [];
   assert.equal(transaction.length, shown.length + 6, calls.join('\n'));
   assert.deepEqual(transaction.slice(0, shown.length), shown);
   const [init, setTdms, setFresh, setResult, open, get] = transaction.slice(shown.length);
   assert.match(init, /^command held keep=True ScriptStart\(".+launch\.vbs", "DrsLaunchInit"\)$/);
   assert.equal(setTdms, `set held DrsLaunchTdms=${tdms}`);
-  assert.equal(setFresh, `set held DrsLaunchFresh=${started ? 1 : 0}`);
+  assert.equal(setFresh, `set held DrsLaunchFresh=${fresh ? 1 : 0}`);
   assert.equal(setResult, 'set held DrsLaunchResult=pending');
   assert.match(open, /^command held keep=True ScriptStart\(".+launch\.vbs", "DrsLaunchOpen"\)$/);
   assert.equal(get, 'get held DrsLaunchResult');
@@ -84,7 +86,10 @@ async function refusal(t, { stub: config = {}, args = reviewArgs, setup, code, l
 }
 
 const noCommand = (expected) => (calls) => assert.deepEqual(calls, expected);
-const fullHandshake = (calls, f, config) => assertHandshake(calls, join(f.stationRoot, relative(join(f.runDir, '..'), f.runDir), 'run.tdms'), (config.instances ?? 'none') === 'none');
+const fullHandshake = (calls, f, config) => {
+  const instances = config.instances ?? 'none';
+  assertHandshake(calls, join(f.stationRoot, relative(join(f.runDir, '..'), f.runDir), 'run.tdms'), ['none', 'joined'].includes(instances), instances === 'none');
+};
 const throughCreate = (calls) => assert.deepEqual(calls.slice(0, 3), ['registered', 'instances', 'create held']);
 
 const CASES = [
@@ -132,6 +137,7 @@ const CASES = [
   ['a Data Portal that is not empty', { stub: { instances: 'one', scenario: 'portal' }, written: true, code: 7, line: /^DIAdem did not open the review: Data Portal is not empty\. Use an empty review session; DRS will not clear your data\.$/, calls: fullHandshake }],
   ['a session refusal after DIAdem\'s own words', { stub: { instances: 'one', scenario: 'prefixed-portal' }, written: true, code: 7, line: /^DIAdem did not open the review: Data Portal is not empty\. Use an empty review session; DRS will not clear your data\.$/, calls: fullHandshake }],
   ['DIAdem busy', { stub: { instances: 'one', locked: true }, written: true, code: 7, line: /^DIAdem is busy\./, calls: noCommand(['registered', 'instances', 'create held']) }],
+  ['a DIAdem the user opened while the entry started one', { stub: { instances: 'joined', scenario: 'portal' }, written: true, code: 7, line: /^DIAdem did not open the review: Data Portal is not empty\. Use an empty review session; DRS will not clear your data\.$/, calls: fullHandshake }],
   ['two DIAdem instances', { stub: { instances: 'two' }, written: true, code: 7, line: /^Cannot identify a single DIAdem instance/, calls: ['registered', 'instances'] }],
   ['DIAdem in another Windows session', { stub: { instances: 'other-session' }, written: true, code: 7, line: /^Cannot identify a single DIAdem instance/, calls: ['registered', 'instances'] }],
   ['another launch in progress', { hold: 'held', written: true, code: 7, line: /^Another DRS review launch is in progress/, calls: ['registered'] }],
@@ -142,9 +148,9 @@ const CASES = [
   ['a pending result', { stub: { scenario: 'pending' }, written: true, code: 8, line: /^DIAdem did not confirm the review \(DrsLaunchResult: pending\)/, calls: fullHandshake }],
   ['an unreadable result', { stub: { scenario: 'unreadable' }, written: true, code: 8, line: /DrsLaunchResult: unreadable/, calls: fullHandshake }],
   ['a failed result read', { stub: { scenario: 'read-threw' }, written: true, code: 8, line: /^DIAdem automation failed: Stub result read failed\./, calls: fullHandshake }],
-  ['a refused command', { stub: { scenario: 'command-refused' }, written: true, code: 8, line: /^DIAdem refused the review command\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 9); } }],
-  ['a failed command', { stub: { scenario: 'command-threw' }, written: true, code: 8, line: /^DIAdem automation failed: Stub command failed\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 9); } }],
-  ['a refused variable', { stub: { scenario: 'set-refused' }, written: true, code: 8, line: /^DIAdem did not accept DrsLaunchTdms\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 6); } }],
+  ['a refused command', { stub: { scenario: 'command-refused' }, written: true, code: 8, line: /^DIAdem refused the review command\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 10); } }],
+  ['a failed command', { stub: { scenario: 'command-threw' }, written: true, code: 8, line: /^DIAdem automation failed: Stub command failed\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 10); } }],
+  ['a refused variable', { stub: { scenario: 'set-refused' }, written: true, code: 8, line: /^DIAdem did not accept DrsLaunchTdms\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 7); } }],
   ['automation that does not start', { stub: { scenario: 'create-threw' }, written: true, code: 8, line: /^DIAdem automation did not start: Stub automation did not start\./, calls: ['registered', 'instances', 'create held'] }],
   // 1: the station cannot run.
   ['Node.js not on PATH', { node: false, code: 1, line: /^Node\.js is not on PATH\. Install Node\.js 24 or later and retry\.$/ }],
@@ -178,7 +184,7 @@ test('T-018: a station copy held open by its review refuses with code 7 and stay
         handle = await open(tdms, constants.O_RDONLY | constants.UV_FS_O_EXLOCK);
       },
       written: true, code: 7,
-      line: /^The station's copy of this run is in use, most likely by its DRS Review open in DIAdem: .*run\.tdms could not be replaced\. Use that review, or close it in DIAdem without saving and retry; the copy was left as it was and DIAdem was not contacted\.$/,
+      line: /^The station's copy of this run is in use, most likely by its DRS Review open in DIAdem: .*run\.tdms could not be replaced\. Use that review, or close DIAdem without saving and retry; the copy was left as it was and DIAdem was not contacted\.$/,
     });
   } finally {
     await handle?.close();
