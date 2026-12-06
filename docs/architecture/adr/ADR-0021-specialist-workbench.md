@@ -133,7 +133,10 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    own value on the other side. Any other position takes the converted
    sum, kept strictly between the other-side values of the two rows that
    bracket it (the nearest representable value inside, if rounding put the
-   sum on or past either). A round trip therefore returns a frame's exact
+   sum on or past either). A position before the first row or after the
+   last takes the converted sum, kept strictly before the first row's or
+   after the last row's other-side value in the same way. A round trip
+   therefore returns a frame's exact
    `Time_s`, which DRS Review's frame lookup compares with `<=`
    (`diadem/review.vbs`), and a cursor before a row, however close, stays
    before it, so DRS Review shows the same frame as the worksheet the
@@ -237,7 +240,9 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    frame, not the one before. It also puts the cursor on a station
    >    marker 1 ns before a frame, and at an instant 0.5 ns before a frame
    >    that is on no row: DRS Review then shows the frame before that frame
-   >    in both cases. A cursor moved on the histogram of
+   >    in both cases. A cursor 0.5 ns before the reviewed run's first row
+   >    leaves DRS Review with no written frame at or before the cursor. A
+   >    cursor moved on the histogram of
    >    DRS Orient does not change the instant, and entering or leaving DRS
    >    Orient leaves the context and DRS Orient's cursor unchanged.
    > 3. A worksheet without a DRS tag, created by the test and holding no
