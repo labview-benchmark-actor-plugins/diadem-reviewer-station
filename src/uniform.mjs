@@ -32,7 +32,7 @@ const BIN_NS_NUMBER = 1_000_000;
 const GAP_LIMIT_NS = 500_000_000;
 const INT32_MAX = 2 ** 31 - 1;
 const MAX_EXACT_NS = 2n ** 53n;
-const CURVE_CHANNELS = Object.freeze({
+export const CURVE_CHANNELS = Object.freeze({
   Resources: /^(CpuPct|RamMb|DiskPct|Disk\d+(Write|Read)MBs)$/,
   Gpu: /^Gpu\d+/,
 });

@@ -10,7 +10,8 @@ from tools.package_release import FILES, LFS_POINTER, git, package_release
 
 VALIDATION_FILES = {
     "diadem-support.json", "diadem-support.schema.json", "src/diadem-support.mjs",
-    "src/requirements-schema.mjs", "vendor/ecosystem-requirements/ecosystem-requirements.schema.json",
+    "src/requirements-schema.mjs", "src/json-schema.mjs",
+    "vendor/ecosystem-requirements/ecosystem-requirements.schema.json",
 }
 
 
