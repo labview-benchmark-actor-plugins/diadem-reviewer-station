@@ -175,6 +175,19 @@ test('T-018: success prints only "DRS Review opened" after DIAdem confirms the l
   )));
 });
 
+test('T-018: a drive-letter run folder written with forward slashes passes validation and converts', { skip }, async (t) => {
+  const f = await fixture(t);
+  await writeStub(f.stub);
+  const before = await treeDigest(f.runDir);
+  // On Windows this is C:/…/run-<uuid>; convertRun resolves it to the C:\… form that diadem/review.vbs accepts.
+  const result = await runEntry(['-RunFolder', f.runDir.replaceAll('\\', '/'), '-StationRoot', f.stationRoot], { stub: f.stub });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, OPENED);
+  assert.equal(result.stderr, '');
+  assert.equal(await treeDigest(f.runDir), before, 'the run folder is unchanged');
+  assertHandshake(await readCalls(f.stub), await stationTdms(f.stationRoot, f.runDir));
+});
+
 test('T-018: every outcome releases the launch mutex', { skip }, async (t) => {
   const f = await fixture(t);
   const mutexName = `Local\\DRS.ReviewLaunch.test-${randomUUID()}`;

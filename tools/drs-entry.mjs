@@ -63,13 +63,14 @@ async function checkDIAdem() {
 }
 
 async function review({ runFolder, stationRoot }) {
-  const [{ stat }, { isAbsolute }, { checkStationRoot, convertRun }] = await Promise.all([
+  const [{ stat }, { isAbsolute, resolve }, { checkStationRoot, convertRun }] = await Promise.all([
     import('node:fs/promises'), import('node:path'), import('../src/convert.mjs'),
   ]);
-  // diadem/review.vbs opens frames only from a drive-letter capture folder; refuse UNC (\\server\share) and device
-  // (\\?\, \\.\) paths here, before anything is converted or DIAdem is started.
+  // diadem/review.vbs opens frames only from a drive-letter capture folder, which convertRun records as the resolved
+  // run folder; refuse UNC (\\server\share) and device (\\?\, \\.\) paths here, before anything is converted or
+  // DIAdem is started. C:/runs/run resolves to C:\runs\run and is accepted.
   if (typeof runFolder === 'string' && (/^[\\/]{2}/.test(runFolder)
-    || (process.platform === 'win32' && isAbsolute(runFolder) && !/^[A-Za-z]:\\/.test(runFolder)))) {
+    || (process.platform === 'win32' && isAbsolute(runFolder) && !/^[A-Za-z]:\\/.test(resolve(runFolder))))) {
     return failure(CODE.arguments, `The run folder ${runFolder} is not on a local drive. Give -RunFolder as a drive-letter path on this laptop; nothing was written and DIAdem was not contacted.`);
   }
   if (typeof runFolder !== 'string' || !isAbsolute(runFolder) || typeof stationRoot !== 'string' || !isAbsolute(stationRoot)) {
