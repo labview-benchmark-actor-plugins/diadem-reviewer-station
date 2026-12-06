@@ -29,6 +29,12 @@ const PUBLIC_STRINGS = {
 };
 const PUBLIC_CHANNEL = /^(?:CpuPct|RamMb|DiskPct|Disk\d+(?:Write|Read)MBs|Gpu\d+(?:UtilizationPct|MemoryUsedMb|MemoryTotalMb|PowerW|TemperatureC))$/;
 
+class SaltReady {
+  constructor(salt) {
+    this.salt = salt;
+  }
+}
+
 export class AgentStore {
   constructor({ runDir, stationRoot }) {
     this.runDir = resolve(runDir);
@@ -48,11 +54,26 @@ export class AgentStore {
     await this.directory(this.stationRoot);
     const path = join(this.stationRoot, SALT_FILE);
     const lockPath = `${path}.lock`;
+    // A complete salt is never rewritten, so it is read without the lock: before each attempt, a waiter that finds
+    // all 32 bytes stops waiting. Only creation, and a salt still incomplete, are read under the lock (DRS#70).
     const recheck = async () => {
       await this.guard(path);
       await this.guard(lockPath);
+      const salt = await readBounded(path, 32, { tooLarge: () => new AgentError('salt-invalid') }).catch((error) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (salt?.length === 32) throw new SaltReady(salt);
     };
-    const lock = await acquireLock(lockPath, STATION_MARKERS_LOCK_TIMEOUT_MS, recheck, open);
+    let lock;
+    try {
+      lock = await acquireLock(lockPath, STATION_MARKERS_LOCK_TIMEOUT_MS, recheck, open);
+    } catch (error) {
+      if (!(error instanceof SaltReady)) throw error;
+      this.salt = error.salt;
+      await this.directory(join(this.stationRunDir, 'agent'));
+      return this;
+    }
     try {
       await this.guard(path);
       let handle;

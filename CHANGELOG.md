@@ -155,6 +155,9 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Fixed
 
+- Concurrent first opens of the E7 agent no longer refuse with `busy`: a waiter for the station salt's lock reads the
+  complete 32-byte salt without the lock instead of waiting its turn behind every other opener, so eight concurrent
+  first opens share one salt within the 2-second lock wait (#70).
 - The wiki workflow runs one at a time per ref, in push order, and `wiki-publish` publishes only when its commit
   is still `develop`'s head, so neither an older push nor a re-run of an older run can leave the wiki behind `develop`
   (#6).
