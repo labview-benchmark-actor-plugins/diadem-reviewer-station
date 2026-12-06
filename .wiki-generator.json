@@ -1,0 +1,34 @@
+{
+  "schema": "rsr/wiki-generator-config@1",
+  "repoUrl": "https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station",
+  "branch": "develop",
+  "wikiTitle": "diadem-reviewer-station Wiki",
+  "description": "The spec-driven documentation of [diadem-reviewer-station](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station), a DIAdem reviewer station for LabVIEW Benchmark Actor captures.\n\nThis wiki is generated from the repository's `docs/` folder by the repo-standards-review consumer kit's `wiki_generate.py`, under `rsr/ecosystem-wiki-standard@8`. Edit `docs/`, not the wiki.",
+  "docs": "docs",
+  "srs": { "path": "requirements/srs.md", "style": "blocks" },
+  "rtm": { "path": "requirements/rtm.csv", "idColumn": "ReqID", "columns": ["Status"] },
+  "architecture": { "overview": "architecture/overview.md", "adrDir": "architecture/adr", "adrIndex": "architecture/adr/README.md" },
+  "testPlan": { "path": "testing/test-plan.md", "idColumn": "ID" },
+  "words": { "diadem": "DIAdem", "labview": "LabVIEW", "tdms": "TDMS" },
+  "sections": [
+    ["architecture", "Architecture"],
+    ["testing", "Testing"]
+  ],
+  "scopes": {
+    "software": {
+      "directory": "requirements",
+      "idPrefix": "DRS-REQ",
+      "sections": [
+        { "name": "Status", "from": "block:Status" },
+        { "name": "Statement", "from": "block:Statement" },
+        { "name": "Rationale", "from": "block:Rationale" },
+        { "name": "Acceptance Criteria", "from": "block:Acceptance Criteria" },
+        { "name": "Verification", "from": "block:Verification" },
+        { "name": "TestID", "from": "rtm:TestID" },
+        { "name": "CodeRef", "from": "rtm:CodeRef" },
+        { "name": "RTM Status", "from": "rtm:Status" }
+      ]
+    },
+    "test": { "directory": "tests", "idPrefix": "T" }
+  }
+}

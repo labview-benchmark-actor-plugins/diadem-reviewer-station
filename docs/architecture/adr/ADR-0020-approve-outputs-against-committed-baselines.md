@@ -1,0 +1,86 @@
+# ADR-0020: Approve the station's outputs against committed baselines
+
+- Status: Proposed
+- Date: 2026-12-05
+- Traces to: DRS-REQ-005, DRS-REQ-007, DRS-REQ-008, DRS-REQ-009, DRS-REQ-010, DRS-REQ-011, DRS-REQ-012, DRS-REQ-013, DRS-REQ-014, DRS-REQ-015, DRS-REQ-016, DRS-REQ-020, DRS-REQ-021, DRS-REQ-023
+
+## Context
+
+An acceptance test decides whether the station meets a requirement before
+release. An approval check compares an output with a previously approved
+baseline, making even an unintended change visible for review. Approval checks
+are regression checks, not acceptance tests; passing them does not change a
+requirement's status. The operator asked for both (#35, #39).
+
+The converter runs without NI software (ADR-0013); the VIEW and REPORT
+layouts need the DIAdem laptop. The data boundary of ADR-0015 applies to
+baselines and to what may leave that laptop.
+
+## Decision
+
+1. **Comparison and promotion.** `test/helpers/approvals.mjs` exports
+   `verifyApproval(t, name, value, { kind })`, where `kind` is `json` by
+   default or `text`. It compares the canonical output to
+   `test/approvals/<name>.approved.json` or `.approved.txt`. A missing or
+   differing baseline fails the test, writes the corresponding
+   `<name>.received.<ext>` and reports the first differing line of each file.
+   A match removes a stale received file. Tests never write approved files.
+   `npm run approve -- <name>…` copies each named received file to its
+   approved file and deletes the received file; without names it lists received
+   files and changes nothing. Promotion is a deliberate local action, never a
+   CI action. Ignore `test/approvals/*.received.*`, and fail a test if
+   `git ls-files test/approvals` lists a received file.
+2. **Canonical output.** Use UTF-8, LF line endings and a final newline on
+   Windows and Linux. JSON has sorted object keys and two-space indentation.
+   Encode `NaN`, `Infinity`, `-Infinity` and `-0` as the respective strings,
+   BigInts as decimal strings, and TDMS times as integer nanoseconds since the
+   Unix epoch in strings. A channel with more than 64 values is represented by
+   `{ "length", "first": [8 values], "last": [8 values], "sha256" }`;
+   the SHA-256 is over the canonical JSON array of *all* its values.
+3. **Volatile values.** Use `<work>` and `<station>` for the known absolute
+   test work and station roots, `run-<uuid>` literally for a generated run
+   folder name, `<staging>` for a generated staging name and `<now>` for a
+   wall-clock time written by the station. Apply replacements to the known
+   fields or exact emitted values, with path-component boundaries; normalize
+   path separators in those paths. Do not mask arbitrary strings or use a
+   broad regex over the serialized output. These placeholders must leave the
+   baseline deterministic and able to pass the data-boundary check without
+   a waiver.
+4. **Coverage.** A1, A2 and A4 cover the synthetic converter and CLI outputs
+   in CI (#39); A3 covers the correlation channels in CI (FC-INDEX, #38).
+   A5 captures VIEW and REPORT state as JSON and A6 compares screenshots on
+   the laptop, using authorized real data under the operator's real-only
+   native-trial direction. Both baselines stay outside the repository.
+   The names, outputs, requirements and
+   execution locations are in the test plan's approval checks section.
+5. **Review and data boundary.** A PR changing an output changes its baseline
+   in the same PR and lists every changed `.approved.*` file with one line
+   explaining why. The reviewer reads each baseline diff as a finding to
+   accept, not noise; a failing approval check blocks merge until reviewed and
+   approved. Committed baselines use host-free synthetic fixtures only,
+   never an operator's capture, trace or run. Never commit a received file,
+   `.png`, `.tdms` or `.jsonl` as a baseline. Native A5 state and A6 screenshots,
+   including their approved and received baselines, stay on the laptop outside
+   the repository. A5 may export only its verdict and the tested code commit;
+   A6 may additionally report size and pixel difference. Missing, failing or
+   wrong-commit evidence cannot satisfy a release gate (#49).
+
+## Consequences
+
+- Output changes become reviewable, including intentional changes to A1 and A3
+  from ADR-0019's time-key and correlation channels.
+- Approval catches changes, not correctness: the existing assertions and
+  laptop acceptance checks remain necessary.
+- Canonicalization and narrowly scoped placeholders must not hide a change
+  that a reviewer needs to see.
+- Laptop checks still need DIAdem and cannot be replaced by CI.
+
+## Alternatives
+
+- **Accept received files automatically in CI.** Rejected: the output would
+  approve itself without review.
+- **Store TDMS files or screenshots as baselines in the repository.**
+  Rejected: readable JSON exposes changes and the data boundary excludes these
+  file kinds from baselines.
+- **Use approval checks instead of acceptance tests.** Rejected: a match to a
+  baseline does not prove that the station meets a requirement.

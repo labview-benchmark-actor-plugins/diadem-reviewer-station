@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: invented-capture.xml holds local times of day and the run has no UTC offset: add the DETT .det and .txt pair to <work>/convert-refusals/no-offset/captures/run-<uuid>/NITraces, or pass --utc-offset <+hh:mm> (ADR-0005)

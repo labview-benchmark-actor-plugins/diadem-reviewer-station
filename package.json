@@ -1,0 +1,28 @@
+{
+  "name": "diadem-reviewer-station",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The DIAdem reviewer station's converter: LBA run folders and their DETT and NI I/O traces to one TDMS file per run.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "drs-convert": "bin/drs-convert.mjs",
+    "drs-requirements": "bin/drs-requirements.mjs",
+    "drs-agent": "bin/drs-agent.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "vendor/",
+    "diadem-support.json",
+    "diadem-support.schema.json",
+    "tools/diadem-registration.ps1"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "approve": "node tools/approve.mjs"
+  }
+}

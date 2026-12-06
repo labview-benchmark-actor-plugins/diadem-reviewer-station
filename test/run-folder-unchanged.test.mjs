@@ -1,0 +1,449 @@
+// T-014 (DRS-REQ-014): the converter writes no file inside an LBA run folder, and refuses a station root inside a
+// captures\run-* folder before it reads any input.
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { open as openAsync, rename as renameAsync, rm as rmAsync } from 'node:fs/promises';
+import { basename, dirname, join, relative, sep } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource } from '../src/convert.mjs';
+import { writeSyntheticRun } from '../src/synthetic-run.mjs';
+import { workDir } from './helpers/work-dir.mjs';
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'drs-convert.mjs');
+
+let work;
+before(() => {
+  work = workDir('run-folder');
+});
+after(() => work.remove());
+
+/** Every file under `dir`: relative path, size and SHA-256. */
+function listing(dir) {
+  const out = new Map();
+  const walk = (at) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) {
+        out.set(`${relative(dir, path)}${sep}`, 'dir');
+        walk(path);
+      } else {
+        const bytes = readFileSync(path);
+        out.set(relative(dir, path), `${bytes.length} ${createHash('sha256').update(bytes).digest('hex')}`);
+      }
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+function makeReadOnly(path) {
+  if (statSync(path).isDirectory()) {
+    for (const name of readdirSync(path)) makeReadOnly(join(path, name));
+    chmodSync(path, 0o555);
+  } else {
+    chmodSync(path, 0o444);
+  }
+}
+
+test('T-014.1 and T-014.2: a read-only run folder converts, only <stationRoot>\\run-<uuid>\\ changes, and the run listing stays', async () => {
+  const parent = join(work.dir, 'readonly');
+  const run = await writeSyntheticRun(parent, { dettText: { offsetMinutes: 120 }, iotrace: { format: 'xml', offsetMinutes: 120 } });
+  const station = join(parent, 'station');
+  const stationRun = join(station, run.runName);
+  mkdirSync(stationRun, { recursive: true });
+  // The conversion merges the station's markers (ADR-0008); it only reads the sidecar and leaves the run folder alone.
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 250, label: 'invented station marker', createdAt: '2031-03-14T09:40:00.000Z' });
+  makeReadOnly(run.runDir);
+  assert.throws(() => writeFileSync(join(run.runDir, 'capture.json'), '{}'), 'the run folder is read-only');
+
+  const runBefore = listing(run.runDir);
+  const allBefore = listing(parent);
+  // The DETT text export and the I/O Trace XML export are read from the run folder too.
+  const result = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace) });
+  assert.equal(result.tdmsPath, join(stationRun, 'run.tdms'));
+  assert.ok(result.file.groups.find((g) => g.name === 'Markers').channels.find((c) => c.name === 'Kind').values.includes('station-marker'), 'the sidecar was merged');
+  assert.equal(result.file.properties.absent_inputs, '');
+
+  assert.deepEqual(listing(run.runDir), runBefore, 'every run-folder file keeps its name, size and SHA-256');
+  const allAfter = listing(parent);
+  const changed = [...new Set([...allBefore.keys(), ...allAfter.keys()])].filter((path) => allBefore.get(path) !== allAfter.get(path));
+  assert.deepEqual(changed, [relative(parent, result.tdmsPath)], 'the conversion wrote run.tdms and nothing else');
+  assert.ok(existsSync(join(stationRun, 'markers.station.json')));
+  assert.deepEqual(readdirSync(stationRun).sort(), ['markers.station.json', 'run.tdms'], 'no staging file is left');
+});
+
+function tryLink(target, path) {
+  try {
+    symlinkSync(target, path, 'junction');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** An `open` for convertRun's `fs` that calls `after(path)` once the staged file is written and closed. */
+function openThen(after) {
+  return async (path, flags) => {
+    const handle = await openAsync(path, flags);
+    return {
+      stat: (options) => handle.stat(options),
+      writeFile: (data) => handle.writeFile(data),
+      close: async () => {
+        await handle.close();
+        after(path);
+      },
+    };
+  };
+}
+
+test('T-014.1: a station root swapped for a link into the run while the inputs are read is refused before anything is created', async (t) => {
+  const parent = join(work.dir, 'swapped-root');
+  const run = await writeSyntheticRun(parent);
+  const before = listing(run.runDir);
+  const station = join(parent, 'station');
+  let linked = false;
+  const swappingDett = async (context) => {
+    linked = tryLink(run.runDir, station);
+    return injectedDettSource(run.dettTrace)(context);
+  };
+  const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: swappingDett }).catch((error) => error);
+  if (!linked) {
+    t.skip('links cannot be made here');
+    return;
+  }
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', String(outcome));
+  assert.deepEqual(listing(run.runDir), before, 'no folder, run.tdms or staging file was created in the run folder');
+  assert.equal(existsSync(join(run.runDir, run.runName)), false, 'no station run folder was created inside the run');
+});
+
+test('T-014.1: a station root swapped for a link into the run after run.tdms is staged is refused before the rename', async (t) => {
+  const parent = join(work.dir, 'swapped-after-write');
+  const run = await writeSyntheticRun(parent);
+  const before = listing(run.runDir);
+  const station = join(parent, 'station');
+  let linked = false;
+  let renamed = false;
+  const fs = {
+    open: openThen(() => {
+      renameSync(station, join(parent, 'station-moved'));
+      linked = tryLink(dirname(run.runDir), station);
+    }),
+    rename: async (...args) => {
+      renamed = true;
+      return renameAsync(...args);
+    },
+  };
+  const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs }).catch((error) => error);
+  if (!linked) {
+    t.skip('links cannot be made here');
+    return;
+  }
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', String(outcome));
+  assert.equal(renamed, false, 'no rename was tried');
+  assert.deepEqual(listing(run.runDir), before, 'no run.tdms or staging file in the run folder');
+});
+
+test('T-014.1: after a root swapped into a run is refused, nothing is removed through it; the staged file is reported', async (t) => {
+  const parent = join(work.dir, 'swapped-decoy');
+  const run = await writeSyntheticRun(parent);
+  const station = join(parent, 'station');
+  const moved = join(parent, 'station-moved');
+  const stagingName = '.run.tdms.0123456789abcdef.staging';
+  // A run file with the staging file's name: through the swapped root, the staging path names it.
+  writeFileSync(join(run.runDir, stagingName), 'decoy, part of the run');
+  const before = listing(run.runDir);
+  let linked = false;
+  const decoys = [join(run.runDir, stagingName)];
+  const fs = {
+    open: openThen((path) => {
+      // Whatever name was used, a run file has it too.
+      const decoy = join(run.runDir, basename(path));
+      if (!existsSync(decoy)) {
+        writeFileSync(decoy, 'decoy, part of the run');
+        decoys.push(decoy);
+      }
+      renameSync(station, moved);
+      linked = tryLink(dirname(run.runDir), station);
+    }),
+    rename: renameAsync,
+  };
+  const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs, stagingName }).catch((error) => error);
+  if (!linked) {
+    t.skip('links cannot be made here');
+    return;
+  }
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', String(outcome));
+  for (const decoy of decoys) assert.equal(existsSync(decoy) && readFileSync(decoy, 'utf8'), 'decoy, part of the run', `${basename(decoy)} survives`);
+  assert.deepEqual(decoys.length, 1, 'the injected staging name was used');
+  assert.deepEqual(listing(run.runDir), before, 'the run folder is unchanged');
+  assert.equal(outcome.abandonedStaging, join(station, run.runName, stagingName));
+  assert.ok(outcome.message.includes(outcome.abandonedStaging), outcome.message);
+  assert.ok(existsSync(join(moved, run.runName, stagingName)), 'the staged file is left in the moved station folder');
+});
+
+test('T-014.1: a station root swapped for a link into the run before run.tdms is staged leaves no staging file in the run', async (t) => {
+  const parent = join(work.dir, 'swapped-before-write');
+  const run = await writeSyntheticRun(parent);
+  const before = listing(run.runDir);
+  const station = join(parent, 'station');
+  let linked = false;
+  const fs = {
+    open: async (path, flags) => {
+      renameSync(station, join(parent, 'station-moved'));
+      linked = tryLink(dirname(run.runDir), station);
+      return openAsync(path, flags);
+    },
+    rename: renameAsync,
+  };
+  const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs }).catch((error) => error);
+  if (!linked) {
+    t.skip('links cannot be made here');
+    return;
+  }
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', String(outcome));
+  assert.equal(outcome.abandonedStaging, join(station, run.runName, basename(outcome.abandonedStaging ?? '')), 'the root still fails its check after the removal, so the path is reported');
+  assert.deepEqual(listing(run.runDir), before, 'no run.tdms or staging file is left in the run folder');
+});
+
+test('a staged file whose identity is unknown is never removed by its path; it is reported', async () => {
+  const parent = join(work.dir, 'staging-identity');
+  const run = await writeSyntheticRun(parent);
+  const station = join(parent, 'station');
+  const exdev = async () => {
+    throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+  };
+  const withStat = (stat) => async (path, flags) => {
+    const handle = await openAsync(path, flags);
+    return { stat: (options) => stat(handle, options), writeFile: (data) => handle.writeFile(data), close: () => handle.close() };
+  };
+  const cases = {
+    'a handle without stat': withStat(async () => {
+      throw Object.assign(new Error('ENOSYS'), { code: 'ENOSYS' });
+    }),
+    'a file system without inode numbers': withStat(async (handle, options) => Object.assign(await handle.stat(options), { ino: 0n })),
+  };
+  for (const [label, open] of Object.entries(cases)) {
+    const stagingName = `.run.tdms.${label.length.toString(16).padStart(16, '0')}.staging`;
+    const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs: { open, rename: exdev }, stagingName }).catch((error) => error);
+    const staged = join(station, run.runName, stagingName);
+    assert.ok(outcome instanceof Error, label);
+    assert.equal(outcome.abandonedStaging, staged, label);
+    assert.ok(outcome.message.includes(staged), label);
+    assert.ok(existsSync(staged), `${label}: the staged file is left`);
+  }
+});
+
+test('T-014.1: a station root swapped while the staged file is removed is reported, and no run file is touched', async (t) => {
+  const exdev = async () => {
+    throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+  };
+  const cases = { 'before the removal': 'before', 'after the removal': 'after', 'and back around the removal': 'around' };
+  for (const [label, when] of Object.entries(cases)) {
+    const parent = join(work.dir, `swapped-during-removal-${when}`);
+    const run = await writeSyntheticRun(parent);
+    writeFileSync(join(run.runDir, 'decoy.txt'), 'decoy, part of the run');
+    const before = listing(run.runDir);
+    const station = join(parent, 'station');
+    const moved = join(parent, 'station-moved');
+    const stagingName = '.run.tdms.00000000000000ff.staging';
+    let linked = false;
+    let restored = false;
+    const swap = () => {
+      renameSync(station, moved);
+      linked = tryLink(dirname(run.runDir), station);
+    };
+    const remove = async (path) => {
+      if (when !== 'after') swap();
+      try {
+        await rmAsync(path);
+      } finally {
+        if (when === 'after') swap();
+        if (when === 'around' && linked) {
+          // rmSync removes the link itself on both systems; rmdirSync refuses a symlink on Linux (ENOTDIR).
+          rmSync(station);
+          renameSync(moved, station);
+          restored = true;
+        }
+      }
+    };
+    const fs = { open: openAsync, rename: exdev, rm: remove };
+    const outcome = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs, stagingName }).catch((error) => error);
+    if (!linked) {
+      t.skip('links cannot be made here');
+      return;
+    }
+    assert.equal(outcome.code, 'EXDEV', label);
+    assert.equal(outcome.abandonedStaging, join(station, run.runName, stagingName), label);
+    assert.deepEqual(listing(run.runDir), before, `${label}: the run folder is unchanged`);
+    assert.equal(readFileSync(join(run.runDir, 'decoy.txt'), 'utf8'), 'decoy, part of the run', label);
+    assert.equal(restored, when === 'around', `${label}: the root was swapped back as the test meant`);
+    const left = when === 'around' ? join(station, run.runName, stagingName) : join(moved, run.runName, stagingName);
+    assert.equal(existsSync(left), when !== 'after', `${label}: the staged file is where it was left`);
+  }
+});
+
+test('the staging file has an unguessable name, and an injected one must be a plain file name', async () => {
+  const parent = join(work.dir, 'staging-name');
+  const run = await writeSyntheticRun(parent);
+  const station = join(parent, 'station');
+  const names = [];
+  const fs = { open: async (path, flags) => { names.push(basename(path)); return openAsync(path, flags); }, rename: renameAsync };
+  await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs });
+  await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs });
+  assert.match(names[0], /^\.run\.tdms\.[0-9a-f]{16}\.staging$/);
+  assert.notEqual(names[0], names[1]);
+  for (const stagingName of ['run.tdms', join('..', 'x.staging'), '..', '']) {
+    await assert.rejects(convertRun({ runDir: run.runDir, stationRoot: join(parent, 'station-2'), dett: injectedDettSource(run.dettTrace), stagingName }), RangeError, stagingName);
+  }
+  assert.equal(existsSync(join(parent, 'station-2')), false, 'refused before anything is created');
+});
+
+test('T-014.1: a destination <root>/<run folder name> that is a link into a run is refused, and the run folder stays', async (t) => {
+  const parent = join(work.dir, 'linked-destination');
+  const run = await writeSyntheticRun(parent);
+  const other = await writeSyntheticRun(parent);
+  const before = listing(run.runDir);
+  const otherBefore = listing(other.runDir);
+  for (const [n, [label, target]] of [['the run folder itself', run.runDir], ['another captures\\run-* folder', other.runDir]].entries()) {
+    const station = join(parent, `station-${n}`);
+    mkdirSync(station, { recursive: true });
+    if (!tryLink(target, join(station, run.runName))) {
+      t.skip('links cannot be made here');
+      return;
+    }
+    await assert.rejects(
+      convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace) }),
+      (error) => error instanceof ConvertRefusal && error.code === 'root-in-run',
+      label,
+    );
+  }
+  assert.deepEqual(listing(run.runDir), before, 'no run.tdms or staging file in the run folder');
+  assert.deepEqual(listing(other.runDir), otherBefore);
+});
+
+test('T-014.1: a station root that is the run folder\'s parent (captures) is refused, through the API and the CLI, and the run folder stays', async () => {
+  const parent = join(work.dir, 'parent-root');
+  const run = await writeSyntheticRun(parent);
+  const captures = dirname(run.runDir);
+  const before = listing(run.runDir);
+  let read = 0;
+  const spy = async () => {
+    read += 1;
+    return null;
+  };
+  await assert.rejects(convertRun({ runDir: run.runDir, stationRoot: captures, dett: spy, visa: spy }), (error) => {
+    assert.ok(error instanceof ConvertRefusal, String(error));
+    assert.equal(error.code, 'root-in-run');
+    return true;
+  });
+  assert.equal(read, 0, 'refused before any input is read');
+  const cli = spawnSync(process.execPath, [CLI, run.runDir, '--station-root', captures], { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stderr);
+  assert.match(cli.stderr, /root-in-run|captures\\run-\* folder|inside the run folder/);
+  assert.deepEqual(listing(run.runDir), before, 'no run.tdms or staging file in the run folder');
+});
+
+test('T-014.1: a run folder outside captures: a root inside it named ..out is refused, a sibling ..out is not', async () => {
+  const parent = join(work.dir, 'dotdot');
+  const generated = await writeSyntheticRun(parent);
+  const runDir = join(parent, 'runs', generated.runName);
+  mkdirSync(dirname(runDir), { recursive: true });
+  renameSync(generated.runDir, runDir);
+  const before = listing(runDir);
+  await assert.rejects(
+    convertRun({ runDir, stationRoot: `${runDir}${sep}..out`, dett: injectedDettSource(null) }),
+    (error) => error instanceof ConvertRefusal && error.code === 'root-in-run',
+  );
+  assert.deepEqual(listing(runDir), before);
+  const sibling = `${dirname(runDir)}${sep}..out`;
+  const result = await convertRun({ runDir, stationRoot: sibling, dett: injectedDettSource(null) });
+  assert.equal(result.tdmsPath, join(sibling, generated.runName, 'run.tdms'));
+  assert.deepEqual(listing(runDir), before);
+});
+
+async function runsOutsideCaptures(label, count) {
+  const parent = join(work.dir, label);
+  const runs = [];
+  for (let i = 0; i < count; i += 1) {
+    const generated = await writeSyntheticRun(parent);
+    const runDir = join(parent, 'runs', generated.runName);
+    mkdirSync(dirname(runDir), { recursive: true });
+    renameSync(generated.runDir, runDir);
+    runs.push({ ...generated, runDir });
+  }
+  return { parent, runs };
+}
+
+test('T-014.4: a station root that is, or is inside, another LBA run folder (outside captures) is refused, and that run stays', async () => {
+  const { runs: [first, second] } = await runsOutsideCaptures('other-run', 2);
+  mkdirSync(join(second.runDir, 'NITraces', 'sub'), { recursive: true });
+  const secondBefore = listing(second.runDir);
+  for (const stationRoot of [second.runDir, join(second.runDir, 'station'), join(second.runDir, 'NITraces', 'sub'), join(second.runDir, 'a', 'b')]) {
+    await assert.rejects(
+      convertRun({ runDir: first.runDir, stationRoot, dett: injectedDettSource(first.dettTrace) }),
+      (error) => error instanceof ConvertRefusal && error.code === 'root-in-run' && error.message.includes(second.runDir),
+      stationRoot,
+    );
+  }
+  assert.deepEqual(listing(second.runDir), secondBefore, 'no run.tdms or staging file in the other run');
+  assert.equal(existsSync(join(second.runDir, first.runName)), false);
+  assert.equal(existsSync(join(second.runDir, 'station')), false);
+  assert.equal(existsSync(join(second.runDir, 'a')), false);
+  const cli = spawnSync(process.execPath, [CLI, first.runDir, '--station-root', second.runDir], { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stderr);
+  assert.deepEqual(listing(second.runDir), secondBefore);
+});
+
+test('T-014.4: a station root that already holds earlier run-<uuid>/run.tdms outputs is not a run and is accepted', async () => {
+  const { parent, runs: [first, second] } = await runsOutsideCaptures('earlier-outputs', 2);
+  const station = join(parent, 'station');
+  const earlier = await convertRun({ runDir: first.runDir, stationRoot: station, dett: injectedDettSource(first.dettTrace) });
+  const again = await convertRun({ runDir: first.runDir, stationRoot: station, dett: injectedDettSource(first.dettTrace) });
+  assert.equal(again.tdmsPath, earlier.tdmsPath);
+  const next = await convertRun({ runDir: second.runDir, stationRoot: station, dett: injectedDettSource(second.dettTrace) });
+  assert.deepEqual(readdirSync(station).sort(), [first.runName, second.runName].sort());
+  assert.deepEqual(readdirSync(next.stationRunDir), ['run.tdms']);
+});
+
+test('T-014.3: a station root inside a captures\\run-* folder is refused before any input is read', async () => {
+  const parent = join(work.dir, 'refused');
+  // Built at run time so that this file holds no run folder name with a UUID (DRS-REQ-016).
+  const runDir = join(parent, 'captures', ['run', '00000000-0000-4000-8000-00000000000a'].join('-'));
+  const roots = [
+    join(runDir, 'station'),
+    join(parent, 'captures', 'run-other', 'deeper', 'station'),
+    join(parent, 'Captures', 'RUN-mixed-case'),
+    `${parent}/captures/run-forward-slashes/out`,
+    runDir,
+  ];
+  let read = 0;
+  const spy = async () => {
+    read += 1;
+    return null;
+  };
+  for (const root of roots) {
+    await assert.rejects(convertRun({ runDir, stationRoot: root, dett: spy, visa: spy }), (error) => {
+      assert.ok(error instanceof ConvertRefusal, String(error));
+      assert.equal(error.code, 'root-in-run');
+      return true;
+    }, root);
+    assert.equal(existsSync(root), false, `${root} is not made`);
+  }
+  assert.equal(read, 0, 'no input source was called');
+  assert.equal(existsSync(runDir), false, 'the run folder, which does not exist, was never looked at');
+
+  const target = join(parent, 'captures', 'run-linked');
+  mkdirSync(target, { recursive: true });
+  const link = join(parent, 'linked');
+  if (tryLink(target, link)) {
+    await assert.rejects(checkStationRoot(join(link, 'station')), (error) => error.code === 'root-in-run', 'a link into captures\\run-* is followed');
+  }
+
+  await assert.rejects(checkStationRoot(join(parent, 'other-run-folder'), join(parent, 'other-run-folder')), ConvertRefusal);
+  assert.equal(await checkStationRoot(join(parent, 'captures-archive', 'run-x-station')), join(parent, 'captures-archive', 'run-x-station'));
+  assert.equal(await checkStationRoot(join(parent, 'captures')), join(parent, 'captures'), 'the captures folder itself is not a run folder');
+});

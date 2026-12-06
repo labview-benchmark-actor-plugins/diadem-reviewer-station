@@ -1,0 +1,30 @@
+# DRS-REQ-006 / ADR-0003, ADR-0013: the converter's tests run on every pull request and every push to develop and
+# main, on a hosted runner with Node.js and no NI software. T-006 fetches LBA's public DETT trace at ext-v2.0.1 at
+# test time (ADR-0015); nothing else leaves or enters the runner.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+      - name: Run the converter's tests (node:test)
+        run: npm test

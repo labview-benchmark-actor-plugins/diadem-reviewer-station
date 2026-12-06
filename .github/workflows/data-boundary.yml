@@ -1,0 +1,32 @@
+# DRS-REQ-016 / ADR-0015 decision 8: the repository is public, so no capture data enters it. Every pull request and
+# every push to develop and main runs the data-boundary check (T-016) and its tests. The check fails on a tracked
+# data file or a full LBA run folder name unless test/fixtures/APPROVED.md lists the file with its #25 approval link.
+name: data-boundary
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  data-boundary:
+    name: data-boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tracked files for capture data (ADR-0015)
+        run: python3 -B tools/data_boundary_check.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+      - name: Test the data boundary (T-016) and release archive
+        run: python3 -B -m unittest discover -s tests -v

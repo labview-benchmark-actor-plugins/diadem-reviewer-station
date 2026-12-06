@@ -1,0 +1,160 @@
+# Changelog
+
+All notable changes to this repository are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-06
+
+### Added
+
+- A Windows operator launcher for the DIAdem review sheet and a manual
+  cursor-latency check (#15); full live laptop acceptance is pending. The
+  launcher reports success only when DIAdem confirms the sheet opened. A run is
+  checked from its file header before loading, and a failed open removes what it
+  added to the Data Portal and VIEW, so a retry is not blocked. The launcher
+  requires an explicit converted TDMS input; the laptop trial uses only
+  authorized real data, never the host-free synthetic fixtures. Launches are
+  serialized for the Windows session. Failed opens restore pre-existing root
+  values and the VIEW cursor callback list, and report incomplete rollback.
+  Host-free launch checks cover confirmed, failed, pending and unreadable results
+  and lock release after command failures. The live cursor uses `Frames/ShownRow`
+  in O(log n), including long unwritten gaps; legacy or incomplete indexes are
+  refused with reconversion instructions.
+- The local E7 agent contract, JSONL/stdio MCP transports, salted-HMAC responses and logs, and A7 converted-fixture
+  stub approval (#44). Stub reports explicitly remain non-rendered and do not constitute DIAdem acceptance.
+- Exact-build DIAdem support metadata and a non-starting 64-bit registration probe with host-free T-019 checks (#52).
+- Frame correlation channels and a shared nanosecond-derived time key for synthetic and converted runs (ADR-0019, #38).
+- ADR-0020 proposes approval checks against reviewed baselines, with A1 to A6 in the test plan (#39).
+- The proposed frame-correlator design and acceptance test (DRS-REQ-023, ADR-0019, T-023; #35).
+- The design of the station's part of the ecosystem's DIAdem adoption (grant G25): ADR-0017 runs the station on each
+  DIAdem license holder's machine, started from the LabVIEW Benchmark Actor 3.0.0, and ADR-0018 reviews the ecosystem's
+  requirements and API confidence levels in DIAdem; DRS-REQ-018 to DRS-REQ-022 and T-018 to T-022, all planned.
+- A DIAdem and Python reference page (`docs/architecture/diadem-python-integration.md`): NI's canonical guidance on Python
+  in DIAdem, followed through every Additional Resources link, with sources and the station findings it implies.
+- The ecosystem repository standard (#2, ADR-0001): gitflow with `develop` as the default branch, the
+  repo-standards-review consumer kit `v0.15.0` baked with `cruft`, the base-branch guard, and the wiki generated
+  from `docs/` under `rsr/ecosystem-wiki-standard@8`.
+- The `wiki` workflow: `wiki-validate` on every pull request and push, and `wiki-publish`, which publishes the wiki
+  after every push to `develop` and checks the published wiki for drift.
+- The first software requirements (DRS-REQ-001 to DRS-REQ-004), their tests (T-001 to T-004), and the architecture
+  description skeleton for the design pass (#1).
+- The published wiki passes the reference checker `projectbuddy-wiki` (DRS-REQ-004, T-004): 0 problems, exportable (#2).
+- The design pass (#1): the architecture views (inputs, time base, the specialist's view, tagging and correlation,
+  sound and vibration analysis, fallback, where it runs, data boundary, relation to LBA's reviewer station), the
+  decisions ADR-0002 to ADR-0016, the requirements DRS-REQ-005 to DRS-REQ-016 (Planned) and their tests T-005 to
+  T-016.
+- The converter's Node.js package and its DETT reader (#10, DRS-REQ-006, ADR-0003): LBA's `nrbf.mjs` and
+  `dett-events.mjs` vendored unchanged from `ext-v2.0.1` under `vendor/lba-dett/` with their SHA-256s, the wrapper
+  `src/dett.mjs` with the reader limits 256 MiB and 8,000,000 records (`--dett-max-mib`, `--dett-max-records`) and
+  a refusal that names the `.det`, LBA's code, the limit and both remedies, and the CLI `drs-convert`, which for now
+  only reads a `.det` (`--read-det`).
+- T-006: the DETT reader decodes LBA's public trace, fetched at test time from `ext-v2.0.1` pinned by its commit (or
+  read from `DRS_LBA_FIXTURES` offline) and checked by SHA-256, to its expected values; with the limit tests of
+  DRS-REQ-009.5 and the vendored files' SHA-256 check.
+- The `tests` workflow: `npm test` on Node.js 24 on every pull request and every push to `develop` and `main`.
+- The run converter (#11, DRS-REQ-005 criteria 1 to 4, DRS-REQ-007, DRS-REQ-013, DRS-REQ-014): `drs-convert
+  <runFolder> --station-root <dir>` writes `<dir>\run-<uuid>\run.tdms` in the layout
+  `diadem-reviewer-station/run@1` (ADR-0002) with the groups `Frames`, `Resources`, `Gpu`, `DettEvents`, `VisaCalls`,
+  `Markers` (from `capture.json` markers) and `Uniform` (#14), `Time_s` and `Time` on the time axis of
+  ADR-0004, the root properties of ADR-0002 and ADR-0009 with `absent_inputs`, and each group's span, the DETT
+  overflow state, `late_start`, `clock_assumed` and the GPU utilization lag (DRS-REQ-013). It only reads the run
+  folder, refuses a station root inside `captures\run-*` or inside any LBA run folder (one holding a run marker such
+  as `capture.json`) before reading anything, and refuses LBA schema strings it
+  does not know. Its DETT and NI I/O Trace sources are pluggable; this build reads the `.det` and no NI I/O Trace
+  export (#12).
+- `src/tdms-writer.mjs`, a TDMS 2.0 writer with no dependencies, and `src/synthetic-run.mjs`, the synthetic run
+  generator of ADR-0015 (decision 1), whose runs the tests write at test time and never commit.
+- T-005 (criteria 1 to 4), T-007, T-013 and T-014, which read `run.tdms` back with a test-only TDMS reader, and an
+  optional cross-check with npTDMS that runs when a Python with `nptdms` is found and is skipped otherwise.
+- Markers and the station sidecar (#13, DRS-REQ-010, ADR-0008): `Markers` now also holds each DETT User Defined
+  event as kind `dett-user-event` at its DETT time with its details as the label, and each entry of
+  `<stationRoot>\run-<uuid>\markers.station.json` (schema `diadem-reviewer-station/markers@1`) as kind
+  `station-marker` at its `instantMs`, all in one time order by integer nanoseconds (rows at one instant keep the
+  order LBA, DETT, station). `addStationMarker` writes a station marker (a label of at most 80 characters,
+  `createdAt` a valid ISO 8601 date and time; a day its month lacks, such as 2031-02-30, is refused on add and on
+  read) to that file with the station root checks of DRS-REQ-014 and a staged write-and-rename under the exclusive
+  lock `markers.station.json.lock` (retried for `lockTimeoutMs`, about 2 s by default, then refused with `busy`; a
+  non-finite or negative `lockTimeoutMs` is refused; a lock whose body cannot be written or closed is removed only
+  while it is provably ours, by file identity and its own token; a stale lock is cleared by hand, see the README;
+  the station root is checked again before each lock attempt, once the lock is held, before the staging file is
+  created and before the rename, and a staging file is removed on failure only while its path still names the
+  file this writer created; a swap between the last check and a create is a known limit, DRS#22); a conversion
+  reads the file, never writes it, and
+  refuses one that breaks the rules.
+  T-010 covers it, and T-014.2 converts with a station marker.
+- The `Uniform` group (#14, DRS-REQ-011, DRS-REQ-012, ADR-0010, ADR-0011): `src/uniform.mjs` writes each CPU, RAM,
+  disk and GPU curve on a 0.1 s grid (linear interpolation, NaN outside the samples and in gaps over 0.5 s) and
+  counts DETT events, per event type, and NI I/O Trace calls in 1 ms bins, as waveforms on one grid with
+  `wf_start_time` (the first point's instant), `wf_start_offset` 0, `wf_increment`, `wf_samples` and
+  `drs_t0_offset_s` (the first point's `Time_s`). A group over 512 MiB is refused before it is
+  built, naming its span and the option `--uniform-max-mib`; whatever the limit, a grid of more than 2^31 − 1 points
+  or of 2^53 ns or more is refused, and so are more than 2^31 − 1 bins when there are event-rate channels. The TDMS
+  writer takes typed arrays. T-011 and T-012
+  check the values on synthetic runs, and the npTDMS cross-check checks that each waveform's absolute time track
+  starts at its first point's instant.
+- The data-boundary check (#9, DRS-REQ-016, ADR-0015 decision 8, T-016): `tools/data_boundary_check.py` fails on a
+  tracked `.det`, `.nitrace`, `.tdms`, `.tdms_index`, `.png`, `.jsonl`, `capture.json` or `ring.json`, and on a path
+  or text holding `run-` and a UUID, unless `test/fixtures/APPROVED.md` lists the file's exact path with the link of
+  its approval item on ecosystem discussion #25. It reads the content git will commit (the index blobs), not the
+  working tree, and refuses submodules, Git LFS pointers and paths with a `filter` attribute. An `APPROVED.md` row never waives these. A filter driver named `unset` or `unspecified` is refused. The `data-boundary` workflow runs the check and its tests on every
+  pull request and every push to `develop` and `main`. `test/fixtures/APPROVED.md` defines the row format and lists
+  no fixture yet.
+- The trace text exports (#12, DRS-REQ-008, DRS-REQ-009, ADR-0005, ADR-0014): `src/text-exports.mjs` joins DETT's
+  `.txt` export to its `.det` row by row (each row numbered as its position and within 1 µs of its event after the
+  offset), fills `VI`, `Event`, `Details` and `CpuId` of `DettEvents` from it, and derives the UTC offset from the
+  pair; it parses NI I/O Trace's XML export, or its CSV export when there is no XML, into `VisaCalls` (with
+  `export_format`), dating each time of day within 12 hours of `T0`. The root properties `utc_offset_minutes` and
+  `utc_offset_source` (`dett-pair`, `operator` or `none`) say which offset applied; `drs-convert --utc-offset
+  <+hh:mm>` gives it when there is no pair, and when given with a pair it must agree modulo 24 hours and is stored as
+  the operator's. The converter refuses two files of one kind in `NITraces`, a `.txt` without its `.det`, a pair that
+  does not match, an offset that changes, a `--utc-offset` that does not agree with the pair (`utc-offset-mismatch`),
+  a pair offset in (+12:00, +14:00] without `--utc-offset` (`utc-offset-ambiguous`, ADR-0005 amendment 1), a pair
+  whose first row is at 00:00:00, as a relative export's is, without `--utc-offset` (`dett-text-relative-ambiguous`),
+  I/O Trace times with no offset, times spanning more than 12 hours (each I/O Trace call's end included, measured on the calls in the order recorded with midnight crossings unwrapped before the first is dated nearest `T0`, ADR-0005 amendment 1 item 6), I/O Trace calls whose start is more than 1 s (the out-of-order tolerance) and at most 12 hours before the latest start before it, across midnight too, as their order is ambiguous (`time-span`), a DETT
+  export in relative time, an XML element it does not know, an XML character or character reference outside XML
+  1.0's Char production, a literal `]]>` outside CDATA, a comment holding `--` or ending in `-`, an XML declaration
+  that is not at the start of the file, does not match XML 1.0's grammar or names an encoding other than UTF-8,
+  anything but XML's white space (S) outside the root element or between a tag's parts, a CDATA section outside
+  the root, and a text export over 256 MiB, read with the `.det`'s bounded read (`src/bounded-read.mjs`). The XML
+  reader turns CRLF and a lone CR into LF and a literal tab or line end in an attribute value into a space, as XML 1.0
+  does; a character reference keeps its character, and may have any number of leading zeros. A DETT pair is refused
+  at its first bad row, whether the row fails to parse or to pair; parsing stops at the first row that does not
+  parse. The DETT text, CSV and JSON-lines readers scan their text record by record instead of splitting it or
+  building every record first, so an export of millions of empty or malformed lines under the read limit is refused
+  at its first bad record instead of exhausting the heap. A DETT row's fields are found from its first six tabs, the
+  rest kept as Details, and a CSV record of more than 5 fields (the four and the empty one after the trailing comma)
+  is refused with `bad-export` as soon as its sixth field starts; records with extra empty fields, accepted before,
+  are refused. The CSV status pattern no longer backtracks quadratically on a long status field, and a text export
+  with two BOMs is refused: only one leading BOM is stripped. A quoted CSV field's `""` and an XML text's references
+  are decoded in blocks rather than appended one at a time, so a 64 MiB field of either decodes within a 256 MiB heap;
+  the text of a status or buffer, which the converter discards, is checked but not kept. The XML's CRLF and lone CR
+  are made LF in blocks too, and buffers and output parameters are checked and then dropped rather than kept until
+  their call ends, so a 64 MiB export of line ends or of many buffers is also read within a 256 MiB heap.
+  An XML text's runs, which each CDATA section or comment ends, are joined in blocks as well, so a parameter of
+  many short CDATA sections or comments no longer holds one string per run until it ends.
+- T-008 and T-009 on synthetic runs whose exports `src/synthetic-run.mjs` writes at test time.
+
+### Changed
+
+- DRS-REQ-011 criterion 4, ADR-0010 and ADR-0012 (#14): a `Uniform` channel's `wf_start_time` is its first point's
+  instant and `wf_start_offset` is 0, because NI's waveform properties, which npTDMS follows, place a point at
+  `wf_start_time + wf_start_offset + k * wf_increment`; the start on `Time_s` is `drs_t0_offset_s`.
+- The converter checks the station root again right before it renames the staged `run.tdms` into place, and after
+  each retry's wait (#14, DRS-REQ-014). After a failure it removes the staged file only if the path still names the
+  regular file it created (same dev and ino, taken from the file handle), so a root swapped before or after the write
+  never costs a run file; otherwise, or when that identity is unknown, it removes nothing and its refusal names the path
+  the staged file was written as. The staged file's name is random (`.run.tdms.<16 hex>.staging`). A root swapped
+  around that removal is reported too: the removal is not forced and the root is checked again after it.
+- ADR-0015 records the operator's answers to its three data-boundary questions (#1), given on ecosystem discussion
+  #25 on 2026-12-04: the six NI product releases the design was checked against (D4), the four derived subsets of
+  run-a79502ec that may become fixtures once the fixture check exists (D5), and one approval item per run for a
+  product of a real run that leaves the laptop (D6). ADR-0009, ADR-0013 and the architecture overview follow.
+
+### Fixed
+
+- The wiki workflow runs one at a time per ref, in push order, and `wiki-publish` publishes only when its commit
+  is still `develop`'s head, so neither an older push nor a re-run of an older run can leave the wiki behind `develop`
+  (#6).

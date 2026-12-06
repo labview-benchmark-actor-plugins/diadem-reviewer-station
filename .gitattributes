@@ -1,0 +1,30 @@
+# Managed by the repo-standards-review consumer kit (templates/consumer). Change
+# the answers in .cruft.json and run `cruft update` rather than editing these
+# rules. Add repository-specific rules below the closing line; cruft keeps them.
+#
+# Executable scripts check out with LF on every platform, including Windows with
+# core.autocrlf=true, because a CR breaks their interpreter line. text=auto
+# leaves binary files in script directories untouched.
+*.sh text eol=lf
+.githooks/** text=auto eol=lf
+githooks/** text=auto eol=lf
+git-hooks/** text=auto eol=lf
+.husky/** text=auto eol=lf
+.repo-standards-review/** text eol=lf
+# The kit's root files keep LF too, so a tree that is hashed or packaged has the
+# same bytes on every platform.
+.repo-standards-review.json text eol=lf
+.cruft.json text eol=lf
+.wiki-generator.json text eol=lf
+*.py text=auto eol=lf
+# End of the repo-standards-review consumer-kit rules.
+# The vendored DETT reader keeps the tag's exact bytes (vendor/lba-dett/VENDORED.md).
+vendor/lba-dett/*.mjs -text
+# The vendored requirements schema keeps the ecosystem's exact bytes (vendor/ecosystem-requirements/VENDORED.md).
+vendor/ecosystem-requirements/*.json -text
+# The CLI starts with a #! line, so it checks out with LF on every platform.
+bin/** text eol=lf
+# Approved output is compared byte-for-byte on every platform.
+test/approvals/*.approved.* text eol=lf
+# Requirements outputs include a digest of the fixture's exact bytes.
+test/fixtures/requirements/*.json text eol=lf

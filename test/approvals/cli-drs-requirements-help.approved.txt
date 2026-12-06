@@ -1,0 +1,4 @@
+exit: 0
+stdout:
+usage: drs-requirements <snapshot.json> --station-root <root>
+stderr:

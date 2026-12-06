@@ -1,0 +1,312 @@
+# diadem-reviewer-station — Software Requirements Specification
+
+> Standards baseline: `repo-standards-review` v0.15.0. Requirements follow
+> ISO/IEC/IEEE 29148 §5 (requirement quality: verifiable, unambiguous,
+> traceable). Requirement IDs are `DRS-REQ-NNN`; acceptance criteria are cited
+> by position as `DRS-REQ-NNN.M`.
+
+## Introduction
+
+`diadem-reviewer-station` lets a technical specialist review a LabVIEW
+Benchmark Actor (LBA) capture in DIAdem: its frames, its CPU, RAM, disk and GPU
+curves, and the Desktop Execution Trace Toolkit and NI I/O Trace traces
+recorded with the same run, on one time base.
+
+The requirements of the station itself follow from the design pass
+([#1](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/1)).
+DRS-REQ-001 to DRS-REQ-004 hold the repository standard that every ecosystem
+member meets
+([#2](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/2),
+ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
+(ADR-0002 to ADR-0015). DRS-REQ-018 to DRS-REQ-023 hold the station's part of the
+ecosystem's DIAdem adoption, under the operator's grant G25 (ADR-0017,
+ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
+[#28](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/28).
+
+---
+
+### DRS-REQ-001: Consumer kit pin
+
+- Status: Accepted
+- Statement: The repository shall pass the repo-standards-review consumer check of its pinned consumer kit on every pull request and on every push to `main` and `develop`.
+- Rationale: The consumer kit pins the repo-standards-review release that every ecosystem member follows. Its check keeps the pin, the managed files and the script line endings intact.
+- Acceptance Criteria:
+  1. `.cruft.json` records the consumer kit template at tag `v0.15.0`, and `.repo-standards-review.json` (`rsr/consumer-pin@1`) records RSR `v0.15.0` at commit `3d4a10f1e974ad5a3cb09840c452159465154f6d`.
+  2. `python3 .repo-standards-review/check_consumer.py` exits 0.
+  3. The `consumer-check` job runs on every pull request and on every push to `main` and `develop`, and both branch rulesets require it.
+- Verification: Test (T-001).
+
+### DRS-REQ-002: Generated wiki
+
+- Status: Accepted
+- Statement: The repository's wiki shall be the output of the consumer kit's wiki generator for the `docs/` folder at the head of `develop`.
+- Rationale: Generating the wiki from `docs/` keeps one source, makes the wiki reproducible byte for byte, and keeps it from drifting from `develop`.
+- Acceptance Criteria:
+  1. On every pull request and every push to `main` and `develop`, the `wiki-validate` job runs `python3 .repo-standards-review/wiki_generate.py`, which reports `problem_count` 0.
+  2. After every push to `develop`, the `wiki-publish` job writes the generator's output to the wiki and pushes it. Then `python3 .repo-standards-review/wiki_generate.py --check` on a fresh clone of the wiki exits 0.
+- Verification: Test (T-002).
+
+### DRS-REQ-003: Gitflow base branches
+
+- Status: Accepted
+- Statement: The repository shall refuse to merge a pull request into `main` unless its head branch is a `release/*` or `hotfix/*` branch.
+- Rationale: Gitflow (repo-standards-review `ADR-0001`) makes `develop` the integration branch. `main` holds only released states.
+- Acceptance Criteria:
+  1. The `enforce non-release PRs target develop` check fails for a pull request into `main` whose head branch is neither `release/*` nor `hotfix/*`, and passes for one that is.
+  2. The `main` ruleset requires that check.
+- Verification: Test (T-003).
+
+### DRS-REQ-004: Wiki standard conformance
+
+- Status: Accepted
+- Statement: The repository's published wiki shall conform to `rsr/ecosystem-wiki-standard@8`.
+- Rationale: Ecosystem SYS-REQ-003 requires every member's wiki to conform to the standard, so that the members' wikis stay comparable and checkable.
+- Acceptance Criteria:
+  1. The reference checker `projectbuddy-wiki` (VITechnologies/projectbuddy `tools/wiki` at `946469e`) accepts the published wiki's head in `seed`.
+  2. `projectbuddy-wiki project --commit <wiki head>` reports 0 findings and exits 0.
+- Verification: Test (T-004).
+
+### DRS-REQ-005: Station TDMS file
+
+- Status: Accepted
+- Statement: The converter shall write each run's inputs to one TDMS file, `run.tdms`, in the layout `diadem-reviewer-station/run@1` of ADR-0002.
+- Rationale: DIAdem, LabVIEW and Measurement Data Viewer read TDMS directly; DataFinder indexes one file per run (ADR-0002, ADR-0009, ADR-0012).
+- Acceptance Criteria:
+  1. For a synthetic run with every input, a TDMS reader finds the groups `Frames`, `Resources`, `Gpu`, `DettEvents`, `VisaCalls`, `Markers` and `Uniform`, and the root property `drs_schema` = `diadem-reviewer-station/run@1`.
+  2. Every group except `Uniform` has a float64 channel `Time_s` and a timestamp channel `Time`, both as long as its value channels, and its `Time_s` never decreases.
+  3. Every `Uniform` channel has `wf_start_offset`, `wf_start_time`, `wf_increment` and `wf_samples`; none is named `Time_s` or `Time`.
+  4. The root holds the properties of ADR-0002 and ADR-0009, and a run without a trace names it in `absent_inputs`.
+  5. On the laptop, Measurement Data Viewer 0.6.0 opens a real run's `run.tdms` and draws `Resources`, `Gpu` and `DettEvents` on one axis by their `Time` channels.
+- Verification: Test (T-005).
+
+### DRS-REQ-006: DETT decoding
+
+- Status: Accepted
+- Statement: The converter's DETT reader shall decode LBA's public trace `dett-1.6.7.det` to the values that `dett-1.6.7.expected.json` records for it.
+- Rationale: LBA's public trace and its expected decode prove the vendored reader without real data (ADR-0003, ADR-0013, ADR-0015).
+- Acceptance Criteria:
+  1. Both files are fetched from `labview-benchmark-actor` at `ext-v2.0.1`, and the trace's SHA-256 is checked first against `sha256` in the expected file.
+  2. The decoded `isOverflowed`, `startIndex`, `messageCount`, `countsByEventType`, `firstEpochUs`, `lastEpochUs`, `timeOrdered`, `runs` and `eventsSha256` equal the expected values.
+  3. It runs on a machine with no NI software.
+- Verification: Test (T-006).
+
+### DRS-REQ-007: Shared time axis
+
+- Status: Accepted
+- Statement: The converter shall express every instant of a run as `Time_s`, seconds after `capture.json` `startMs`, on the host clock that stamps the DETT trace, with no fitted offset between inputs.
+- Rationale: The operator declared the DETT timings canonical, and LBA's frames, samplers and DETT read one host clock (ADR-0004).
+- Acceptance Criteria:
+  1. For a synthetic run with known instants in every input, every `Time_s` is within 1e-7 s of its expected value.
+  2. DETT times use the reader's exact microseconds: an event 1 µs after `T0` has `Time_s` = 1e-6 within 1e-9 s.
+  3. Each group's `Time` equals `T0` plus its `Time_s` within 1 µs, and the root holds `t0_utc`, `t0_unix_ms` and `reference_clock` = `DETT`.
+  4. An offset added to all stamps of one input stays on the axis.
+- Verification: Test (T-007).
+
+### DRS-REQ-008: UTC offset of text exports
+
+- Status: Accepted
+- Statement: The converter shall convert a local time of day from a text export only with the UTC offset derived from the DETT `.det` and `.txt` pair or given with `--utc-offset`.
+- Rationale: LBA records no UTC offset, and the converting machine's time zone may not be the recording's (ADR-0005).
+- Acceptance Criteria:
+  1. A pair recorded at +02:00, converted in another time zone, gives `utc_offset_minutes` 120 and `utc_offset_source` `dett-pair`.
+  2. A pair whose offset changes between rows is refused, naming the first row where it changes.
+  3. A run needing an offset, with no pair and no `--utc-offset`, is refused; with `--utc-offset`, `utc_offset_source` is `operator`.
+  4. A `--utc-offset` that does not agree with the pair's offset modulo 24 hours is refused; one that agrees is stored, with `utc_offset_source` `operator`.
+  5. A text export whose times span more than 12 hours, and a DETT export in relative time, are refused.
+  6. The pair's offset is wrapped into (-12:00, +14:00]: a pair recorded at -05:00 gives `utc_offset_minutes` -300. A pair offset in (+12:00, +14:00] is a whole day from one in (-12:00, -10:00], so without `--utc-offset` it is refused, naming both offsets and `--utc-offset`.
+  7. An I/O Trace time of day takes the date nearest `T0` in local time: with `T0` just after local midnight, calls just before midnight take the day before.
+  8. A pair whose first row is within 1 µs of 00:00:00, as a relative export's is, is refused without `--utc-offset`; with an agreeing `--utc-offset` it is converted.
+  9. The 12-hour span includes each I/O Trace call's end (the XML's output time; the CSV's start time plus its duration): one call from 06:00 to 19:00 around `T0` at 12:00 is refused in both formats.
+  10. The span of I/O Trace calls is measured on their times of day in the order recorded, each start against the latest start before it: one more than 12 hours after it on its day is a step back across midnight and one more than 12 hours before it crosses midnight forward, one at most 1 s before it (the out-of-order tolerance) is out of order, and one more than 1 s and at most 12 hours before it is refused with `time-span` as of ambiguous order, before the first call is dated nearest `T0` and the others follow it (ADR-0005, amendment 1, item 6): with `T0` at 00:00, calls at 09:00 and 22:00 are refused; with `T0` at 12:00, calls at 23:00 and 01:00 are converted as 2 hours apart; with `T0` at 13:00, calls at 13:00 and 01:30 are refused; with `T0` at 00:00, calls at 00:00:00.5 and 23:59:59.8 are converted as out of order and calls at 00:30 and 23:00 are refused; a step back of exactly 1 s is converted, and steps back of 1.001 s and of exactly 12 hours are refused.
+- Verification: Test (T-008).
+
+### DRS-REQ-009: Trace files and the DETT pair
+
+- Status: Accepted
+- Statement: The converter shall refuse a run whose `NITraces` folder holds two files of one trace kind, a DETT `.txt` export without its `.det` or not matching it event for event, or a `.det` over the reader limits of ADR-0003.
+- Rationale: The `.det` holds the reference clock and the text export the VI names, joined row by row; one convention and sized limits let the converter find and read each trace (ADR-0003, ADR-0014).
+- Acceptance Criteria:
+  1. A folder with two `.det`, `.txt`, `.nitrace`, `.xml` or `.csv` files, or a `.txt` without a `.det`, is refused, naming the files.
+  2. A pair is refused, naming the first bad row, when the counts differ, a row's number is not its position, or a row's time, after the UTC offset, is more than 1 µs from its event's.
+  3. A matching pair fills `VI`, `Event` and `Details` of `DettEvents` row for row.
+  4. A `.det` alone is converted with empty text channels; `absent_inputs` names the `.txt`.
+  5. The reader gets `maxInputBytes` 256 MiB and `maxRecords` 8,000,000; with `--dett-max-records 500` the public trace is refused, naming the file, `limit-records`, the limit and both remedies.
+- Verification: Test (T-009).
+
+### DRS-REQ-010: Markers on the time axis
+
+- Status: Accepted
+- Statement: The converter shall put every LBA marker, DETT user-defined event and station marker of a run into the `Markers` group at its instant on the shared time axis.
+- Rationale: A tag set in LBA, in the traced VI or in DIAdem becomes one kind of event for the cursor and every search (ADR-0008).
+- Acceptance Criteria:
+  1. A synthetic `capture.json` with a user marker, an agent cue and a GPU-edge cue gives one row each, in time order, at `Time_s` within 1e-9 s of `instantMs` / 1000 (ADR-0019, decision 3, computes it from the instant's integer nanoseconds), with ADR-0008's fields (empty or NaN when missing).
+  2. Each DETT User Defined event gives a row of kind `dett-user-event` at its DETT time, with its details text as the label.
+  3. Each entry of `markers.station.json` in the station's run folder gives a row of kind `station-marker` at its `instantMs`, and a second conversion gives the same rows.
+- Verification: Test (T-010).
+
+### DRS-REQ-011: Uniform hardware curves
+
+- Status: Accepted
+- Statement: The converter shall write a copy of each CPU, RAM, disk and GPU curve on a uniform 0.1 s grid to the `Uniform` group.
+- Rationale: S&V analyses and DIAdem's FFT need uniform samples; LBA's samplers are irregular, at 10 Hz or less (ADR-0010).
+- Acceptance Criteria:
+  1. Each grid value is the linear interpolation of its two neighbouring samples, within 1e-9 of the curve's range.
+  2. A grid point inside a gap of more than 0.5 s between two samples is NaN.
+  3. The grid starts at a multiple of 0.1 s on `Time_s`, and `wf_increment` is 0.1.
+  4. `wf_start_time` is the first grid point's instant in UTC, `wf_start_offset` is 0, `drs_t0_offset_s` is the first grid point's `Time_s` (its seconds after `T0`), and `wf_samples` is the channel's length; a reader that places point k at `wf_start_time + wf_start_offset + k * wf_increment` puts the first point at its own instant.
+  5. The raw samples in `Resources` and `Gpu` are unchanged.
+- Verification: Test (T-011).
+
+### DRS-REQ-012: Event rates in 1 ms bins
+
+- Status: Accepted
+- Statement: The converter shall count DETT events and NI I/O Trace calls in 1 ms bins as waveform channels of the `Uniform` group.
+- Rationale: 1 ms bins make the trace stamps uniform signals with a band up to about 390 Hz (ADR-0010, ADR-0011).
+- Acceptance Criteria:
+  1. There is one channel for all DETT events, one per DETT event type and one for NI I/O Trace calls, each with `wf_increment` 0.001 and DRS-REQ-011's other waveform properties.
+  2. The bins start with the 0.1 s grid, and each 100 bins sum to the events of the matching 0.1 s interval.
+  3. Each channel sums to the number of events or calls it counts; an event at a bin's start counts in that bin.
+- Verification: Test (T-012).
+
+### DRS-REQ-013: Spans, overflow and timing limits
+
+- Status: Accepted
+- Statement: The converter shall record, for each input of a run, its first and last instant on the shared time axis, its known timing limits and, for the DETT trace, whether it overflowed.
+- Rationale: A partial or overflowed trace is still converted; its limits show as properties (ADR-0004, ADR-0014).
+- Acceptance Criteria:
+  1. Each group except `Uniform` holds `span_first_s` and `span_last_s`, equal to its first and last `Time_s`.
+  2. `DettEvents` holds `isOverflowed`, `startIndex` and `messageCount` from the `.det`; a synthetic overflowed trace gives `isOverflowed` true.
+  3. `VisaCalls` holds `call_count` and `clock_assumed` = `host-local`, and `Gpu` holds `utilization_lag_s`.
+  4. A trace whose first instant is after the first frame has `late_start` true; otherwise false.
+- Verification: Test (T-013).
+
+### DRS-REQ-014: Run folders stay unchanged
+
+- Status: Accepted
+- Statement: The converter shall write no file inside an LBA run folder.
+- Rationale: The run folder is LBA's record of the capture, and LBA writes its markers there (ADR-0002, ADR-0008).
+- Acceptance Criteria:
+  1. With a synthetic run folder made read-only, a conversion succeeds and writes only under `<stationRoot>\run-<uuid>\`.
+  2. Every run-folder file's name, size and SHA-256 are unchanged by a conversion that merges a `markers.station.json`.
+  3. A `<stationRoot>` inside a `captures\run-*` folder is refused before any input is read.
+- Verification: Test (T-014).
+
+### DRS-REQ-015: Frame at the cursor
+
+- Status: Accepted
+- Statement: The review layout shall show the latest written frame at or before the cursor, on the one cursor that every curve, trace and marker area follows.
+- Rationale: The specialist reads frames, curves and trace events at one instant (ADR-0006, ADR-0007).
+- Acceptance Criteria:
+  1. On the laptop, the layout script builds the layout from an authorized, converted real run; every axis system's X is `Time_s`, and one cursor step moves every area's cursor.
+  2. At a cursor before the first frame, on a frame, between frames, on an unwritten frame and after the last, the picture and its text box show what ADR-0007 specifies.
+  3. The delay from a cursor step to the new picture is recorded as the median and maximum of 100 steps.
+  4. Record each position's verdict using only actual recorded data. A position absent from the authorized capture is not exercised, not passed; it remains outstanding for full acceptance. Only the verdicts and timings are recorded.
+- Verification: Test (T-015).
+
+### DRS-REQ-016: No capture data in the repository
+
+- Status: Accepted
+- Statement: The repository shall hold no file taken or derived from an operator's capture or trace unless `test/fixtures/APPROVED.md` lists it with the link of its approval item on the ecosystem's fixture discussion (ADR-0015).
+- Rationale: The repository is public; a capture holds screen pictures, VI and resource names, paths and hardware names (ADR-0013, ADR-0015).
+- Acceptance Criteria:
+  1. A CI check fails on a tracked file of a kind that ADR-0015 lists, and on a path or text holding `run-` and a UUID, unless `APPROVED.md` lists it with an approval link.
+  2. A test commit of each kind fails the check, and passes once listed with a link.
+  3. The check runs on every pull request and on every push to `develop`.
+- Verification: Test (T-016).
+
+### DRS-REQ-018: Entry from LBA
+
+- Status: Proposed
+- Statement: The station shall open an LBA run folder in the review layout from one command whose only inputs are the run folder and the station root.
+- Rationale: LBA 3.0.0 starts the station for a DIAdem license holder, and reads back only an exit code and one line of cause (ADR-0016, ADR-0017).
+- Acceptance Criteria:
+  1. `tools/open-review.ps1 -RunFolder <run> -StationRoot <root>` converts the run under `<root>` (DRS-REQ-014) and opens it in DIAdem VIEW through the live route (DRS-REQ-015).
+  2. It exits 0 only after DIAdem reports the layout built. Otherwise it exits with a documented non-zero code and prints one line that names the cause and a fix hint. The causes are: no supported 64-bit DIAdem, DIAdem automation not registered, a Data Portal that is not empty, a refused station root, and a failed conversion.
+  3. With DIAdem stubbed, each cause of criterion 2 gives its code and its line, and the run folder stays unchanged.
+
+  The exit codes of criterion 2 are those of `tools/open-review.ps1`, which shares them with DRS-REQ-022 through
+  `tools/drs-entry.ps1`. On exit 0, stdout is exactly `DRS Review opened`; on any other code, stdout is empty and
+  stderr is one line, `<cause>. <fix hint>`.
+
+  | Code | Cause |
+  | --- | --- |
+  | 0 | Opened: DIAdem reported the layout built. |
+  | 1 | The station cannot run: Node.js 24 or later is not on `PATH`, a station file is missing (such as `diadem/launch.vbs`, `diadem/review.vbs` or `tools/diadem-registration.ps1`; refused before anything is written or DIAdem is contacted), `diadem-support.json` is invalid, or an unexpected error. |
+  | 2 | Bad arguments, including a run folder that is not on a local drive (a UNC or device path). Nothing is written and DIAdem is not contacted. |
+  | 3 | A refused station root: equal to or inside an LBA run folder, or not a folder. Nothing is written. |
+  | 4 | A failed conversion (for DRS-REQ-022, a refused snapshot). DIAdem is not contacted. |
+  | 5 | No supported 64-bit DIAdem: none is registered, or `diadem-support.json` does not list the registered release for 64-bit (DRS-REQ-019). Nothing is written and DIAdem is not contacted. |
+  | 6 | DIAdem automation not registered: the registration metadata cannot be read or is invalid, `DIAdem.ToCommand` has no class, or the PowerShell host is 32-bit. |
+  | 7 | The DIAdem session cannot take the review: a DRS Review sheet already open, a Data Portal that is not empty, DIAdem busy, more than one DIAdem or one in another Windows session, or another DRS launch in progress or one that stopped unexpectedly. The station's copy of the run held open by its loaded review (Windows will not replace it) is refused the same way, before DIAdem is contacted, and that copy is left as it was. Existing data is not cleared. |
+  | 8 | DIAdem did not confirm the layout: it refused or failed the review command, or did not report the layout built. |
+
+  When no DIAdem is open, the entry starts one through `DIAdem.ToCommand`. DIAdem starts it hidden and can load its
+  example data into the Data Portal at startup, so the entry shows that window (`wndshow('shell','normal')`) and
+  `diadem/launch.vbs` empties its Data Portal before the review opens. Only that DIAdem, started by this launch while
+  it holds the launch mutex and still the only DIAdem once started, is emptied; if another DIAdem appeared meanwhile,
+  nothing is emptied and a Data Portal that is not empty gives code 7. An open DIAdem is used only while its Data
+  Portal is already empty.
+  DIAdem reports an error raised in a registered user command after its own words, so a session refusal of
+  `diadem/review.vbs` is recognised by its marker anywhere in the error and still gives code 7.
+- Verification: Test (T-018).
+
+### DRS-REQ-019: Supported DIAdem releases
+
+- Status: Proposed
+- Statement: The station shall name the 64-bit DIAdem releases it supports in `diadem-support.json`.
+- Rationale: LBA offers the station only where a supported DIAdem is installed, and must not guess which releases work (ADR-0017).
+- Acceptance Criteria:
+  1. `diadem-support.json` lists each supported DIAdem release by product version and bitness `64`. It is valid against its schema, and every station release carries it.
+  2. Each listed release is one that section 1 of `docs/architecture/diadem-python-integration.md` names, and the file names only product names and version numbers, nothing taken from NI's software.
+  3. The live route refuses a DIAdem release that the file does not list, with a fix hint.
+- Verification: Test (T-019).
+
+### DRS-REQ-020: Ecosystem requirements snapshot to TDMS
+
+- Status: Proposed
+- Statement: The converter shall convert an `ecosystem-requirements@1` snapshot to `requirements.tdms` under `<stationRoot>`.
+- Rationale: A reviewer sees each ecosystem repository's requirements status and API confidence level in DIAdem. The levels are computed by one builder in the ecosystem's CI and only shown here (ADR-0018).
+- Acceptance Criteria:
+  1. A file whose `schema` is not `ecosystem-requirements@1`, or that fails the schema, is refused with one line, before anything is written.
+  2. A synthetic snapshot converts to one group per repository, with the root properties, group properties and channels of ADR-0018, decision 2. Each value read back equals the snapshot's. An API element without a name converts to an empty string.
+  3. Every API level below L4, and every repository level below L4, carries the label `heuristic`. An `UNKNOWN` level carries its reason.
+  4. The conversion writes only under `<stationRoot>` and reads nothing but the snapshot file.
+- Verification: Test (T-020).
+
+### DRS-REQ-021: Ecosystem Review layout
+
+- Status: Proposed
+- Statement: The Ecosystem Review layout shall show, for each repository of a snapshot, its number of requirements at each normalized status, its API confidence level with its label, and beside that level the conclusion of ALW's `alw-judge` check run.
+- Rationale: The operator and the partners review the ecosystem's requirements and API confidence in one DIAdem sheet (ADR-0018).
+- Acceptance Criteria:
+  1. On the laptop, the layout script builds the "DRS Ecosystem Review" sheet from a converted actual ecosystem snapshot, with one table row per repository showing the counts, the level, the label, the distribution, for `UNKNOWN` the reason, and beside the level the `alw-judge` conclusion: the snapshot's value for a repository with a run, and `none` for a repository without one.
+  2. Selecting a repository lists its requirements and its API elements.
+  3. The sheet shows the snapshot's scope and build time. No confidence below L4 is shown without `heuristic`.
+- Verification: Test (T-021).
+
+### DRS-REQ-022: Snapshot entry from LBA
+
+- Status: Proposed
+- Statement: The station shall open an `ecosystem-requirements@1` snapshot in the Ecosystem Review layout from one command whose only inputs are the snapshot file and the station root.
+- Rationale: LBA 3.0.0's "Review Ecosystem Requirements in DIAdem" starts the station and reads back only an exit code and one line of cause, as it does for a run (ADR-0016, ADR-0017, ADR-0018).
+- Acceptance Criteria:
+  1. `tools/open-requirements.ps1 -Snapshot <file> -StationRoot <root>` converts the snapshot under `<root>` (DRS-REQ-020) and opens it in the "DRS Ecosystem Review" sheet (DRS-REQ-021).
+  2. It exits 0 only after DIAdem reports the sheet built. Otherwise it exits with a documented non-zero code and prints one line that names the cause and a fix hint. The causes are those of DRS-REQ-018, criterion 2, with a refused snapshot in place of a failed conversion of a run.
+  3. With DIAdem stubbed, each cause of criterion 2 gives its code and its line, and the snapshot file stays unchanged.
+- Verification: Test (T-022).
+
+### DRS-REQ-023: Frame correlator
+
+- Status: Proposed
+- Statement: The review layout shall act as the frame correlator of a LabVIEW-launch capture. On one cursor it shall offer every capability of LBA's frame correlator, and the extensions of ADR-0019.
+- Rationale: The operator's acceptance test for the DIAdem adoption (grant G25) is a DIAdem-based LabVIEW frame correlator with extended capabilities (#35). The station already shows the frame at the cursor (DRS-REQ-015); this requirement makes it a full correlator (ADR-0019).
+- Acceptance Criteria:
+  1. On the laptop, each parity capability P1 to P7 of ADR-0019 is checked against authorized real capture data and deliberate station-side marker actions. Use actual recorded gaps, unwritten frames, DETT event types and NI I/O Trace calls; do not inject missing cases or rewrite the capture. An unavailable case is not exercised, not passed, and remains outstanding for full acceptance.
+  2. On the same run, each extension E1 to E5 and E7 of ADR-0019 gives its known answer.
+  3. On the real run, each native E7 command gives the answer derived from the recorded data, and no unrevealed name appears in its output or its local log (#35). Synthetic commands against the host-free stub remain separate regression evidence.
+  4. The `Frames` group holds the correlation channels of ADR-0019, decision 3. For the synthetic run, each value equals its known answer, and a run without a trace gives the values ADR-0019 names for that case.
+  5. The median and maximum delay from a cursor step to the new picture, with E1's text shown, are recorded over 100 steps (E6).
+  6. In the operator's acceptance run, on one real LabVIEW-launch capture opened from LBA 3.0.0 (DRS-REQ-018), each of P1 to E7 has a verdict. For E7, Copilot CLI on the laptop answers the fixed task list in #35 using only E7; the redaction check runs on its transcript. Only the verdicts, the timings and the notes are recorded, with no run data (DRS-REQ-016).
+- Verification: Test (T-023), and Demonstration (the operator's acceptance run).
+  The Node-only E7 contract/stub and A7 regression are described in
+  [the agent API](../agent-api.md); they do not replace the DIAdem driver or real laptop acceptance.

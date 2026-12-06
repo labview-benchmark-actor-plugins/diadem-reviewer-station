@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: capture.json is not JSON: Expected property name or '}' in JSON at position 1 (line 1 column 2)

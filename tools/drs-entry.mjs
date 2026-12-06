@@ -1,0 +1,161 @@
+// The Node.js step of the station's LBA entries (tools/drs-entry.ps1, DRS-REQ-018). It reads one JSON request on
+// stdin and writes one JSON result on stdout, {"code":0,...} or {"code":<n>,"message":"<cause>. <fix hint>"}, and
+// exits with that code. The codes are those of tools/drs-entry.ps1.
+//
+//   {"action":"detect"}                                                          the supported DIAdem only (DRS-REQ-019)
+//   {"action":"review","runFolder":<dir>,"stationRoot":<dir>}                     the station root, the supported
+//                                                                                 DIAdem, then the run converted
+//                                                                                 under the root (DRS-REQ-014)
+//   {"action":"requirements","snapshotPath":<file>,"stationRoot":<dir>}           the station root, supported
+//                                                                                 DIAdem, then the snapshot
+//                                                                                 converted under the root
+//
+// Nothing is written before the station root and the DIAdem release are accepted. The DIAdem check reads the 64-bit
+// registration only; it never starts DIAdem or inspects its license. DRS_DIADEM_STUB (tests only) names a folder
+// whose registration.json replaces that registration.
+
+const CODE = Object.freeze({ station: 1, arguments: 2, stationRoot: 3, conversion: 4, unsupported: 5, unregistered: 6, session: 7 });
+const MINIMUM_NODE = 24;
+
+const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+const clause = (text) => oneLine(text).replace(/[\s.]+$/, '');
+const failure = (code, message) => ({ code, message: oneLine(message) });
+
+function registrationCause(error) {
+  const stderr = oneLine(error?.stderr);
+  if (stderr.startsWith('Cannot read DIAdem registration metadata')) return stderr;
+  const message = oneLine(error?.message);
+  if (/^(Invalid|Cannot read) DIAdem registration metadata/.test(message)) return message;
+  return 'Cannot read the DIAdem registration. Repair the 64-bit DIAdem installation and retry.';
+}
+
+async function readRequest() {
+  let text = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) text += chunk;
+  return JSON.parse(text.replace(/^\uFEFF/, ''));
+}
+
+async function checkDIAdem() {
+  const [{ readFile, stat }, { detectDIAdem, registrationScript, validateDIAdemSupport }] = await Promise.all([
+    import('node:fs/promises'), import('../src/diadem-support.mjs'),
+  ]);
+  const { default: support } = await import('../diadem-support.json', { with: { type: 'json' } });
+  try {
+    validateDIAdemSupport(support);
+  } catch (error) {
+    return failure(CODE.station, error.message);
+  }
+  // A missing probe is a broken station, not a broken DIAdem; detection would report it as unregistered (code 6).
+  if (!(await stat(registrationScript).catch(() => null))?.isFile()) {
+    return failure(CODE.station, 'The station is incomplete: tools/diadem-registration.ps1 is missing. Reinstall the pinned station release.');
+  }
+  const stub = process.env.DRS_DIADEM_STUB;
+  const options = { support };
+  if (stub) {
+    const { join } = await import('node:path');
+    options.platform = 'win32';
+    options.readRegistration = async () => JSON.parse(await readFile(join(stub, 'registration.json'), 'utf8'));
+  }
+  let detection;
+  try {
+    detection = await detectDIAdem(options);
+  } catch (error) {
+    return failure(CODE.unregistered, registrationCause(error));
+  }
+  return detection.available ? null : failure(CODE.unsupported, detection.cause);
+}
+
+async function review({ runFolder, stationRoot }) {
+  const [{ stat }, { isAbsolute, resolve }, { checkStationRoot, convertRun }] = await Promise.all([
+    import('node:fs/promises'), import('node:path'), import('../src/convert.mjs'),
+  ]);
+  // diadem/review.vbs opens frames only from a drive-letter capture folder, which convertRun records as the resolved
+  // run folder; refuse UNC (\\server\share) and device (\\?\, \\.\) paths here, before anything is converted or
+  // DIAdem is started. C:/runs/run resolves to C:\runs\run and is accepted.
+  if (typeof runFolder === 'string' && (/^[\\/]{2}/.test(runFolder)
+    || (process.platform === 'win32' && isAbsolute(runFolder) && !/^[A-Za-z]:\\/.test(resolve(runFolder))))) {
+    return failure(CODE.arguments, `The run folder ${runFolder} is not on a local drive. Give -RunFolder as a drive-letter path on this laptop; nothing was written and DIAdem was not contacted.`);
+  }
+  if (typeof runFolder !== 'string' || !isAbsolute(runFolder) || typeof stationRoot !== 'string' || !isAbsolute(stationRoot)) {
+    return failure(CODE.arguments, 'Give -RunFolder and -StationRoot as absolute paths. Nothing was written and DIAdem was not contacted.');
+  }
+  if (!(await stat(runFolder).catch(() => null))?.isDirectory()) {
+    return failure(CODE.arguments, `The run folder ${runFolder} is not a folder. Select a finished LBA run folder; nothing was written.`);
+  }
+  try {
+    await checkStationRoot(stationRoot, runFolder);
+    const root = await stat(stationRoot).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+    if (root !== null && !root.isDirectory()) {
+      return failure(CODE.stationRoot, `Station root refused: ${stationRoot} is not a folder. Choose a folder outside every LBA run folder; nothing was written.`);
+    }
+  } catch (error) {
+    return failure(CODE.stationRoot, `Station root refused: ${clause(error.message)}. Choose a station root outside every LBA run folder; nothing was written.`);
+  }
+  const refusal = await checkDIAdem();
+  if (refusal !== null) return refusal;
+  try {
+    const { tdmsPath } = await convertRun({ runDir: runFolder, stationRoot });
+    return { code: 0, tdms: tdmsPath };
+  } catch (error) {
+    if (error.runFileInUse) {
+      return failure(CODE.session, `The station's copy of this run is in use, most likely by its DRS Review open in DIAdem: ${error.runFileInUse} could not be replaced. Use that review, or close DIAdem without saving and retry; the copy was left as it was and DIAdem was not contacted.`);
+    }
+    return failure(CODE.conversion, `The run was not converted: ${clause(error.message)}. Select a finished LBA run folder and check the station root; DIAdem was not contacted.`);
+  }
+}
+
+async function requirements({ snapshotPath, stationRoot }) {
+  const [{ stat }, path, { checkStationRoot }, { convertRequirements }] = await Promise.all([
+    import('node:fs/promises'), import('node:path'), import('../src/convert.mjs'), import('../src/requirements.mjs'),
+  ]);
+  const { isAbsolute, resolve } = path;
+  const isLocalAbsolute = (value) => typeof value === 'string'
+    && isAbsolute(value)
+    && (process.platform !== 'win32' || /^[A-Za-z]:[\\/]/.test(value));
+  if (!isLocalAbsolute(snapshotPath) || !isLocalAbsolute(stationRoot)) {
+    return failure(CODE.arguments, 'Give -Snapshot and -StationRoot as absolute local paths. Nothing was written and DIAdem was not contacted.');
+  }
+  try {
+    await checkStationRoot(stationRoot);
+    const root = await stat(stationRoot).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+    if (root !== null && !root.isDirectory()) {
+      return failure(CODE.stationRoot, `Station root refused: ${stationRoot} is not a folder. Choose a folder outside every LBA run folder; nothing was written.`);
+    }
+  } catch (error) {
+    return failure(CODE.stationRoot, `Station root refused: ${clause(error.message)}. Choose a station root outside every LBA run folder; nothing was written.`);
+  }
+  const refusal = await checkDIAdem();
+  if (refusal !== null) return refusal;
+  try {
+    const result = await convertRequirements({ snapshotPath: resolve(snapshotPath), stationRoot: resolve(stationRoot) });
+    return { code: 0, tdms: result.tdmsPath };
+  } catch (error) {
+    return failure(CODE.conversion, `The snapshot was not converted: ${clause(error.message)}. Select a valid ecosystem-requirements@1 snapshot and check the station root; DIAdem was not contacted.`);
+  }
+}
+
+async function main() {
+  const version = process.versions.node;
+  if (!(Number(version.split('.')[0]) >= MINIMUM_NODE)) {
+    return failure(CODE.station, `Node.js ${version} is too old for the station. Install Node.js ${MINIMUM_NODE} or later and retry.`);
+  }
+  let request;
+  try {
+    request = await readRequest();
+  } catch {
+    return failure(CODE.station, 'The station entry received no request. Run tools/open-review.ps1 rather than this file.');
+  }
+  try {
+    if (request?.action === 'detect') return (await checkDIAdem()) ?? { code: 0 };
+    if (request?.action === 'review') return await review(request);
+    if (request?.action === 'requirements') return await requirements(request);
+    return failure(CODE.station, 'The station entry received an unknown request. Run a tools/open-*.ps1 entry rather than this file.');
+  } catch (error) {
+    return failure(CODE.station, `The station failed unexpectedly: ${clause(error?.message)}. Reinstall the pinned station release and retry.`);
+  }
+}
+
+const result = await main();
+process.stdout.write(`${JSON.stringify(result)}\n`);
+process.exitCode = result.code;

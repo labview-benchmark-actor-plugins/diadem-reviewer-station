@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: the station root <work>/convert-refusals/captures/run-<uuid>/station puts the run inside a captures\run-* folder (<work>/convert-refusals/captures/run-<uuid>/station); the converter never writes there (ADR-0002)

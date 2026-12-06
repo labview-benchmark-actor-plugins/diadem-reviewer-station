@@ -1,0 +1,16 @@
+exit: 0
+stdout:
+usage: drs-convert --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]
+       drs-convert <runFolder> --station-root <dir> [--utc-offset <+hh:mm>] [--dett-max-mib <n>] [--dett-max-records <n>]
+                   [--uniform-max-mib <n>]
+
+  --station-root <dir>     where <run folder name>/run.tdms is written (never inside captures
+un-*)
+  --utc-offset <+hh:mm>    the run's UTC offset, -12:00 to +14:00, when NITraces has no DETT .det and .txt pair;
+                           a negative one is written --utc-offset=-05:00
+  --read-det <file>        decode a DETT .det trace and print its summary
+  --dett-max-mib <n>       the DETT reader's input limit in MiB (default 256)
+  --dett-max-records <n>   the DETT reader's record limit (default 8000000)
+  --uniform-max-mib <n>    the most channel data of the Uniform group in MiB (default 512)
+  --help                   print this help
+stderr:

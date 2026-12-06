@@ -1,0 +1,142 @@
+# diadem-reviewer-station — Test Plan
+
+> Standards baseline: `repo-standards-review` v0.15.0. Test cases follow
+> ISO/IEC/IEEE 29119-3. Test IDs are `T-NNN`; each traces to the requirements
+> it verifies.
+
+## Test cases
+
+Native DIAdem trials use only operator-authorized real captures and actual
+ecosystem snapshots. Synthetic fixtures remain valid for host-free regressions,
+not native acceptance. Do not edit a capture or manufacture a missing event to
+complete a case. Record an unavailable case as **not exercised**, keep its gate
+open, and keep all real-derived state and images on the laptop.
+
+| ID | Requirement | Level | Approach |
+| --- | --- | --- | --- |
+| T-001 | DRS-REQ-001 | Repository | Run `python3 .repo-standards-review/check_consumer.py` and assert exit 0; assert that the `consumer-check` job ran green on the pull request and on the push to `develop`, and that the `main` and `develop` rulesets require it. |
+| T-002 | DRS-REQ-002 | Documentation | Assert that the `wiki-validate` job passed on the pull request with `problem_count` 0. After the merge into `develop`, assert that the `wiki-publish` job pushed the wiki and that its `--check` of a fresh clone exited 0. |
+| T-003 | DRS-REQ-003 | Repository | Feed the guard step the head branches `feature/x`, `develop`, `release/0.1.0` and `hotfix/0.1.1`; assert that it fails the first two and passes the last two; assert that the `main` ruleset requires the check. |
+| T-004 | DRS-REQ-004 | Documentation | Clone the published wiki; seed its head with `projectbuddy-wiki` at `946469e` into a throwaway PostgreSQL 19 cluster, never a shared database; assert that `seed` accepts it and that `project --commit <head>` reports 0 findings with exit 0. |
+| T-005 | DRS-REQ-005 | Unit, and laptop | Convert a generated synthetic run with every input; read `run.tdms` back with a TDMS reader and assert the groups, channels, lengths, time order, waveform properties and root properties of ADR-0002 and ADR-0009; convert it without traces and assert `absent_inputs`. On the laptop, open a real run's `run.tdms` in Measurement Data Viewer 0.6.0 and record pass or fail of criterion 5, with no run data. |
+| T-006 | DRS-REQ-006 | Unit | Fetch `dett-1.6.7.det` and `dett-1.6.7.expected.json` from `labview-benchmark-actor` at `ext-v2.0.1`; assert the trace's SHA-256 equals `sha256` in the expected file; decode with the vendored reader and assert each listed field equal. Runs on CI with no NI software. |
+| T-007 | DRS-REQ-007 | Unit | Generate a run with instants known to the microsecond in every input, including a DETT event 1 µs after `T0` and one input with a deliberate offset; assert every `Time_s` and `Time` within the stated tolerances, the root properties, and that the offset is kept. |
+| T-008 | DRS-REQ-008 | Unit | With the process time zone set to one zone, convert synthetic pairs recorded at another offset, at an offset that changes mid-export, with and without `--utc-offset`, with an agreeing and a mismatching `--utc-offset`, at -05:00, at offsets in the ambiguous band (+12:00, +14:00] with and without `--utc-offset`, over 12 hours, and in relative time, and NI I/O Trace XML and CSV exports with no pair, with and without `--utc-offset`, with `T0` just after local midnight and calls on both sides of it, with a first DETT row at 00:00:00 with and without `--utc-offset`, and with one XML and one CSV call whose end, not its start, makes the span over 12 hours, and XML and CSV calls at 09:00 and 22:00 around `T0` at 00:00, at 23:00 and 01:00 around `T0` at 12:00, out of order by 1 ms and by exactly 1 s, steps back of 1.001 s, of 1.2 s in two steps and of exactly 12 hours, calls at 13:00 and 01:30 and at 13:00 and 12:00 around `T0` at 13:00, at 23:00, 11:30, 23:00 and 11:30 around `T0` at 12:00 and at 20:00, 09:00 and 20:00 around `T0` at 20:00, calls under 1 s apart across midnight (00:00:00.5 then 23:59:59.8 around `T0` at 00:00, and 23:59:59, 00:00:00.5 then 23:59:59.8 around `T0` at 23:00), 00:30 then 23:00 and 00:30 then 12:30 around `T0` at 00:00, an XML end 2 s before its start, and call ends that make a span across midnight over 12 hours, and a DETT pair over 13 hours and across midnight; assert the offset properties, the calls' UTC times, or the refusal and its message (`test/utc-offset.test.mjs`). |
+| T-009 | DRS-REQ-009 | Unit | Feed `NITraces` folders with two files of each kind (`.det`, `.txt`, `.nitrace`, `.xml`, `.csv`), a `.txt` without a `.det`, and DETT pairs with a missing row, a renumbered row and a row 2 µs off, and with a renumbered row before a row with a bad time and the reverse, and with 100,000 malformed rows after row 0 (parsing stops at row 1); parse a CSV of 20,000,000 `a` lines and a DETT text of 130,000,000 line ends, which aborted V8 before, and assert each is refused at its first record; assert each refusal and the file or row it names. Assert that a matching pair fills the text channels and that a `.det` alone is converted with `absent_inputs`. Spy on `readDettTrace`: assert `maxInputBytes` 256 MiB and `maxRecords` 8,000,000; with `--dett-max-records 500`, assert the public trace is refused with the file, `limit-records`, the limit and both remedies (`test/dett-limits.test.mjs`). Parse synthetic NI I/O Trace XML and CSV exports, including a negative status, and assert the `VisaCalls` channels; assert that the CSV is used only without an XML, and that an unknown XML element, a DTD, a character or character reference outside XML 1.0's Char production (zero-padded ones included, and `&#0000;`), a literal `]]>` outside CDATA, a comment holding `--` or ending in `-`, an XML declaration that is misplaced, malformed or names an encoding other than UTF-8, white space other than XML's S in a tag or outside the root, a reference or CDATA section outside the root, and a text export over the read limit are refused; assert that CRLF and a lone CR read as LF, that a literal tab in an attribute value reads as a space that `&#13;` and `&#9;` keep their characters and that zero-padded references such as `&#00000065;` and `&#x0000041;` read as their characters (`test/nitraces.test.mjs`). |
+| T-010 | DRS-REQ-010 | Unit | Convert a synthetic run with each LBA marker kind, DETT User Defined events and a `markers.station.json`; assert the `Markers` rows, their times, fields and order (by integer nanoseconds, so a DETT tag and a station marker at 1.005 ms stay a tie in source order); convert again and assert the same rows. Add station markers with the converter's writer; assert that it writes only `markers.station.json` in the station's run folder, keeps earlier entries, and refuses a station root in a run, a label over 80 characters, a non-finite `instantMs`, a `createdAt` that is not ISO 8601 or names a day its month lacks (2031-02-30, on add and on read), a non-finite or negative `lockTimeoutMs` and a sidecar it cannot read, and that a conversion refuses such a sidecar; run writers concurrently, in one process and in separate `node` processes, and assert that every marker survives or a writer is refused `busy` with nothing lost, that a lock held by another writer is waited for about 2 s, refused `busy` and left in place, that a lock whose body another writer replaced is left in place on release, and that a lock whose body cannot be written is removed while a foreign lock put in its place, an empty decoy or a body replaced in place is left (T-010.3). |
+| T-011 | DRS-REQ-011 | Unit | Generate resource and GPU samples at known irregular times with one gap over 0.5 s and one of exactly 0.5 s; assert the grid start, the interpolated values against a reference computed from the input files, the NaN points, the waveform properties and the unchanged raw groups. |
+| T-012 | DRS-REQ-012 | Unit | Generate DETT events and NI I/O Trace calls at known instants, including some on bin starts; assert the channels, their waveform properties, each bin, the sums per channel and the sums of each 100 bins; with curves and events together, assert that the bins start with the 0.1 s grid. Assert that a group over its size limit is refused, naming `--uniform-max-mib`. |
+| T-013 | DRS-REQ-013 | Unit | Convert synthetic runs with an overflowed DETT trace, a trace that starts after the first frame and a complete trace; assert the span, overflow, count, clock, lag and `late_start` properties. |
+| T-014 | DRS-REQ-014 | Unit | Make a synthetic run folder read-only, record each file's name, size and SHA-256, convert it with a `markers.station.json`, and assert the conversion succeeds, writes only under `<stationRoot>` and leaves the listing unchanged; assert that a `<stationRoot>` inside `captures\run-*` is refused, and that one equal to or inside any LBA run folder (a folder holding a run marker such as `capture.json`, wherever it is) is refused while one holding earlier `run-<uuid>\run.tdms` outputs is accepted (T-014.4); assert that a station run folder swapped for a link into the run while a station marker is added (during the lock wait, just after the lock is taken, just before the staging open, during the staging write) is refused `root-in-run` with the run folder unchanged and no staging file left in it; and that a station root swapped for a link into a run after `run.tdms` is staged is refused before the rename. |
+| T-015 | DRS-REQ-015 | Windows unit, laptop | Host-free Windows tests restore overwritten root values after a failed open and refuse missing or incomplete indexes; the launch guards of the live route (contention, abandoned ownership, release after each launch) are tested against a DIAdem stub on every platform (T-018). Cursor regressions preserve causal/nearest ties and bound a 100,000-packet gap to 20 time reads and one `ShownRow` read. Separately, on the operator's laptop, run the layout script on an authorized, converted real run; step the cursor through the positions of criterion 2 and compare the picture and text box with the recorded frames; time 100 cursor steps. Report each position's verdict, including any not exercised, and the median and maximum times on the pull request, with no run data. |
+| T-016 | DRS-REQ-016 | Repository | Run the data-boundary check against test commits holding each refused file kind and a run folder name with a UUID; assert that each fails, and passes once listed in `test/fixtures/APPROVED.md` with a link; assert that the check runs on pull requests and pushes to `develop`. |
+| T-018 | DRS-REQ-018 | Unit, and laptop | With DIAdem stubbed (`DRS_DIADEM_STUB`, `test/helpers/diadem-stub.ps1`), run `tools/open-review.ps1 -RunFolder -StationRoot` with LBA's exact command line (`powershell.exe` on Windows, `pwsh` elsewhere, so CI runs it) for each cause of criterion 2 (including a DRS Review already open, which `diadem/review.vbs` marks as a session refusal, a run folder that is not on a local drive, and each station file the entry needs) and assert its exit code from the table under DRS-REQ-018, one line on stderr, empty stdout, an unchanged run folder (tree digest) and the stub's record of DIAdem contact, including a session refusal reported after DIAdem's own words about the user command (code 7), and on Windows a station copy of the run held open as DIAdem holds a loaded review's file (code 7, the copy unchanged); assert that success prints only `DRS Review opened` with empty stderr, that a DIAdem the entry started is shown and marked for emptying (`DrsLaunchFresh` 1) while an open DIAdem, or a started one joined by another DIAdem before the review command, is not (`DrsLaunchFresh` 0), and that the launch mutex is released after each launch (`test/open-review.test.mjs`). On the laptop, starting with no DIAdem open, open an authorized real run from LBA and assert exit 0 after `DrsLaunchResult` reports the layout built, with DIAdem visible on DRS Review; a second launch then gives code 7. |
+| T-019 | DRS-REQ-019 | Unit | Validate `diadem-support.json` against its schema; assert that each listed release is named in section 1 of `diadem-python-integration.md`; with a stubbed DIAdem of an unlisted release, assert that `tools/open-review.ps1` refuses it with code 5 and its fix hint before DIAdem is contacted and before anything is written (`test/open-review.test.mjs`). |
+| T-020 | DRS-REQ-020 | Unit | Convert synthetic snapshots with one repository per normalized status and per level L0 to L4, one `UNKNOWN` and one `local` scope; read `requirements.tdms` back and assert each property, channel and label; assert that a wrong schema name and a malformed file are refused before any write, a station root inside an LBA run folder is refused, and that nothing is written outside `<stationRoot>`. |
+| T-021 | DRS-REQ-021 | Windows unit, and laptop | On the laptop, build the Ecosystem Review sheet from a converted actual ecosystem snapshot; check the table, including the `alw-judge` conclusion beside the level for a repository with a run and `none` for one without, if both occur. In **Repositories**, select a cell and choose **Show details for &lt;repository&gt;** from its context menu; choose a different row the same way, then return to the first. Check that the heading, requirements and API elements match only the named repository each time. Check the scope, build time and `heuristic` for every level below L4. Record verdicts and unavailable cases, never invented rows. The host-free Windows test exercises the menu handlers, not native event delivery. |
+| T-022 | DRS-REQ-022 | Unit, and laptop | With DIAdem stubbed, run `tools/open-requirements.ps1 -Snapshot -StationRoot` for each cause of criterion 2 and assert its exit code, its one line and an unchanged snapshot file (`test/open-requirements.test.mjs`); on the laptop, open a converted actual ecosystem snapshot and assert exit 0 after DIAdem reports the sheet built. |
+| T-023 | DRS-REQ-023 | Unit, and laptop | The Node test checks ADR-0019 decision 3's correlation channels on a synthetic run with known answers and on a run without traces. For a written frame 166.6669921875 ms after `startMs` and a marker at `instantMs` 166.666992 (both 166,666,992 ns after `T0`), assert their `Time_s` values are equal and the frame's `MarkerCount` counts the marker. At exactly another written frame's instant, assert a DETT event and an I/O Trace call are each counted in that frame's window. For two written frames at one instant with a DETT event, an I/O Trace call and a marker in their interval, assert only the later frame counts them, the earlier frame's three counts and three first rows are 0, and both frames have the same `NextWrittenRow`. For each of `DettEvents`, `VisaCalls` and `Markers`, assert the sum of counts over written rows equals the number of that group's rows at or after the first written instant. For every row of `DettEvents`, `VisaCalls` and `Markers`, assert the last `Frames` row with `Time_s` at most that row's `Time_s` has a `ShownRow` equal to the written row whose window contains it; before the first written frame, `ShownRow` is 0 (and if no packet precedes the row, no frame is shown). Across all groups, assert `Time_s` order equals instant order, ties included. Against the host-free stub, script each E7 command on synthetic inputs with a gap, an unwritten frame, two markers, DETT events of two types and NI I/O Trace calls; assert its known answer and that no unrevealed name appears in output or the local log (#35). Separately, on the laptop, check P1 to P7 and E1 to E5 using authorized real data, a genuine second capture for E4 and station-side marker actions; time E6 over 100 steps with E1 shown. For native E7, Copilot CLI answers this fixed task list using only E7: step to the slowest VISA call, read the frame and E1 list there, add a station marker, and make the E5 report; record the verdict and check transcript redaction (#35). Unavailable native cases stay outstanding, not passed. The Node part also compares the correlation channels of the synthetic run, read back as canonical JSON, with an approved baseline (approval check A3, harness #39). |
+
+The T-021 selector uses NI's documented [channel-table context menu](https://www.ni.com/docs/en-US/bundle/diadem/page/contextmenu/objects/contextmenu_objects_imenupoint.htm) and [ActiveRow](https://www.ni.com/docs/en-US/bundle/diadem/page/scriptview/properties/view_property_activerow_itochanneltableint.htm). Highlighting a cell alone is not the activation gesture; no chart cursor needs to move.
+
+### T-015 operator trial
+
+1. Convert the authorized finished capture with `drs-convert <runFolder>
+   --station-root <dir>`, outside the original capture. From the repository root
+   in a laptop PowerShell, run `.\tools\open-review.ps1 -Tdms <converted run.tdms>`,
+   the developer route of the station's entry; it checks the DIAdem release against
+   `diadem-support.json` before DIAdem contact, as the LBA route does.
+   Missing or blank `-Tdms` is refused before generation or DIAdem contact.
+   If DIAdem is already open, use `-UseOpenDIAdem` only when
+   you intend to switch to the review sheet and there are no loaded channels
+   (NI's `EXAMPLE` data shown at DIAdem start counts). Proceed only when it prints
+   `DRS Review opened`; any other ending, or a DIAdem error dialog, is a launch
+   failure. A launch failure exits with a code from the table under DRS-REQ-018 and
+   one line of cause and fix hint. A run whose header is refused (not a DRS run, or its capture folder
+   is missing) is never loaded; a failure after loading removes the groups, root
+   properties and `DRS Review` sheet that the attempt added and restores prior
+   root-property values and the previous VIEW cursor callback list, including
+   failures after event registration. NI documents
+   [`OnCursorChanged`](https://www.ni.com/docs/en-US/bundle/diadem/page/scriptview/events/view_events_cursorchanged.htm)
+   as a read/write string property. An incomplete rollback is reported with the original
+   failure: stop and inspect it rather than retrying blindly. To measure launch time, use
+   `Measure-Command { .\tools\open-review.ps1 -Tdms <converted run.tdms> }`
+   (with the same switch if appropriate). This is VIEW setup time, **not**
+   a Benchmark Actor capture time.
+
+   For retests after editing registered user commands, establish that the new
+   code is loaded; a file edit alone is not proof. NI documents
+   [`ScriptCmdReset`](https://www.ni.com/docs/en-US/bundle/diadem/page/comoff/scriptcmdreset.htm)
+   as an end-of-script restart that reinitializes all script-global variables
+   and user commands and deletes variables created with `GlobalDim`. Use it
+   only with explicit operator permission covering that script-engine state.
+   Permission to reset DRS-owned Data Portal groups does not cover this wider
+   effect. The launcher does not reset the engine automatically.
+
+2. If the verified real review is already open, **do not relaunch**. Do not run
+   `check-synthetic.vbs` or generate invented input for this trial.
+   In **DRS Review**, move the free crosshair in any populated plot. The resource,
+   disk, GPU, DETT, VISA and marker plots share seconds from the run start. Use
+   `DrsZoomAll` in SCRIPT with bounds derived from the actual frame times to
+   zoom all six together. Compare the visible graphic, caption and event table
+   with the original recorded images and channel values:
+
+   | Cursor position | Expected graphic and caption |
+   | --- | --- |
+   | Before the first written frame | No picture; the first written frame is still ahead. |
+   | At a written frame's recorded instant | The latest written frame at that instant; zero cursor distance. |
+   | Between two distinct written instants, nearer the later one | The earlier causal picture remains; the nearer frame is still in the future. |
+   | At an actual unwritten packet | The preceding written picture remains; the caption identifies the unwritten nearest packet. |
+   | After the last packet | The last written picture remains; the caption identifies the past-end position. |
+
+   If the capture contains no unwritten packet, report that check as **not
+   exercised**, not passed. Do not inject a packet, remove a real image or
+   relabel another condition to fill the case. The replay can establish the
+   applicable cases without completing full T-015.
+3. Set all plot bounds to the full recorded span with `DrsZoomAll`, then in
+   SCRIPT run `Call DrsTimeCursorSteps()`. It alternates between the first and
+   last written frames for 100 steps and measures from setting X through the
+   callback and `View.Refresh()` (DIAdem stopwatch 49), and reports the median
+   and maximum in ms in the DIAdem logfile. This is not a monitor scan-out
+   measurement. Missing callbacks or missing PNGs are failures, not samples.
+   Offline, `cscript //nologo test\review-cursor.wsf` checks the **same** cursor
+   row selection but does not verify rendering or performance.
+4. Keep the finished-capture replay separate from the fresh Actor-to-picture
+   trial (#50). With explicit recording approval and no customer data or
+   secrets visible, start a genuine Benchmark Actor capture. Start the elapsed
+   measurement at Actor run start, convert and open that capture, and stop at
+   the first visually verified correct picture. If either endpoint cannot be
+   observed, record the step as blocked. Do not substitute replay, conversion,
+   launcher or cursor latency for this measurement.
+5. Record only verdict and aggregate timings for the run; never export paths,
+   screenshots, logs, capture IDs, traces or hardware names. Keep free-text
+   feedback local until sanitized. For each of **launch**, **SCRIPT**, **VIEW**,
+   and **Actor to VIEW**, record *unassisted / needed help / blocked* plus one
+   improvement. Link it to the relevant draft in
+   [ecosystem #74](https://github.com/svelderrainruiz/ecosystem/issues/74);
+   retest the changed step before promoting the draft to a release requirement.
+
+## Approval checks (regression)
+
+These checks compare outputs with reviewed baselines under ADR-0020. A1 to A4
+and A7 use host-free synthetic fixtures; native A5 and A6 use authorized real data.
+They supplement, not replace, acceptance tests or change requirement status.
+A1, A2 and A4 are the Node harness (#39); A3 is FC-INDEX (#38); A5 and A6
+come from the laptop layout work. The latter checks are planned, not CI tests.
+
+| ID and baseline name | Output | Requirements guarded | Where it runs |
+| --- | --- | --- | --- |
+| A1 `convert-<case>.approved.json` | Each synthetic run in `test/convert.test.mjs`: `run.tdms` read back as canonical JSON, including file, group and channel properties, types, lengths and values. | DRS-REQ-005, DRS-REQ-007, DRS-REQ-010, DRS-REQ-011, DRS-REQ-012, DRS-REQ-013 | Node, CI (#39) |
+| A2 `requirements-public.approved.json`, `requirements-local-private-unread.approved.json` | Both synthetic requirement fixtures' `requirements.tdms`, read back as canonical JSON with properties, types, lengths and values. | DRS-REQ-020 | Node, CI (#39) |
+| A3 `frames-correlation-<case>.approved.json` | Correlation channels and `interval_median_s` of each synthetic FC-INDEX case, read back from `run.tdms` as canonical JSON. | DRS-REQ-023 | Node, CI (#38) |
+| A4 `cli-drs-convert-*.approved.txt`, `cli-drs-requirements-*.approved.txt` | Each CLI's usage, one success summary and one line per refusal code reachable by the tests, with paths replaced by placeholders. | DRS-REQ-005, DRS-REQ-008, DRS-REQ-009, DRS-REQ-014, DRS-REQ-020 | Node, CI (#39) |
+| A5 `diadem-*.approved.json` on the laptop | Authorized real run's VIEW and REPORT state as JSON: sheets, areas, channels, cursor instant, `ShownRow`, E1 list and report fields. | DRS-REQ-015, DRS-REQ-023 | DIAdem laptop (layout work) |
+| A6 screenshot baselines on the laptop | Screenshots of VIEW and the E5 report page for the authorized real run, compared with operator-approved screenshots. | DRS-REQ-015, DRS-REQ-023 | DIAdem laptop (layout and acceptance work) |
+| A7 `agent-stub-transcript.approved.json` | E7 command transcript from `test/agent-approvals.test.mjs`: every command/step kind, exit code, cause and redacted JSON. `test/agent.test.mjs` and `test/agent-stdio.test.mjs` add known-answer, HMAC/leak, I/O/boundary and shared CLI/MCP checks. Stub JSON reports are not rendered NI REPORTs; see `docs/agent-api.md` for the exact baseline addition. | DRS-REQ-023 | Node, CI (FC-AGENT-API, #44); no laptop acceptance claim |
+
+Host-free JSON and text baselines are under `test/approvals/`; both A5 and A6
+stay on the laptop outside the repository. A5 may export only its verdict and
+tested code commit; A6 may additionally report size and pixel difference.
+No real-derived baseline is committed (DRS-REQ-016, ADR-0015). Release CI must
+reject missing, failing or wrong-commit native evidence (#49); a passing Node
+test is not a substitute.
