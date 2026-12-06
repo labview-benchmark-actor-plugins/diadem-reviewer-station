@@ -6,7 +6,9 @@ import { COMMANDS } from './agent-contract.mjs';
  *
  * open(args, context) reads/opens one run; returns { state }. The context supplies resolved runDir,
  * stationRoot, stationRunDir, matches(raw, selector), and writeStubReport(kind, payload).
- * The latter writes redacted, explicitly non-rendered JSON evidence, NOT a NI REPORT.
+ * The latter accepts { markers, pages, fromS?, untilS? }, with iterable marker/page records,
+ * and incrementally writes redacted stub-report@2 JSON, NOT a NI REPORT. Run-wide markers
+ * are shared at document level; page.state omits only that list, never its E1 contents.
  *
  * state() -> { instantS, ShownRow, frame, curves, E1, markers } (see docs/agent-api.md).
  * cursorSet(args), cursorStep(args) -> { state, selection? }.

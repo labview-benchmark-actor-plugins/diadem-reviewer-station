@@ -160,6 +160,31 @@ Clip evidence contains one page record per written frame (including earlier writ
 each page's causal state still identifies the last written tie. Neither report type changes
 the cursor. Every document carries `evidence: "stub"`, `rendered: false`, `acceptance: false`.
 
+### Stub report storage format
+
+New cursor and clip documents use `schema: "diadem-reviewer-station/stub-report@2"`.
+Unlike `@1`, the run-wide `markers` list occurs **once at document level**, not in every
+`pages[].state`. Each page retains its full causal state otherwise, including all actual
+`E1.dett`, `E1.visa` and `E1.markers` entries, counts, curves and frame information.
+To reconstruct the ordinary state shape, combine a page's state with the document's
+`markers`. Clip `fromS`/`untilS`, page ordering, inclusive endpoints and written ties are
+unchanged. Cursor pages still contain `{state}`; clip pages contain `{frame,state}`.
+Existing `@1` files are not rewritten. CLI/MCP schemas, returned report metadata and the
+A7 transcript are unchanged; neither storage version is native NI REPORT evidence.
+
+The producer creates clip pages lazily. The store redacts and serializes each shared marker
+and each page separately, awaiting each write before requesting the next record. It never
+builds a whole-report object/string or repeats run-wide marker metadata per frame. Additional
+report buffering is linear in shared markers plus the largest page, not frames × run-wide
+markers. The loaded TDMS and existing issued-hash registry still consume memory; a large
+actual E1 window still costs memory, and tied pages retain their full E1.
+There is no report-size cap or new command option. Metadata is returned only after writes,
+ownership rechecks and close succeed. A failure removes the incomplete file only while its
+identity and station boundary can still be verified; otherwise it may remain for operator
+inspection. Secondary close or cleanup failures are retained with the original cause in an
+aggregate error, preserving the primary error code and the normal redacted failure/logging
+contract. The command still fails explicitly, without success-shaped report metadata.
+
 ## FC-LAYOUT driver handoff
 
 Implement the interface in [src/agent-driver.mjs](../src/agent-driver.mjs):
@@ -173,7 +198,9 @@ Implement async `open(args, context)`, `cursorSet(args)`, `cursorStep(args)`, `s
 `markerAdd(args)`, `markerRemove(args)`, `reportCursor()` and `reportClip(args)` with the
 data shapes above. `context` provides checked absolute `runDir`, `stationRoot`,
 `stationRunDir`, `matches(raw, selector)` and `writeStubReport(kind, payload)`.
-The latter is for stub JSON only; a DIAdem driver must perform and verify native report export,
+The latter takes `{markers, pages, fromS?, untilS?}` with iterable marker/page records;
+page states omit their run-wide marker list as specified by `stub-report@2` above.
+It is for stub JSON only; a DIAdem driver must perform and verify native report export,
 not use it as an acceptance substitute. Throw on failures (an `AgentError` code or I/O error);
 never print, return a success-shaped fallback, reveal names itself, or write to the input.
 
@@ -186,6 +213,11 @@ semantics and use the approved DIAdem automation route. Laptop acceptance remain
 
 `test/agent.test.mjs` checks known answers, RFC 4231 HMAC output, privacy including errors,
 operator reveal/revoke, marker boundaries, station I/O failures and unchanged input bytes.
+Its synthetic 2,048-page/2,048-marker regression runs the real producer and store in a
+64 MiB-heap Node child, with an allocation-sensitive marker-copy guard that stops the old
+amplification before heap exhaustion; it checks every output page, trace and marker.
+Regressions also check lazy page protection, awaited writes, write/close failures and
+ownership-safe cleanup when a report path has been replaced.
 `test/agent-stdio.test.mjs` checks real Node CLI/MCP subprocesses, protocol-only stdout,
 same-command parity, malformed/oversized input and transport failures.
 Only the existing synthetic generator is used; no operator/customer captures are read.

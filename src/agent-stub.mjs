@@ -213,7 +213,7 @@ export class StubDriver {
     };
   }
 
-  stateAt(instantS) {
+  stateAt(instantS, { includeMarkers = true } = {}) {
     const packet = upperBound(this.values('Frames', 'Time_s'), instantS) - 1;
     const shown = packet < 0 ? 0 : this.values('Frames', 'ShownRow')[packet];
     const next = shown ? this.values('Frames', 'NextWrittenRow')[shown - 1] : 0;
@@ -256,7 +256,7 @@ export class StubDriver {
       E1: { fromS: shown ? this.values('Frames', 'Time_s')[shown - 1] : null,
         untilS: next ? this.values('Frames', 'Time_s')[next - 1] : null,
         dettCount: dett.length, visaCount: visa.length, markerCount: markers.length, dett, visa, markers },
-      markers: this.markers.map((marker, i) => this.markerData(marker, i)),
+      ...(includeMarkers ? { markers: this.markers.map((marker, i) => this.markerData(marker, i)) } : {}),
     };
   }
 
@@ -286,7 +286,8 @@ export class StubDriver {
   }
 
   async reportCursor() {
-    return this.context.writeStubReport('cursor', { pages: [{ state: await this.state() }] });
+    const { markers, ...state } = await this.state();
+    return this.context.writeStubReport('cursor', { markers, pages: [{ state }] });
   }
 
   async reportClip({ fromMarkerId, toMarkerId }) {
@@ -294,10 +295,21 @@ export class StubDriver {
     const from = this.marker(fromMarkerId).instantS;
     const to = this.marker(toMarkerId).instantS;
     if (to < from) throw new AgentError('clip-order');
-    const pages = this.values('Frames', 'Time_s').flatMap((time, i) =>
-      this.values('Frames', 'Written')[i] && time >= from && time <= to
-        ? [{ frame: this.frame(i + 1, time), state: this.stateAt(time) }] : []);
-    if (!pages.length) throw new AgentError('empty-clip');
-    return this.context.writeStubReport('clip', { fromS: from, untilS: to, pages });
+    const times = this.values('Frames', 'Time_s');
+    const written = this.values('Frames', 'Written');
+    let first = upperBound(times, from, false);
+    const end = upperBound(times, to);
+    while (first < end && !written[first]) first += 1;
+    if (first === end) throw new AgentError('empty-clip');
+    function* pages(driver) {
+      for (let i = first; i < end; i += 1) {
+        if (written[i]) yield {
+          frame: driver.frame(i + 1, times[i]), state: driver.stateAt(times[i], { includeMarkers: false }),
+        };
+      }
+    }
+    return this.context.writeStubReport('clip', {
+      fromS: from, untilS: to, markers: this.markers.map((marker, i) => this.markerData(marker, i)), pages: pages(this),
+    });
   }
 }

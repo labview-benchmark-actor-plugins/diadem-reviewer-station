@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, rm, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { readBounded } from './bounded-read.mjs';
 import {
@@ -25,7 +25,7 @@ const PUBLIC_STRINGS = {
   availability: ['sampled', 'not-sampled'],
   kind: ['cursor', 'clip', 'user-marker', 'agent-cue', 'dett-user-event', 'station-marker'],
   evidence: ['stub', 'diadem'],
-  schema: ['diadem-reviewer-station/stub-report@1'],
+  schema: ['diadem-reviewer-station/stub-report@1', 'diadem-reviewer-station/stub-report@2'],
 };
 const PUBLIC_CHANNEL = /^(?:CpuPct|RamMb|DiskPct|Disk\d+(?:Write|Read)MBs|Gpu\d+(?:UtilizationPct|MemoryUsedMb|MemoryTotalMb|PowerW|TemperatureC))$/;
 
@@ -177,22 +177,59 @@ export class AgentStore {
     await log.handle.writeFile(`${JSON.stringify(entry)}\n`, 'utf8');
   }
 
-  async writeStubReport(kind, payload) {
+  async writeStubReport(kind, { markers, pages, ...metadata }) {
+    const reveal = this.reveal;
     const reports = join(this.stationRunDir, 'reports');
     await this.directory(reports);
     const path = join(reports, `stub-${kind}-${randomUUID()}.json`);
     const document = this.protect({
-      schema: 'diadem-reviewer-station/stub-report@1', evidence: 'stub', rendered: false, acceptance: false,
-      kind, ...payload,
-    });
+      schema: 'diadem-reviewer-station/stub-report@2', evidence: 'stub', rendered: false, acceptance: false,
+      kind, ...metadata,
+    }, '', reveal);
     await this.guard(path);
     const handle = await open(path, 'wx', 0o600);
+    const writeArray = async (items) => {
+      let count = 0;
+      for await (const item of items) {
+        const json = JSON.stringify(this.protect(item, '', reveal));
+        if (json === undefined) throw new AgentError('driver-failed');
+        await handle.writeFile(`${count ? ',\n' : ''}${json}`, 'utf8');
+        count += 1;
+      }
+      return count;
+    };
+    let identity = null;
+    let pageCount;
     try {
+      identity = await handle.stat({ bigint: true });
       await this.checkHandle(path, handle);
-      await handle.writeFile(`${JSON.stringify(document, null, 2)}\n`, 'utf8');
-    } finally {
+      await handle.writeFile(`${JSON.stringify(document).slice(0, -1)},\n"markers":[\n`, 'utf8');
+      await writeArray(markers);
+      await handle.writeFile('\n],\n"pages":[\n', 'utf8');
+      pageCount = await writeArray(pages);
+      await handle.writeFile('\n]\n}\n', 'utf8');
+      await this.checkHandle(path, handle);
       await handle.close();
+    } catch (error) {
+      const failures = [error];
+      try {
+        await handle.close();
+      } catch (closeError) {
+        failures.push(closeError);
+      }
+      try {
+        await this.guard(path);
+        if (sameFile(identity, await lstat(path, { bigint: true }))) await rm(path);
+      } catch (cleanupError) {
+        failures.push(cleanupError);
+      }
+      if (failures.length > 1) {
+        const failure = new AggregateError(failures, 'Stub report failed and cleanup also failed; inspect station reports before retrying.', { cause: error });
+        failure.code = error?.code;
+        throw failure;
+      }
+      throw error;
     }
-    return { path, kind, pageCount: payload.pages.length, rendered: false, acceptance: false };
+    return { path, kind, pageCount, rendered: false, acceptance: false };
   }
 }

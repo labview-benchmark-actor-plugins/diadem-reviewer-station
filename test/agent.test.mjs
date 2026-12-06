@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { link, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -9,7 +10,8 @@ import { StubDriver } from '../src/agent-stub.mjs';
 import { commandSchema, inputSchema, validCommand, validResult } from '../src/agent-contract.mjs';
 import { validateSchema } from '../src/json-schema.mjs';
 import { encodeTdms } from '../src/tdms-writer.mjs';
-import { readStationMarkers } from '../src/convert.mjs';
+import { convertRun, injectedDettSource, injectedVisaSource, readStationMarkers } from '../src/convert.mjs';
+import { syntheticDettTrace, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { agentFixture, LABELS, request, TEST_SALT, treeDigest } from './helpers/agent-fixture.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -261,7 +263,7 @@ test('T-023 E7: station-only marker add/remove refreshes E1 and leaves capture a
 test('T-023 E7: reports are redacted stub JSON evidence, clip is inclusive and includes every written tie', async () => {
   const f = await fixture();
   const before = await treeDigest(f.run.runDir);
-  await ok(f.agent, 'open', { ...f.args, instantS: 0.2 });
+  const { state } = await ok(f.agent, 'open', { ...f.args, instantS: 0.2 });
   const cursor = await ok(f.agent, 'report.cursor');
   const clip = await ok(f.agent, 'report.clip', { fromMarkerId: 'fixture-start', toMarkerId: 'fixture-end' });
   assert.deepEqual([cursor.pageCount, cursor.rendered, cursor.acceptance], [1, false, false]);
@@ -272,19 +274,224 @@ test('T-023 E7: reports are redacted stub JSON evidence, clip is inclusive and i
   assert.equal(files.length, 2);
   const documents = await Promise.all(files.map(async (name) => JSON.parse(await readFile(join(reports, name), 'utf8'))));
   for (const doc of documents) {
-    assert.equal(doc.schema, 'diadem-reviewer-station/stub-report@1');
+    assert.equal(doc.schema, 'diadem-reviewer-station/stub-report@2');
     assert.equal(doc.evidence, 'stub');
     assert.equal(doc.rendered, false);
     assert.equal(doc.acceptance, false);
+    assert.deepEqual(doc.markers, state.markers, 'run-wide marker metadata is stored once, outside the pages');
+    for (const page of doc.pages) assert.equal(Object.hasOwn(page.state, 'markers'), false);
   }
+  const cursorPage = documents.find((doc) => doc.kind === 'cursor').pages[0];
+  assert.deepEqual({ ...cursorPage.state, markers: state.markers }, state);
   const pages = documents.find((doc) => doc.kind === 'clip').pages;
   assert.deepEqual(pages.map((page) => page.frame.row), [2, 3, 4, 6]);
   assert.deepEqual(pages.map((page) => page.state.ShownRow), [2, 4, 4, 6], 'page identity does not change causal tie ownership');
   assert.equal((await ok(f.agent, 'state')).instantS, 0.2);
+  for (const page of pages) {
+    const expected = await ok(f.agent, 'cursor.set', { instantS: page.state.instantS });
+    assert.deepEqual({ ...page.state, markers: state.markers }, expected.state,
+      'shared metadata reconstructs the complete cursor state, including every E1 entry and curve');
+  }
   const reversed = await f.agent.execute(request('report.clip', { fromMarkerId: 'fixture-end', toMarkerId: 'fixture-start' }));
   assert.equal(reversed.data.code, 'clip-order');
+  const empty = await f.agent.execute(request('report.clip', { fromMarkerId: 'fixture-end', toMarkerId: 'fixture-end' }));
+  assert.equal(empty.data.code, 'empty-clip');
   assert.equal((await readdir(reports)).length, 2);
   assert.deepEqual(await treeDigest(f.run.runDir), before);
+});
+
+test('T-023 E7: large clips stream every redacted page and trace within a bounded child heap', async (t) => {
+  const count = 2048;
+  const parent = join(work.dir, String(++counter));
+  const markers = Array.from({ length: count }, (_, i) => ({
+    id: `invented-scale-marker-${i}`, kind: 'user-marker', label: `invented scale label ${i}`, instantMs: i * 10,
+  }));
+  const run = await writeSyntheticRun(parent, {
+    frames: false, gpu: false, markers, dett: false, visa: false,
+    resources: { atMs: [0, (count - 1) * 10], disks: [], counters: [] },
+  });
+  const frames = markers.map((marker, i) => ({
+    frameIndex: i, epochMs: run.startMs + marker.instantMs, written: true, file: `invented-scale-${i}.png`,
+  }));
+  await writeFile(join(run.runDir, 'frames.jsonl'), frames.map((frame) => JSON.stringify(frame)).join('\n') + '\n');
+  const offsetsUs = markers.map((marker) => marker.instantMs * 1000);
+  const dett = syntheticDettTrace(run.t0Us, { offsetsUs });
+  for (const [i, event] of dett.events.entries()) Object.assign(event, {
+    vi: `Invented Scale VI ${i}.vi`, event: `Invented Scale Event ${i}`, details: `invented scale detail ${i}`,
+  });
+  const visa = syntheticVisaCalls(run.t0Us, { offsetsUs });
+  const args = { runDir: run.runDir, stationRoot: join(parent, 'station') };
+  const converted = await convertRun({ ...args, dett: injectedDettSource(dett), visa: injectedVisaSource(visa) });
+  await writeFile(join(args.stationRoot, SALT_FILE), TEST_SALT);
+  const before = await treeDigest(run.runDir);
+  const tdms = await readFile(converted.tdmsPath);
+  const script = `
+    import assert from 'node:assert/strict';
+    import { Agent } from ${JSON.stringify(new URL('../src/agent.mjs', import.meta.url).href)};
+    import { StubDriver } from ${JSON.stringify(new URL('../src/agent-stub.mjs', import.meta.url).href)};
+    const driver = new StubDriver();
+    const agent = new Agent({ driverFactory: () => driver });
+    assert.equal((await agent.execute({ command: 'open', arguments: ${JSON.stringify(args)} })).exitCode, 0);
+    let markerCopies = 0;
+    let pagesBuilt = 0;
+    let protectedPages = 0;
+    const markerData = driver.markerData.bind(driver);
+    driver.markerData = (...args) => {
+      // Stop the old amplification deterministically, before even this small child can exhaust its heap.
+      if (++markerCopies > ${3 * count}) throw new Error('repeated run-wide marker allocation');
+      return markerData(...args);
+    };
+    const stateAt = driver.stateAt.bind(driver);
+    driver.stateAt = (...args) => { pagesBuilt += 1; return stateAt(...args); };
+    const protect = agent.store.protect.bind(agent.store);
+    agent.store.protect = (value, ...args) => {
+      if (value?.state && value.frame) {
+        assert.equal(pagesBuilt, ++protectedPages, 'generate only the page being protected and written');
+      }
+      return protect(value, ...args);
+    };
+    const result = await agent.execute({ command: 'report.clip', arguments: {
+      fromMarkerId: ${JSON.stringify(markers[0].id)}, toMarkerId: ${JSON.stringify(markers.at(-1).id)}
+    } });
+    assert.equal(result.exitCode, 0, 'report failed after ' + markerCopies + ' marker copies and ' + pagesBuilt + ' pages');
+    assert.equal(protectedPages, ${count});
+    console.log(JSON.stringify({ result, markerCopies }));
+  `;
+  const child = spawnSync(process.execPath, ['--max-old-space-size=64', '--input-type=module', '-e', script], {
+    encoding: 'utf8', timeout: 60000, maxBuffer: 64 * 1024,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stderr, '');
+  const { result, markerCopies } = JSON.parse(child.stdout);
+  assert.ok(validResult(result));
+  assert.deepEqual([result.data.kind, result.data.pageCount, result.data.rendered, result.data.acceptance], ['clip', count, false, false]);
+  assert.match(result.data.path, /^h:[a-f0-9]{12}$/);
+  assert.equal(result.redacted, true);
+  assert.ok(markerCopies <= 3 * count, 'marker materialization grows with metadata plus actual E1 entries, not pages × markers');
+  const reports = join(converted.stationRunDir, 'reports');
+  const files = await readdir(reports);
+  assert.equal(files.length, 1);
+  const text = await readFile(join(reports, files[0]), 'utf8');
+  assert.ok(text.length < count * 4096, 'this fixture needs only linear output space');
+  assert.doesNotMatch(text, /invented/i);
+  const doc = JSON.parse(text);
+  assert.equal(doc.schema, 'diadem-reviewer-station/stub-report@2');
+  assert.deepEqual([doc.evidence, doc.rendered, doc.acceptance], ['stub', false, false]);
+  assert.deepEqual([doc.fromS, doc.untilS, doc.markers.length, doc.pages.length], [0, (count - 1) / 100, count, count]);
+  for (let i = 0; i < count; i += 1) {
+    assert.deepEqual(doc.markers[i], {
+      row: i + 1, instantS: i / 100, id: hash(markers[i].id), kind: 'user-marker', label: hash(markers[i].label),
+    });
+    const { frame, state } = doc.pages[i];
+    assert.deepEqual([frame.row, frame.frameIndex, frame.instantS, frame.image], [i + 1, i, i / 100, hash(frames[i].file)]);
+    assert.deepEqual([state.instantS, state.ShownRow, state.frame], [i / 100, i + 1, frame]);
+    assert.equal(Object.hasOwn(state, 'markers'), false);
+    assert.deepEqual(state.E1, {
+      fromS: i / 100, untilS: i === count - 1 ? null : (i + 1) / 100,
+      dettCount: 1, visaCount: 1, markerCount: 1,
+      dett: [{ row: i + 1, instantS: i / 100, eventType: dett.events[i].eventType,
+        vi: hash(dett.events[i].vi), event: hash(dett.events[i].event), details: hash(dett.events[i].details) }],
+      visa: [{ row: i + 1, instantS: i / 100, durationS: visa[i].durationS,
+        call: hash(visa[i].call), type: hash(visa[i].type), statusCode: visa[i].statusCode }],
+      markers: [doc.markers[i]],
+    });
+  }
+  assert.deepEqual(await treeDigest(run.runDir), before);
+  assert.deepEqual(await readFile(converted.tdmsPath), tdms);
+  t.diagnostic(`${count} pages, ${markerCopies} marker copies, ${Buffer.byteLength(text)} output bytes; 64 MiB child old-space limit`);
+});
+
+test('T-023 E7: streamed report failures are awaited, explicit and clean up only the owned file', async (t) => {
+  for (const stage of ['write', 'close', 'cleanup', 'replacement']) await t.test(stage, async () => {
+    const f = await fixture();
+    let pagesBuilt = 0;
+    let reporting = false;
+    let reportPath;
+    class CountingDriver extends StubDriver {
+      stateAt(...args) {
+        if (reporting) pagesBuilt += 1;
+        return super.stateAt(...args);
+      }
+    }
+    class FailingReportStore extends AgentStore {
+      async writeStubReport(...args) {
+        try {
+          return await super.writeStubReport(...args);
+        } catch (error) {
+          this.reportError = error;
+          throw error;
+        }
+      }
+      async guard(path) {
+        if (this.failCleanup && path === reportPath) {
+          throw Object.assign(new Error('invented cleanup failure'), { code: 'EACCES' });
+        }
+        await super.guard(path);
+      }
+      async checkHandle(path, handle) {
+        await super.checkHandle(path, handle);
+        if (!path.startsWith(join(this.stationRunDir, 'reports')) || this.reportHandle === handle) return;
+        this.reportHandle = handle;
+        reportPath = path;
+        const write = handle.writeFile.bind(handle);
+        const close = handle.close.bind(handle);
+        let inFlight = false;
+        const failure = () => Object.assign(new Error(`invented report failure at ${f.args.runDir}`), { code: 'ENOSPC' });
+        handle.writeFile = async (...args) => {
+          assert.equal(inFlight, false, 'each chunk must await the previous write');
+          inFlight = true;
+          try {
+            const before = pagesBuilt;
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.equal(pagesBuilt, before, 'page production must wait for I/O');
+            await write(...args);
+            if (stage !== 'close' && /"state"\s*:/.test(String(args[0]))) {
+              if (stage === 'cleanup') this.failCleanup = true;
+              if (stage === 'replacement') {
+                await close();
+                await rename(path, `${path}.partial`);
+                await writeFile(path, 'invented foreign report', { flag: 'wx' });
+              }
+              throw failure();
+            }
+          } finally {
+            inFlight = false;
+          }
+        };
+        if (stage === 'close') handle.close = async () => { await close(); throw failure(); };
+      }
+    }
+    const agent = new Agent({ driverFactory: () => new CountingDriver(), storeFactory: (args) => new FailingReportStore(args) });
+    const { state } = await ok(agent, 'open', { ...f.args, instantS: 0.2 });
+    reporting = true;
+    const failed = await agent.execute(request('report.clip', { fromMarkerId: 'fixture-start', toMarkerId: 'fixture-end' }));
+    reporting = false;
+    assert.equal(failed.exitCode, 1);
+    assert.equal(failed.logged, true);
+    assert.equal(failed.redacted, true);
+    assert.ok(validResult(failed));
+    assert.equal(failed.data.code, 'io-failed');
+    assert.match(failed.data.detail, /^h:[a-f0-9]{12}$/);
+    assert.equal(Object.hasOwn(failed.data, 'path'), false);
+    assert.equal(Object.hasOwn(failed.data, 'pageCount'), false);
+    assert.equal(pagesBuilt, stage === 'close' ? 4 : 1);
+    const files = await readdir(join(f.converted.stationRunDir, 'reports'));
+    if (stage === 'replacement') {
+      assert.equal(files.length, 2, 'do not delete a replacement file or chase the moved original');
+      assert.equal(await readFile(reportPath, 'utf8'), 'invented foreign report');
+    } else if (stage === 'cleanup') {
+      assert.equal(files.length, 1, 'leave an unverifiable incomplete report in place');
+    } else assert.deepEqual(files, []);
+    if (stage === 'close' || stage === 'cleanup') {
+      assert.ok(agent.store.reportError instanceof AggregateError);
+      assert.equal(agent.store.reportError.cause.code, 'ENOSPC');
+      assert.deepEqual(agent.store.reportError.errors.map((error) => error.code),
+        ['ENOSPC', stage === 'close' ? 'ENOSPC' : 'EACCES']);
+    }
+    assert.equal(JSON.parse((await readFile(logPath(f), 'utf8')).trim().split('\n').at(-1)).exitCode, 1);
+    assert.deepEqual(await ok(agent, 'state'), state);
+  });
 });
 
 test('T-023 E7: RFC 4231 HMAC known answer and default no-name regression cover outputs, logs and error paths', async () => {
