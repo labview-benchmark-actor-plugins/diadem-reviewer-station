@@ -150,3 +150,9 @@ All notable changes to this repository are recorded here. The format follows
   #25 on 2026-12-04: the six NI product releases the design was checked against (D4), the four derived subsets of
   run-a79502ec that may become fixtures once the fixture check exists (D5), and one approval item per run for a
   product of a real run that leaves the laptop (D6). ADR-0009, ADR-0013 and the architecture overview follow.
+
+### Fixed
+
+- The wiki workflow runs one at a time per ref, in push order, and `wiki-publish` publishes only when its commit
+  is still `develop`'s head, so neither an older push nor a re-run of an older run can leave the wiki behind `develop`
+  (#6).

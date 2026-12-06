@@ -14,6 +14,13 @@ on:
 permissions:
   contents: read
 
+# One run at a time per ref, in push order: on develop, an older commit's publish can never land after a newer one's
+# (#6). A newer pending run replaces an older pending one, so the newest commit is always the last to publish. A re-run
+# of an older run would still publish its old commit, so wiki-publish first checks that its commit is develop's head.
+concurrency:
+  group: wiki-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   validate:
     name: wiki-validate
@@ -32,22 +39,39 @@ jobs:
     if: github.repository == 'labview-benchmark-actor-plugins/diadem-reviewer-station' && github.ref == 'refs/heads/develop' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    concurrency:
-      group: wiki-publish
-      cancel-in-progress: false
     permissions:
       contents: write  # push the generated pages to the wiki repository
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Publish only develop's current head
+        id: head
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}.git
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          current="$(git ls-remote "$REPO_URL" refs/heads/develop | cut -f1)"
+          if [ -z "$current" ]; then
+            echo "::error::cannot read the head of develop"
+            exit 1
+          fi
+          if [ "$current" = "$SOURCE_SHA" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::develop is at ${current}, not ${SOURCE_SHA}: the run for ${current} publishes, this one does not"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.head.outputs.publish == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
       # The wiki repository uses SHA-256 object IDs. actions/checkout cannot detect the format of a .wiki repository
       # and would create a SHA-1 repository, whose fetch fails ("mismatched algorithms"); git clone detects it.
       - name: Clone the wiki
+        if: steps.head.outputs.publish == 'true'
         env:
           WIKI_URL: https://github.com/${{ github.repository }}.wiki.git
         run: git clone --quiet "$WIKI_URL" .wiki
       - name: Publish the wiki
+        if: steps.head.outputs.publish == 'true'
         env:
           SOURCE_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -64,6 +88,7 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" push --quiet origin HEAD
       - name: Verify the published wiki (drift check)
+        if: steps.head.outputs.publish == 'true'
         env:
           WIKI_URL: https://github.com/${{ github.repository }}.wiki.git
         run: |
