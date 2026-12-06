@@ -387,6 +387,25 @@ test('a staging write or rename that fails leaves no staging file; one that is n
   assert.equal(readFileSync(other, 'utf8'), 'not ours');
 });
 
+test('a station run.tdms that Windows will not let the rename replace is reported as in use and left as it was', async () => {
+  const parent = nextDir();
+  const run = await writeSyntheticRun(parent);
+  const station = join(parent, 'station');
+  const held = (from, to) => Promise.reject(Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM', syscall: 'rename' }));
+  const convert = (fs) => convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), fs }).catch((e) => e);
+  const first = await convert({ open, rename: held });
+  assert.equal(first.runFileInUse, undefined, 'no copy yet, so nothing is in use');
+  assert.deepEqual(readdirSync(join(station, run.runName)), []);
+  const { tdmsPath } = await convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace) });
+  const before = readFileSync(tdmsPath);
+  const second = await convert({ open, rename: held });
+  assert.equal(second.runFileInUse, tdmsPath);
+  assert.deepEqual(readdirSync(join(station, run.runName)), ['run.tdms'], 'the staging file was removed');
+  assert.deepEqual(readFileSync(tdmsPath), before);
+  const other = await convert({ open, rename: () => Promise.reject(Object.assign(new Error('EXDEV'), { code: 'EXDEV', syscall: 'rename' })) });
+  assert.equal(other.runFileInUse, undefined, 'only a refusal to replace means the copy is in use');
+});
+
 test('a folder not named run-<uuid>, and two .det files in NITraces, are refused', async () => {
   const parent = nextDir();
   const run = await writeSyntheticRun(parent, { nitraceFiles: { 'a.det': 'x', 'b.det': 'y' } });

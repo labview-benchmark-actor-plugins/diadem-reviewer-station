@@ -2,7 +2,8 @@
 // command line and DIAdem stubbed by test/helpers/diadem-stub.ps1. No case reaches DIAdem.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import test from 'node:test';
@@ -161,6 +162,28 @@ test('T-019: the live route refuses an unlisted DIAdem release before conversion
     stub: { registration: { ...supportedRegistration, productVersion: '26.3.0' } },
     code: 5, line: /^DIAdem 26\.3\.0 \(64-bit\) is not a supported release\. Install a 64-bit DIAdem release listed in diadem-support\.json\.$/,
   });
+});
+
+// DIAdem holds the run.tdms of a review it has loaded, so a second launch for that run cannot replace it: a session
+// refusal before DIAdem is contacted, not a failed conversion. Only Windows refuses to replace an open file.
+test('T-018: a station copy held open by its review refuses with code 7 and stays as it was', { skip: process.platform === 'win32' ? skip : 'only Windows refuses to replace an open file' }, async (t) => {
+  let handle;
+  let tdms;
+  try {
+    await refusal(t, {
+      setup: async (f) => {
+        tdms = join(f.stationRoot, relative(join(f.runDir, '..'), f.runDir), 'run.tdms');
+        await mkdir(join(tdms, '..'), { recursive: true });
+        await writeFile(tdms, 'held by DIAdem');
+        handle = await open(tdms, constants.O_RDONLY | constants.UV_FS_O_EXLOCK);
+      },
+      written: true, code: 7,
+      line: /^The station's copy of this run is in use, most likely by its DRS Review open in DIAdem: .*run\.tdms could not be replaced\. Use that review, or close it in DIAdem without saving and retry; the copy was left as it was and DIAdem was not contacted\.$/,
+    });
+  } finally {
+    await handle?.close();
+  }
+  assert.equal(await readFile(tdms, 'utf8'), 'held by DIAdem');
 });
 
 test('T-018: success prints only "DRS Review opened" after DIAdem confirms the layout', { skip, concurrency: 2 }, async (t) => {

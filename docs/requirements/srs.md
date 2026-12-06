@@ -237,7 +237,7 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
   | 4 | A failed conversion (for DRS-REQ-022, a refused snapshot). DIAdem is not contacted. |
   | 5 | No supported 64-bit DIAdem: none is registered, or `diadem-support.json` does not list the registered release for 64-bit (DRS-REQ-019). Nothing is written and DIAdem is not contacted. |
   | 6 | DIAdem automation not registered: the registration metadata cannot be read or is invalid, `DIAdem.ToCommand` has no class, or the PowerShell host is 32-bit. |
-  | 7 | The DIAdem session cannot take the review: a DRS Review sheet already open, a Data Portal that is not empty, DIAdem busy, more than one DIAdem or one in another Windows session, or another DRS launch in progress or one that stopped unexpectedly. Existing data is not cleared. |
+  | 7 | The DIAdem session cannot take the review: a DRS Review sheet already open, a Data Portal that is not empty, DIAdem busy, more than one DIAdem or one in another Windows session, or another DRS launch in progress or one that stopped unexpectedly. The station's copy of the run held open by its loaded review (Windows will not replace it) is refused the same way, before DIAdem is contacted, and that copy is left as it was. Existing data is not cleared. |
   | 8 | DIAdem did not confirm the layout: it refused or failed the review command, or did not report the layout built. |
 
   When no DIAdem is open, the entry starts one through `DIAdem.ToCommand`. DIAdem starts it hidden and can load its

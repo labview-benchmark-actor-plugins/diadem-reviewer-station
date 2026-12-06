@@ -10,7 +10,7 @@
 // registration only; it never starts DIAdem or inspects its license. DRS_DIADEM_STUB (tests only) names a folder
 // whose registration.json replaces that registration.
 
-const CODE = Object.freeze({ station: 1, arguments: 2, stationRoot: 3, conversion: 4, unsupported: 5, unregistered: 6 });
+const CODE = Object.freeze({ station: 1, arguments: 2, stationRoot: 3, conversion: 4, unsupported: 5, unregistered: 6, session: 7 });
 const MINIMUM_NODE = 24;
 
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -94,6 +94,9 @@ async function review({ runFolder, stationRoot }) {
     const { tdmsPath } = await convertRun({ runDir: runFolder, stationRoot });
     return { code: 0, tdms: tdmsPath };
   } catch (error) {
+    if (error.runFileInUse) {
+      return failure(CODE.session, `The station's copy of this run is in use, most likely by its DRS Review open in DIAdem: ${error.runFileInUse} could not be replaced. Use that review, or close it in DIAdem without saving and retry; the copy was left as it was and DIAdem was not contacted.`);
+    }
     return failure(CODE.conversion, `The run was not converted: ${clause(error.message)}. Select a finished LBA run folder and check the station root; DIAdem was not contacted.`);
   }
 }
