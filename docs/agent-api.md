@@ -52,6 +52,9 @@ All arguments are objects; unknown properties are refused. Instants are finite s
 to `capture.json` `startMs`, within ±86,400 seconds, endpoints included. Converted input
 uses the same schema bounds, so endpoint markers remain valid after reconversion and
 reopening; rows beyond either bound are refused. Rows are 1-based; `ShownRow: 0` means no causal picture.
+Station-side markers use the same bounds on initial load and every refresh.
+An out-of-range sidecar is refused with `bad-input` before navigation or marker
+addition changes the cursor or sidecar, even if it has not been reconverted.
 Selectors accept an exact raw id/VI or its station HMAC from a previous result. Ambiguous marker
 selectors are refused; labels are never selectors.
 

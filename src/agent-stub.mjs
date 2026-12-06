@@ -122,6 +122,7 @@ export class StubDriver {
     const signature = JSON.stringify(station);
     if (signature === this.markerSignature) return;
     const added = station.map((marker) => {
+      if (!validInstant(marker.instantMs / 1000)) throw new AgentError('bad-input');
       const timeNs = this.t0Ns + BigInt(Math.round(marker.instantMs * 1e6));
       return { timeNs, instantS: Number(timeNs - this.t0Ns) / 1e9,
         id: marker.id ?? '', kind: marker.kind, label: marker.label };
@@ -266,6 +267,7 @@ export class StubDriver {
   }
 
   async markerAdd({ label }) {
+    await this.refreshMarkers();
     const { marker } = await addStationMarker({
       runDir: this.context.runDir, stationRoot: this.context.stationRoot,
       instantMs: this.instantS * 1000, label, id: this.markerId(),

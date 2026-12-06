@@ -284,6 +284,39 @@ test('T-023 E7: markers at both accepted time endpoints survive conversion and r
   }
 });
 
+test('T-023 E7: refreshed sidecar markers cannot bypass time bounds or change a failed command', async () => {
+  for (const instantMs of [-86_400_001, 86_400_001, Number.MAX_VALUE]) {
+    const f = await fixture();
+    const before = await treeDigest(f.run.runDir);
+    await ok(f.agent, 'open', { ...f.args, instantS: Math.sign(instantMs) * 86400 });
+    await ok(f.agent, 'marker.add', { label: 'invented valid endpoint' });
+    const state = await ok(f.agent, 'state');
+    const sidecar = join(f.converted.stationRunDir, 'markers.station.json');
+    const original = await readFile(sidecar);
+    await addStationMarker({ ...f.args, instantMs, id: 'outside-range', label: 'invented external marker' });
+    const invalid = await readFile(sidecar);
+    for (const [command, args] of [
+      ['cursor.set', { markerId: 'outside-range' }],
+      ['cursor.step', { by: 'marker', direction: instantMs < 0 ? 'previous' : 'next' }],
+      ['state', {}],
+      ['marker.add', { label: 'must not be written' }],
+    ]) {
+      const result = await f.agent.execute(request(command, args));
+      assert.equal(result.exitCode, 1, `${command} at ${instantMs} ms must refuse the sidecar`);
+      assert.equal(result.data.code, 'bad-input');
+      assert.equal(result.logged, true);
+      assert.ok(validResult(result));
+      assert.deepEqual(await readFile(sidecar), invalid, 'a refused command must not edit the sidecar');
+    }
+    const opened = await new Agent().execute(request('open', f.args));
+    assert.equal(opened.exitCode, 1);
+    assert.equal(opened.data.code, 'bad-input', 'initial sidecar loading uses the same bounds');
+    await writeFile(sidecar, original);
+    assert.deepEqual(await ok(f.agent, 'state'), state, 'failed refresh preserves the cursor and prior marker state');
+    assert.deepEqual(await treeDigest(f.run.runDir), before);
+  }
+});
+
 test('T-023 E7: reports are redacted stub JSON evidence, clip is inclusive and includes every written tie', async () => {
   const f = await fixture();
   const before = await treeDigest(f.run.runDir);
