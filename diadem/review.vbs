@@ -210,13 +210,22 @@ Sub DrsBuildReview(tdms)
   sheet.Cursor.Mode = "arbitrary"
   sheet.TagTemporary = "drs-review/run@1"
   Call DrsZoomAll(xMin, xMax)
-  If InStr(1, View.Events.OnCursorChanged, "DrsCursorChanged", vbTextCompare) = 0 Then
+  If Not DrsHasUserCommand(View.Events.OnCursorChanged, "DrsCursorChanged") Then
     Call AddUserCommandToEvent("View.Events.OnCursorChanged", "DrsCursorChanged")
   End If
   sheet.Cursor.X1 = xMin
   Call DrsCursorChanged(sheet.Cursor)
   Call View.Refresh()
 End Sub
+
+' NI does not document the list separator, so match the whole command name between non-identifier characters.
+Function DrsHasUserCommand(callbacks, command)
+  Dim pattern
+  Set pattern = New RegExp
+  pattern.Pattern = "(^|[^A-Za-z0-9_])" & command & "($|[^A-Za-z0-9_])"
+  pattern.IgnoreCase = True
+  DrsHasUserCommand = pattern.Test("" & callbacks)
+End Function
 
 Sub DrsZoomAll(leftX, rightX)
   Dim area

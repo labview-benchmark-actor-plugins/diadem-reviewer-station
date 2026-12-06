@@ -255,6 +255,15 @@ Call Expect("Callback rollback error preserves original cause", Attempt(), "1519
 Call Expect("Callback rollback error still removes groups", Data.Root.ChannelGroups.Count, 1)
 Call Expect("Callback rollback error still restores properties", Data.Root.Properties("name").Value, "Operator portal")
 Call Expect("Callback rollback error still removes sheet", View.Sheets.Exists("DRS Review"), False)
-WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were; legacy input, callback rollback and restoration failures are explicit (no DIAdem)."
+Dim callbackCase
+For Each callbackCase In Array( _
+    Array("DrsCursorChangedLogger", False), _
+    Array("OperatorCursorChanged; MyDrsCursorChanged", False), _
+    Array("", False), _
+    Array("OperatorCursorChanged; DrsCursorChanged", True), _
+    Array("drscursorchanged,OtherCursorChanged", True))
+  Call Expect("Exact cursor callback in '" & callbackCase(0) & "'", DrsHasUserCommand(callbackCase(0), "DrsCursorChanged"), callbackCase(1))
+Next
+WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were; legacy input, callback rollback and restoration failures are explicit; only the exact callback name counts as registered (no DIAdem)."
   ]]></script>
 </job>
