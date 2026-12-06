@@ -143,7 +143,14 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    bracket it (the nearest representable value inside, if rounding put the
    sum on or past either). A position before the first row or after the
    last takes the converted sum, kept strictly before the first row's or
-   after the last row's other-side value in the same way. A round trip
+   after the last row's other-side value in the same way. Where the two
+   bracketing rows' other-side values are adjacent representable values,
+   which happens when rows of the two runs differ on the aligned axis only
+   by rounding, no value lies strictly between them. The position then
+   takes the earlier row's other-side value: no row lies between that row
+   and the position, so every lookup with `<=` selects the same rows as the
+   position did, and a round trip returns the cursor onto that earlier row.
+   A round trip
    therefore returns a frame's exact
    `Time_s`, which DRS Review's frame lookup compares with `<=`
    (`diadem/review.vbs`), and on DRS Compare the exact aligned X of a
@@ -256,7 +263,14 @@ sets `TagTemporary = "drs-review/run@1"` on "DRS Review"
    >    exactly on a frame of the second run whose aligned X is on no row of
    >    the reviewed run, with anchors whose sum with that aligned X is not
    >    exact, returns DRS Compare's `X1` to that aligned X exactly, and DRS
-   >    Compare then shows that frame of the second run, not the one before. A
+   >    Compare then shows that frame of the second run, not the one before.
+   >    With anchors and a station marker of the second run chosen so that
+   >    the marker and a frame of the reviewed run are at the same
+   >    whole-nanosecond offset from their anchors, differ on the aligned
+   >    axis only by rounding and have adjacent context-side values, a
+   >    cursor strictly between the two rows returns from the same round
+   >    trip onto the earlier row, and both runs show the same frames as
+   >    before the round trip. A
    >    cursor moved on the histogram of
    >    DRS Orient does not change the instant, and entering or leaving DRS
    >    Orient leaves the context and DRS Orient's cursor unchanged.
