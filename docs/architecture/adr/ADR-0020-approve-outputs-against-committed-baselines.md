@@ -49,17 +49,21 @@ baselines and to what may leave that laptop.
 4. **Coverage.** A1, A2 and A4 cover the synthetic converter and CLI outputs
    in CI (#39); A3 covers the correlation channels in CI (FC-INDEX, #38).
    A5 captures VIEW and REPORT state as JSON and A6 compares screenshots on
-   the laptop, from the layout work. The names, outputs, requirements and
+   the laptop, using authorized real data under the operator's real-only
+   native-trial direction. Both baselines stay outside the repository.
+   The names, outputs, requirements and
    execution locations are in the test plan's approval checks section.
 5. **Review and data boundary.** A PR changing an output changes its baseline
    in the same PR and lists every changed `.approved.*` file with one line
    explaining why. The reviewer reads each baseline diff as a finding to
    accept, not noise; a failing approval check blocks merge until reviewed and
-   approved. Baselines use synthetic fixtures only, never an operator's
-   capture, trace or run. Never commit a received file, `.png`, `.tdms` or
-   `.jsonl` as a baseline. A6 screenshots and their approved baselines stay on
-   the laptop outside the repository; only the verdict, size and pixel
-   difference may be recorded in a PR.
+   approved. Committed baselines use host-free synthetic fixtures only,
+   never an operator's capture, trace or run. Never commit a received file,
+   `.png`, `.tdms` or `.jsonl` as a baseline. Native A5 state and A6 screenshots,
+   including their approved and received baselines, stay on the laptop outside
+   the repository. A5 may export only its verdict and the tested code commit;
+   A6 may additionally report size and pixel difference. Missing, failing or
+   wrong-commit evidence cannot satisfy a release gate (#49).
 
 ## Consequences
 

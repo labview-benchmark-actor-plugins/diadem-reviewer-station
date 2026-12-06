@@ -8,11 +8,13 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
-- A Windows operator launcher for the DIAdem review sheet, a synthetic trial and
-  a manual cursor-latency check (#15); live laptop acceptance is pending. The
+- A Windows operator launcher for the DIAdem review sheet and a manual
+  cursor-latency check (#15); full live laptop acceptance is pending. The
   launcher reports success only when DIAdem confirms the sheet opened. A run is
   checked from its file header before loading, and a failed open removes what it
-  added to the Data Portal and VIEW, so a retry is not blocked.
+  added to the Data Portal and VIEW, so a retry is not blocked. The launcher
+  requires an explicit converted TDMS input; the laptop trial uses only
+  authorized real data, never the host-free synthetic fixtures.
 - Exact-build DIAdem support metadata and a non-starting 64-bit registration probe with host-free T-019 checks (#52).
 - Frame correlation channels and a shared nanosecond-derived time key for synthetic and converted runs (ADR-0019, #38).
 - ADR-0020 proposes approval checks against reviewed baselines, with A1 to A6 in the test plan (#39).

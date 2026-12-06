@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readTdms } from './helpers/tdms-read.mjs';
 
-test('the operator fixture has reviewable images and trace labels at the T-015 positions', async () => {
+test('the host-free fixture has images and trace labels for the T-015 selection regressions', async () => {
   const parent = await mkdtemp(join(tmpdir(), 'drs-review-test-'));
   try {
     const cli = fileURLToPath(new URL('../tools/prepare-review.mjs', import.meta.url));
@@ -46,6 +46,23 @@ test('the operator fixture has reviewable images and trace labels at the T-015 p
     }
   } finally {
     await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('the launcher refuses missing or blank input before generation or DIAdem contact', { skip: process.platform !== 'win32' }, async (t) => {
+  const launcher = fileURLToPath(new URL('../tools/open-review.ps1', import.meta.url)).replaceAll("'", "''");
+  for (const args of ['', '-UseOpenDIAdem', "-Tdms '  '"]) {
+    await t.test(args || 'no arguments', () => {
+      const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `
+        function New-Object { throw 'Unexpected object creation in input-refusal test.' }
+        function node { throw 'Unexpected fixture generation in input-refusal test.' }
+        & '${launcher}' ${args}
+      `], { encoding: 'utf8', timeout: 15_000 });
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /Supply -Tdms with a trusted local run\.tdms/);
+      assert.doesNotMatch(result.stdout, /DRS Review opened/);
+    });
   }
 });
 

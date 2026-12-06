@@ -4,6 +4,9 @@ param(
     [switch] $UseOpenDIAdem
 )
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($Tdms)) {
+    throw 'Supply -Tdms with a trusted local run.tdms produced by drs-convert. No data was generated and DIAdem was not contacted.'
+}
 
 function Assert-ReviewSession {
     # Multiple TOCommand objects need not mean multiple DIAdem instances.
@@ -20,11 +23,6 @@ Assert-ReviewSession
 if (-not [type]::GetTypeFromProgID('DIAdem.ToCommand')) {
     throw 'DIAdem.ToCommand is not registered. Check the DIAdem installation and run 64-bit PowerShell.'
 }
-if (-not $PSBoundParameters.ContainsKey('Tdms')) {
-    $Tdms = & node (Join-Path $PSScriptRoot 'prepare-review.mjs')
-    if ($LASTEXITCODE -ne 0) { throw 'Synthetic conversion failed; fix the converter error above. DIAdem was not contacted.' }
-}
-if ([string]::IsNullOrWhiteSpace($Tdms)) { throw 'Supply a local run.tdms produced by drs-convert.' }
 $file = Get-Item -LiteralPath $Tdms
 if ($file.PSIsContainer -or $file.Name -ne 'run.tdms' -or $file.FullName -notmatch '^[A-Za-z]:\\') {
     throw 'Select a trusted local station run.tdms, not the original LBA capture.'
