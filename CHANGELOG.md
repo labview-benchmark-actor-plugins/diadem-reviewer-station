@@ -14,7 +14,11 @@ All notable changes to this repository are recorded here. The format follows
   checked from its file header before loading, and a failed open removes what it
   added to the Data Portal and VIEW, so a retry is not blocked. The launcher
   requires an explicit converted TDMS input; the laptop trial uses only
-  authorized real data, never the host-free synthetic fixtures.
+  authorized real data, never the host-free synthetic fixtures. Launches are
+  serialized for the Windows session. Failed opens restore pre-existing root
+  values and report incomplete rollback. The live cursor uses `Frames/ShownRow`
+  in O(log n), including long unwritten gaps; legacy or incomplete indexes are
+  refused with reconversion instructions.
 - Exact-build DIAdem support metadata and a non-starting 64-bit registration probe with host-free T-019 checks (#52).
 - Frame correlation channels and a shared nanosecond-derived time key for synthetic and converted runs (ADR-0019, #38).
 - ADR-0020 proposes approval checks against reviewed baselines, with A1 to A6 in the test plan (#39).

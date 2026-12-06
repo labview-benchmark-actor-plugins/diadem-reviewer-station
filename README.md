@@ -149,6 +149,18 @@ that counts as loaded channels, so the launcher refuses until the portal is empt
 If there is other work open, leave it alone and defer the trial.
 No Python or PyWin32 is needed for this VBScript route.
 
+The entire launch is serialized by a Windows-session mutex, including the
+input variables and the result read. A concurrent launch is refused before
+DIAdem contact. After an abandoned launch, inspect DIAdem before retrying.
+A failed open restores pre-existing root-property values as well as removing
+its additions; any incomplete rollback is reported alongside the original
+failure, not as success.
+
+The live cursor uses `Frames/ShownRow` from the current converter, with no
+backward scan through unwritten packets. An older or incomplete index is
+refused and rolled back. Reconvert the original capture to a **new station
+output** rather than modifying the capture or overwriting previous evidence.
+
 See the [T-015 operator trial](docs/testing/test-plan.md#t-015-operator-trial)
 for the real-data checks and what to report. Host-free tests may still use
 `tools/prepare-review.mjs`; neither that fixture nor the legacy

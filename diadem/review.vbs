@@ -55,7 +55,7 @@ End Sub
 
 ' Opens the run, or leaves the Data Portal and VIEW as they were and raises the reason.
 Sub DrsOpenReview(tdms)
-  Dim groups, group, props, rootNames, groupCount, i, key, number, source, description
+  Dim groups, group, props, rootValues, groupCount, i, key, number, source, description, rollback
   Set groups = Data.Root.ChannelGroups
   Call DrsRequire(Not View.Sheets.Exists("DRS Review"), "DRS Review already exists. Use its sheet or start a separate review session.")
   ' A fresh Data Portal may contain its default group without any channels.
@@ -69,10 +69,10 @@ Sub DrsOpenReview(tdms)
   Call DrsCheckRun(tdms)
   groupCount = groups.Count
   Set props = Data.Root.Properties
-  Set rootNames = CreateObject("Scripting.Dictionary")
-  rootNames.CompareMode = vbTextCompare
+  Set rootValues = CreateObject("Scripting.Dictionary")
+  rootValues.CompareMode = vbTextCompare
   For i = 1 To props.Count
-    rootNames(props(i).Name) = True
+    rootValues(props(i).Name) = props(i).Value
   Next
   On Error Resume Next
   Call DrsBuildReview(tdms)
@@ -81,30 +81,63 @@ Sub DrsOpenReview(tdms)
   source = Err.Source
   description = Err.Description
   On Error GoTo 0
-  Call DrsUndoOpen(groupCount, rootNames)
+  rollback = DrsUndoOpen(groupCount, rootValues)
+  If Len(rollback) > 0 Then description = description & " Rollback incomplete: " & rollback
   Err.Raise number, source, description
 End Sub
 
-' The portal had no channels and no DRS Review sheet, so every later group, root property and the sheet are this run's.
-Sub DrsUndoOpen(groupCount, rootNames)
-  Dim groups, props, i
+Sub DrsRecordRollbackError(ByRef failures, number, description)
+  If number <> 0 Then failures = failures & " [" & number & "] " & description
+  Err.Clear
+End Sub
+
+' Remove this run's additions, then restore any pre-existing root values overwritten by the load.
+Function DrsUndoOpen(groupCount, rootValues)
+  Dim groups, props, i, key, value, original, failures
+  failures = ""
   On Error Resume Next
   If View.Sheets.Exists("DRS Review") Then Call View.Sheets.Remove("DRS Review")
+  Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
   Set groups = Data.Root.ChannelGroups
   For i = groups.Count To groupCount + 1 Step -1
     Call groups.Remove(i)
+    Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
   Next
   Set props = Data.Root.Properties
   For i = props.Count To 1 Step -1
-    If Not rootNames.Exists(props(i).Name) Then Call props.Remove(i)
+    If Not rootValues.Exists(props(i).Name) Then Call props.Remove(i)
+    Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
   Next
-End Sub
+  For Each key In rootValues.Keys
+    value = props(key).Value
+    original = rootValues(key)
+    If IsNull(value) Or IsNull(original) Then
+      If IsNull(value) <> IsNull(original) Then props(key).Value = original
+    ElseIf VarType(value) <> VarType(original) Then
+      props(key).Value = original
+    ElseIf value <> original Then
+      props(key).Value = original
+    End If
+    Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
+  Next
+  DrsUndoOpen = Trim(failures)
+End Function
 
 Sub DrsBuildReview(tdms)
   Dim groups, sheet, resources, disk, gpu, dett, visa, markers, picture, caption, table
   Dim hostChart, diskChart, gpuChart, channel, curve, level, i, group, times, xMin, xMax, key
   Call DataFileLoad(tdms, "TDMS", "Load")
   Set groups = Data.Root.ChannelGroups
+  Set group = groups("Frames")
+  Set channel = Nothing
+  For i = 1 To group.Channels.Count
+    If StrComp(group.Channels(i).Name, "ShownRow", vbTextCompare) = 0 Then
+      Set channel = group.Channels(i)
+      Exit For
+    End If
+  Next
+  Call DrsRequire(Not (channel Is Nothing), "Frames/ShownRow is missing. Reconvert the original capture with the current drs-convert to a new station output.")
+  Call DrsRequire(channel.Size = group.Channels("Time_s").Size, "Frames/ShownRow is incomplete. Reconvert the original capture with the current drs-convert to a new station output.")
   Set sheet = View.Sheets.Add("DRS Review")
   Set resources = sheet.ActiveArea
   Set picture = resources.SplitRight("Frame", 0.34)
@@ -191,8 +224,8 @@ Sub DrsZoomAll(leftX, rightX)
   Next
 End Sub
 
-' Upper bound over sorted Time_s; keep the last packet on a tie. Row zero means no packet.
-Sub DrsFrameRows(times, written, x, ByRef shown, ByRef nearest)
+' Upper bound keeps the last packet on a tie; its index gives the causal written row without scanning gaps.
+Sub DrsFrameRows(times, shownRows, x, ByRef shown, ByRef nearest)
   Dim lo, hi, mid
   lo = 1 : hi = times.Size + 1
   Do While lo < hi
@@ -208,10 +241,7 @@ Sub DrsFrameRows(times, written, x, ByRef shown, ByRef nearest)
       nearest = lo
     End If
   End If
-  Do While shown > 0
-    If written.Values(shown) = 1 Then Exit Do
-    shown = shown - 1
-  Loop
+  If shown > 0 Then shown = shownRows.Values(shown)
 End Sub
 
 Sub DrsCursorChanged(cursor)
@@ -225,7 +255,7 @@ Sub DrsCursorChanged(cursor)
   Set picture = sheet.Areas("Frame").DisplayObj
   Set caption = sheet.Areas("Frame details").DisplayObj
   x = cursor.X1
-  Call DrsFrameRows(times, cols("Written"), x, row, nearest)
+  Call DrsFrameRows(times, cols("ShownRow"), x, row, nearest)
   image = ""
   If row = 0 Then
     info = "No written frame at or before this cursor."

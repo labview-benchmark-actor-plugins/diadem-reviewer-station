@@ -3,64 +3,82 @@
   <script language="VBScript" src="../diadem/review.vbs"/>
   <script language="VBScript"><![CDATA[
 Class TestChannel
-  Private entries
+  Private entries, reads
   Public Sub Fill(items)
     entries = items
+    reads = 0
   End Sub
   Public Property Get Size()
     Size = UBound(entries) + 1
   End Property
   Public Property Get Values(row)
+    reads = reads + 1
     Values = entries(row - 1)
+  End Property
+  Public Property Get ReadCount()
+    ReadCount = reads
   End Property
 End Class
 
-Sub CheckRows(times, written, x, expected, closest)
+Sub CheckRows(times, shownRows, x, expected, closest)
   Dim shown, nearest
-  Call DrsFrameRows(times, written, x, shown, nearest)
+  Call DrsFrameRows(times, shownRows, x, shown, nearest)
   If shown <> expected Or nearest <> closest Then
     Err.Raise 1515, "T-015", "At " & x & ": expected rows " & expected & "/" & closest & "; got " & shown & "/" & nearest
   End If
 End Sub
 
-Dim times, written
+Dim times, shownRows
 Set times = New TestChannel
-Set written = New TestChannel
+Set shownRows = New TestChannel
 Call times.Fill(Array(0, 1, 1, 2, 4, 5))
-Call written.Fill(Array(1, 1, 1, 0, 1, 0))
-Call CheckRows(times, written, -1, 0, 1)
-Call CheckRows(times, written, 0, 1, 1)
-Call CheckRows(times, written, 1, 3, 3)
-Call CheckRows(times, written, 1.5, 3, 3)
-Call CheckRows(times, written, 1.75, 3, 4)
-Call CheckRows(times, written, 2, 3, 4)
-Call CheckRows(times, written, 3.5, 3, 5)
-Call CheckRows(times, written, 6, 5, 6)
-Call written.Fill(Array(0, 0, 0, 0, 0, 0))
-Call CheckRows(times, written, 6, 0, 6)
+Call shownRows.Fill(Array(1, 3, 3, 3, 5, 5))
+Call CheckRows(times, shownRows, -1, 0, 1)
+Call CheckRows(times, shownRows, 0, 1, 1)
+Call CheckRows(times, shownRows, 1, 3, 3)
+Call CheckRows(times, shownRows, 1.5, 3, 3)
+Call CheckRows(times, shownRows, 1.75, 3, 4)
+Call CheckRows(times, shownRows, 2, 3, 4)
+Call CheckRows(times, shownRows, 3.5, 3, 5)
+Call CheckRows(times, shownRows, 6, 5, 6)
+Call shownRows.Fill(Array(0, 0, 0, 0, 0, 0))
+Call CheckRows(times, shownRows, 6, 0, 6)
 Call times.Fill(Array())
-Call written.Fill(Array())
-Call CheckRows(times, written, 0, 0, 0)
+Call shownRows.Fill(Array())
+Call CheckRows(times, shownRows, 0, 0, 0)
 WScript.Echo "T-015: causal and nearest rows match for 10 cursor cases (no DIAdem)."
 
+Dim gapTimes(100000), gapShown(100000), i
+For i = 0 To 100000
+  gapTimes(i) = i
+  gapShown(i) = 1
+Next
+Call times.Fill(gapTimes)
+Call shownRows.Fill(gapShown)
+Call CheckRows(times, shownRows, 100000, 1, 100001)
+If times.ReadCount > 20 Or shownRows.ReadCount <> 1 Then
+  Err.Raise 1515, "T-015", "A 100,000-packet gap must use at most 20 time reads and one indexed read."
+End If
+WScript.Echo "T-015: 100,000-packet gap uses " & times.ReadCount & " time reads and " & shownRows.ReadCount & " indexed read (no DIAdem)."
+
 If WScript.Arguments.Named.Exists("stdin") Then
-  Dim fields, input, n, packetTimes(), packetWritten()
+  Dim fields, input, n, packetTimes(), packetShown()
   Set input = WScript.StdIn
   n = 0
   Do Until input.AtEndOfStream
     fields = Split(input.ReadLine, vbTab)
-    ReDim Preserve packetTimes(n), packetWritten(n)
+    ReDim Preserve packetTimes(n), packetShown(n)
     packetTimes(n) = CDbl(fields(0)) / 1000000000
-    packetWritten(n) = CInt(fields(1))
+    packetShown(n) = CLng(fields(1))
     n = n + 1
   Loop
   Call times.Fill(packetTimes)
-  Call written.Fill(packetWritten)
-  Call CheckRows(times, written, -0.1, 0, 1)
-  Call CheckRows(times, written, 0, 1, 1)
-  Call CheckRows(times, written, 0.08, 1, 2)
-  Call CheckRows(times, written, 0.5, 6, 7)
-  Call CheckRows(times, written, 2, 24, 24)
+  Call shownRows.Fill(packetShown)
+  Call CheckRows(times, shownRows, -0.1, 0, 1)
+  Call CheckRows(times, shownRows, 0, 1, 1)
+  Call CheckRows(times, shownRows, 0.08, 1, 2)
+  Call CheckRows(times, shownRows, 0.5, 6, 7)
+  Call CheckRows(times, shownRows, 2, 24, 24)
   WScript.Echo "T-015: all 5 operator positions match the supplied synthetic TDMS channels."
 End If
   ]]></script>

@@ -4,7 +4,17 @@
   <script language="VBScript"><![CDATA[
 ' Stand-ins for the DIAdem objects DrsOpenReview touches; no DIAdem is started.
 Class NamedValue
-  Public Name, Value, Channels
+  Public Name, Channels, Size
+  Private currentValue
+  Public Property Get Value()
+    Value = currentValue
+  End Property
+  Public Property Let Value(nextValue)
+    If rejectRollback And VarType(nextValue) = vbString Then
+      If nextValue = "Operator portal" Then Err.Raise 1518, "Test", "Root restoration refused (test)."
+    End If
+    currentValue = nextValue
+  End Property
 End Class
 
 Class NamedList
@@ -106,7 +116,7 @@ Class TestHeaderAccess
   End Function
 End Class
 
-Dim Data, View, header, loads, fso, folder
+Dim Data, View, header, loads, fso, folder, indexed, indexSize, rejectRollback
 Set fso = CreateObject("Scripting.FileSystemObject")
 
 Function CreateDataFileHeaderAccess()
@@ -116,7 +126,15 @@ End Function
 Sub DataFileLoad(file, filter, mode)
   loads = loads + 1
   Call Data.Root.ChannelGroups.Put("Frames", Empty, 6)
+  Call Data.Root.ChannelGroups("Frames").Channels.Put("Time_s", Empty, 0)
+  Data.Root.ChannelGroups("Frames").Channels("Time_s").Size = 2
+  If indexed Then
+    Call Data.Root.ChannelGroups("Frames").Channels.Put("ShownRow", Empty, 0)
+    Data.Root.ChannelGroups("Frames").Channels("ShownRow").Size = indexSize
+  End If
   Call Data.Root.ChannelGroups.Put("Resources", Empty, 4)
+  Call Data.Root.Properties.Put("name", "Loaded run", 0)
+  Call Data.Root.Properties.Put("unknown", "Imported value", 0)
   Call Data.Root.Properties.Put("drs_schema", "diadem-reviewer-station/run@1", 0)
   Call Data.Root.Properties.Put("lba_run_dir", folder, 0)
 End Sub
@@ -137,10 +155,14 @@ Set Data.Root.ChannelGroups = New NamedList
 Set Data.Root.Properties = New NamedList
 Call Data.Root.ChannelGroups.Put("Group", Empty, 0)
 Call Data.Root.Properties.Put("name", "Operator portal", 0)
+Call Data.Root.Properties.Put("unknown", Null, 0)
 Set View = New TestView
 Set View.Sheets = New TestSheets
 Set header = New NamedList
 loads = 0
+indexed = True
+indexSize = 2
+rejectRollback = False
 
 folder = fso.BuildPath(fso.GetSpecialFolder(2), "drs-no-such-capture-folder")
 Call header.Put("drs_schema", "diadem-reviewer-station/run@1", 0)
@@ -151,15 +173,29 @@ Call Expect("Loads after refusal", loads, 0)
 folder = fso.GetSpecialFolder(2).Path
 Call header.Put("lba_run_dir", folder, 0)
 Dim i
-For i = 1 To 2
-  Call Expect("VIEW failure " & i, Attempt(), "1516 Area split failed (test).")
+For i = 1 To 4
+  indexed = i <> 3
+  If i = 4 Then indexSize = 1
+  If i < 3 Then
+    Call Expect("VIEW failure " & i, Attempt(), "1516 Area split failed (test).")
+  ElseIf i = 3 Then
+    Call Expect("Legacy run", Attempt(), (vbObjectError + 1515) & " Frames/ShownRow is missing. Reconvert the original capture with the current drs-convert to a new station output.")
+  Else
+    Call Expect("Incomplete index", Attempt(), (vbObjectError + 1515) & " Frames/ShownRow is incomplete. Reconvert the original capture with the current drs-convert to a new station output.")
+  End If
   Call Expect("Loads " & i, loads, i)
   Call Expect("Groups after rollback " & i, Data.Root.ChannelGroups.Count, 1)
   Call Expect("Kept group " & i, Data.Root.ChannelGroups(1).Name, "Group")
-  Call Expect("Root properties after rollback " & i, Data.Root.Properties.Count, 1)
+  Call Expect("Root properties after rollback " & i, Data.Root.Properties.Count, 2)
   Call Expect("Kept root property " & i, Data.Root.Properties("name").Value, "Operator portal")
+  Call Expect("Restored null property " & i, IsNull(Data.Root.Properties("unknown").Value), True)
   Call Expect("Sheet after rollback " & i, View.Sheets.Exists("DRS Review"), False)
 Next
-WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were, twice (no DIAdem)."
+indexed = True
+indexSize = 2
+rejectRollback = True
+Call Expect("Rollback error preserves original cause", Attempt(), "1516 Area split failed (test). Rollback incomplete: [1518] Root restoration refused (test).")
+Call Expect("Rollback still restores other properties", IsNull(Data.Root.Properties("unknown").Value), True)
+WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were; legacy input and rollback failures are explicit (no DIAdem)."
   ]]></script>
 </job>

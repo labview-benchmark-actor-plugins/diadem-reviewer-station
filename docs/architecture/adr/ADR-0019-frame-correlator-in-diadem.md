@@ -107,6 +107,10 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    When `ShownRow` is 0, there is no picture and no E1 list. It does no
    backward scan and no scan of the trace groups, so a cursor step costs
    O(log n) plus one PNG load.
+   The live layout refuses a missing `ShownRow` channel or a different row
+   count from `Time_s` and rolls back the open. Older converted files must be
+   regenerated with the current converter into a new station output; there
+   is no legacy backward-scan fallback.
 
    After P4 adds or removes a station marker, the layout re-runs conversion of
    that run and reloads it, keeping the cursor instant.

@@ -28,7 +28,7 @@ open, and keep all real-derived state and images on the laptop.
 | T-012 | DRS-REQ-012 | Unit | Generate DETT events and NI I/O Trace calls at known instants, including some on bin starts; assert the channels, their waveform properties, each bin, the sums per channel and the sums of each 100 bins; with curves and events together, assert that the bins start with the 0.1 s grid. Assert that a group over its size limit is refused, naming `--uniform-max-mib`. |
 | T-013 | DRS-REQ-013 | Unit | Convert synthetic runs with an overflowed DETT trace, a trace that starts after the first frame and a complete trace; assert the span, overflow, count, clock, lag and `late_start` properties. |
 | T-014 | DRS-REQ-014 | Unit | Make a synthetic run folder read-only, record each file's name, size and SHA-256, convert it with a `markers.station.json`, and assert the conversion succeeds, writes only under `<stationRoot>` and leaves the listing unchanged; assert that a `<stationRoot>` inside `captures\run-*` is refused, and that one equal to or inside any LBA run folder (a folder holding a run marker such as `capture.json`, wherever it is) is refused while one holding earlier `run-<uuid>\run.tdms` outputs is accepted (T-014.4); assert that a station run folder swapped for a link into the run while a station marker is added (during the lock wait, just after the lock is taken, just before the staging open, during the staging write) is refused `root-in-run` with the run folder unchanged and no staging file left in it; and that a station root swapped for a link into a run after `run.tdms` is staged is refused before the rename. |
-| T-015 | DRS-REQ-015 | Laptop, manual | On the operator's laptop, run the layout script on an authorized, converted real run; step the cursor through the positions of criterion 2 and compare the picture and text box with the recorded frames; time 100 cursor steps. Report each position's verdict, including any not exercised, and the median and maximum times on the pull request, with no run data. |
+| T-015 | DRS-REQ-015 | Windows unit, laptop | Host-free Windows tests check launch contention, abandoned ownership and failure cleanup, restore overwritten root values after a failed open, and refuse missing or incomplete indexes. Cursor regressions preserve causal/nearest ties and bound a 100,000-packet gap to 20 time reads and one `ShownRow` read. Separately, on the operator's laptop, run the layout script on an authorized, converted real run; step the cursor through the positions of criterion 2 and compare the picture and text box with the recorded frames; time 100 cursor steps. Report each position's verdict, including any not exercised, and the median and maximum times on the pull request, with no run data. |
 | T-016 | DRS-REQ-016 | Repository | Run the data-boundary check against test commits holding each refused file kind and a run folder name with a UUID; assert that each fails, and passes once listed in `test/fixtures/APPROVED.md` with a link; assert that the check runs on pull requests and pushes to `develop`. |
 | T-018 | DRS-REQ-018 | Unit, and laptop | With DIAdem stubbed, run `tools/open-review.ps1 -RunFolder -StationRoot` for each cause of criterion 2 and assert its exit code, its one line and an unchanged run folder; on the laptop, open an authorized real run and assert exit 0 after `DrsLaunchResult` reports the layout built. |
 | T-019 | DRS-REQ-019 | Unit | Validate `diadem-support.json` against its schema; assert that each listed release is named in section 1 of `diadem-python-integration.md`; with a stubbed DIAdem of an unlisted release, assert the refusal and its fix hint. |
@@ -49,11 +49,22 @@ open, and keep all real-derived state and images on the laptop.
    `DRS Review opened`; any other ending, or a DIAdem error dialog, is a launch
    failure. A run whose header is refused (not a DRS run, or its capture folder
    is missing) is never loaded; a failure after loading removes the groups, root
-   properties and `DRS Review` sheet that the attempt added, so you can retry
-   without clearing anything. To measure launch time, use
+   properties and `DRS Review` sheet that the attempt added and restores prior
+   root-property values. An incomplete rollback is reported with the original
+   failure: stop and inspect it rather than retrying blindly. To measure launch time, use
    `Measure-Command { .\tools\open-review.ps1 -Tdms <converted run.tdms> }`
    (with the same switch if appropriate). This is VIEW setup time, **not**
    a Benchmark Actor capture time.
+
+   For retests after editing registered user commands, establish that the new
+   code is loaded; a file edit alone is not proof. NI documents
+   [`ScriptCmdReset`](https://www.ni.com/docs/en-US/bundle/diadem/page/comoff/scriptcmdreset.htm)
+   as an end-of-script restart that reinitializes all script-global variables
+   and user commands and deletes variables created with `GlobalDim`. Use it
+   only with explicit operator permission covering that script-engine state.
+   Permission to reset DRS-owned Data Portal groups does not cover this wider
+   effect. The launcher does not reset the engine automatically.
+
 2. If the verified real review is already open, **do not relaunch**. Do not run
    `check-synthetic.vbs` or generate invented input for this trial.
    In **DRS Review**, move the free crosshair in any populated plot. The resource,

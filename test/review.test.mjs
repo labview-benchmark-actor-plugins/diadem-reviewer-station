@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
@@ -38,11 +38,13 @@ test('the host-free fixture has images and trace labels for the T-015 selection 
     }
     if (process.platform === 'win32') {
       const script = fileURLToPath(new URL('./review-cursor.wsf', import.meta.url));
-      const rows = values('Frames', 'Time_s').map((s, i) => `${Math.round(s * 1e9)}\t${written[i]}`);
+      const shown = values('Frames', 'ShownRow');
+      const rows = values('Frames', 'Time_s').map((s, i) => `${Math.round(s * 1e9)}\t${shown[i]}`);
       const output = execFileSync('cscript.exe', ['//nologo', script, '/stdin'], {
         input: rows.join('\r\n'), encoding: 'utf8',
       });
       assert.match(output, /all 5 operator positions match/);
+      assert.match(output, /100,000-packet gap uses \d+ time reads and 1 indexed read/);
     }
   } finally {
     await rm(parent, { recursive: true, force: true });
@@ -70,4 +72,88 @@ test('a refused or failed open leaves the Data Portal and VIEW as they were', { 
   const script = fileURLToPath(new URL('./review-open.wsf', import.meta.url));
   const output = execFileSync('cscript.exe', ['//nologo', script], { encoding: 'utf8' });
   assert.match(output, /a refused run never loads; a failed open leaves the portal and VIEW as they were/);
+});
+
+test('the Windows launch transaction refuses contention and abandonment and releases on failure', { skip: process.platform !== 'win32' }, async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-launch-lock-'));
+  try {
+    const name = `Local\\DRS.ReviewLaunch.test-${basename(parent)}`;
+    const source = await readFile(new URL('../tools/open-review.ps1', import.meta.url), 'utf8');
+    await mkdir(join(parent, 'tools'));
+    await mkdir(join(parent, 'diadem'));
+    await writeFile(join(parent, 'tools', 'open-review.ps1'), source.replace('Local\\DRS.ReviewLaunch', name));
+    await writeFile(join(parent, 'diadem', 'launch.vbs'), '');
+    await writeFile(join(parent, 'run.tdms'), 'host-free launch guard fixture');
+    const quote = value => value.replaceAll("'", "''");
+    const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      function New-Object { throw 'Unexpected DIAdem contact in host-free test.' }
+      Add-Type @'
+using System;
+using System.Threading;
+public sealed class ReviewMutexOwner : IDisposable {
+  public string State;
+  private readonly ManualResetEvent ready = new ManualResetEvent(false);
+  private readonly ManualResetEvent release = new ManualResetEvent(false);
+  private readonly Thread worker;
+  public ReviewMutexOwner(string name, bool abandon) {
+    worker = new Thread(() => {
+      try {
+        using (var mutex = new Mutex(false, name)) {
+          bool owns = false;
+          try {
+            try { owns = mutex.WaitOne(0); State = owns ? "held" : "busy"; }
+            catch (AbandonedMutexException) { owns = true; State = "abandoned"; }
+            ready.Set();
+            release.WaitOne();
+          } finally { if (owns && !abandon) mutex.ReleaseMutex(); }
+        }
+      } catch (Exception error) { State = "error: " + error.GetType().Name; ready.Set(); }
+    });
+    worker.Start();
+    if (!ready.WaitOne(5000)) throw new TimeoutException("Mutex owner did not become ready.");
+  }
+  public void Dispose() {
+    release.Set(); worker.Join(); ready.Dispose(); release.Dispose();
+  }
+}
+'@
+      function Invoke-RefusedReview([string] $expected) {
+        $failure = $null
+        try { & '${quote(join(parent, 'tools', 'open-review.ps1'))}' -Tdms '${quote(join(parent, 'run.tdms'))}' -UseOpenDIAdem }
+        catch { $failure = $_.Exception.Message }
+        if ($null -eq $failure -or $failure -notmatch $expected) { throw "Unexpected launch outcome: $failure" }
+      }
+      function Assert-Released {
+        $probe = [ReviewMutexOwner]::new('${quote(name)}', $false)
+        try {
+          if ($probe.State -ne 'held') { throw "Launcher did not release the mutex: $($probe.State)" }
+        } finally { $probe.Dispose() }
+      }
+      $anchor = [Threading.Mutex]::new($false, '${quote(name)}')
+      try {
+        $owner = [ReviewMutexOwner]::new('${quote(name)}', $false)
+        try {
+          if ($owner.State -ne 'held') { throw "Test owner did not acquire the mutex: $($owner.State)" }
+          Invoke-RefusedReview 'Another DRS review launch is in progress'
+        } finally { $owner.Dispose() }
+        Assert-Released
+        $owner = [ReviewMutexOwner]::new('${quote(name)}', $true)
+        try {
+          if ($owner.State -ne 'held') { throw "Test owner did not acquire the mutex: $($owner.State)" }
+        } finally { $owner.Dispose() }
+        Invoke-RefusedReview 'previous DRS launch stopped unexpectedly'
+        Assert-Released
+        Invoke-RefusedReview 'DIAdem'
+        Assert-Released
+        Write-Output 'Launch contention, abandoned ownership and failure cleanup: PASS (no DIAdem).'
+      } finally { $anchor.Dispose() }
+    `], { encoding: 'utf8', timeout: 25_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /failure cleanup: PASS \(no DIAdem\)/);
+    assert.doesNotMatch(result.stdout, /DRS Review opened/);
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
 });
