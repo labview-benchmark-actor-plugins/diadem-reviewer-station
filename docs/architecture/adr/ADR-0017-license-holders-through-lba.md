@@ -49,6 +49,8 @@
 
    Each command's exit code and its one line of cause are the whole
    interface. LBA reads nothing else back, so ADR-0016's one-way flow stands.
+   The codes are listed under DRS-REQ-018 in the SRS, and both commands share
+   them through `tools/drs-entry.ps1`.
 4. **Releases.** Each station release is one archive with `SHA256SUMS`.
    - From the repository root, `python3 -m tools.package_release --commit <full-commit-hash> --out <new-directory>`
      builds and checks the candidate locally; it neither tags nor publishes.

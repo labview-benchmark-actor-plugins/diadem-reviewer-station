@@ -223,6 +223,22 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
   1. `tools/open-review.ps1 -RunFolder <run> -StationRoot <root>` converts the run under `<root>` (DRS-REQ-014) and opens it in DIAdem VIEW through the live route (DRS-REQ-015).
   2. It exits 0 only after DIAdem reports the layout built. Otherwise it exits with a documented non-zero code and prints one line that names the cause and a fix hint. The causes are: no supported 64-bit DIAdem, DIAdem automation not registered, a Data Portal that is not empty, a refused station root, and a failed conversion.
   3. With DIAdem stubbed, each cause of criterion 2 gives its code and its line, and the run folder stays unchanged.
+
+  The exit codes of criterion 2 are those of `tools/open-review.ps1`, which shares them with DRS-REQ-022 through
+  `tools/drs-entry.ps1`. On exit 0, stdout is exactly `DRS Review opened`; on any other code, stdout is empty and
+  stderr is one line, `<cause>. <fix hint>`.
+
+  | Code | Cause |
+  | --- | --- |
+  | 0 | Opened: DIAdem reported the layout built. |
+  | 1 | The station cannot run: Node.js 24 or later is not on `PATH`, a station file is missing, `diadem-support.json` is invalid, or an unexpected error. |
+  | 2 | Bad arguments. |
+  | 3 | A refused station root: equal to or inside an LBA run folder, or not a folder. Nothing is written. |
+  | 4 | A failed conversion (for DRS-REQ-022, a refused snapshot). DIAdem is not contacted. |
+  | 5 | No supported 64-bit DIAdem: none is registered, or `diadem-support.json` does not list the registered release for 64-bit (DRS-REQ-019). Nothing is written and DIAdem is not contacted. |
+  | 6 | DIAdem automation not registered: the registration metadata cannot be read or is invalid, `DIAdem.ToCommand` has no class, or the PowerShell host is 32-bit. |
+  | 7 | The DIAdem session cannot take the review: a Data Portal that is not empty, DIAdem busy, more than one DIAdem or one in another Windows session, or another DRS launch in progress or one that stopped unexpectedly. Existing data is not cleared. |
+  | 8 | DIAdem did not confirm the layout: it refused or failed the review command, or did not report the layout built. |
 - Verification: Test (T-018).
 
 ### DRS-REQ-019: Supported DIAdem releases

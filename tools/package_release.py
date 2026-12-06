@@ -49,6 +49,8 @@ FILES = (
     "src/text-exports.mjs",
     "src/uniform.mjs",
     "tools/diadem-registration.ps1",
+    "tools/drs-entry.mjs",
+    "tools/drs-entry.ps1",
     "tools/open-requirements.ps1",
     "tools/open-review.ps1",
     "tools/prepare-review.mjs",

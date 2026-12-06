@@ -1,0 +1,95 @@
+# Test stand-in for DIAdem's automation, dot-sourced by tools/drs-entry.ps1 as <DRS_DIADEM_STUB>/automation.ps1.
+# It never contacts DIAdem: it reads stub.json beside it and appends each call to calls.log, with whether the
+# launch mutex was held by the entry at that moment.
+#
+# stub.json: mutexName, instances (none | one | two | other-session), registered (bool), locked (bool), scenario
+# (opened | portal | error | pending | unreadable | read-threw | command-refused | command-threw | set-refused |
+# create-threw).
+
+$DrsStubFolder = $env:DRS_DIADEM_STUB
+$DrsStub = Get-Content -LiteralPath (Join-Path $DrsStubFolder 'stub.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$DrsLaunchMutexName = [string] $DrsStub.mutexName
+
+function Write-DrsStubCall([string] $Call) {
+    [IO.File]::AppendAllText((Join-Path $DrsStubFolder 'calls.log'), "$Call`n")
+}
+
+# A mutex owned by the entry's thread is unavailable to any other thread.
+function Get-DrsStubMutexState {
+    $runspace = [runspacefactory]::CreateRunspace()
+    $runspace.ThreadOptions = [Management.Automation.Runspaces.PSThreadOptions]::UseNewThread
+    $runspace.Open()
+    $shell = [powershell]::Create()
+    $shell.Runspace = $runspace
+    try {
+        $null = $shell.AddScript({
+            param($Name)
+            $mutex = [Threading.Mutex]::new($false, $Name)
+            try {
+                if ($mutex.WaitOne(0)) { $mutex.ReleaseMutex(); 'free' } else { 'held' }
+            } catch [Threading.AbandonedMutexException] {
+                $mutex.ReleaseMutex(); 'abandoned'
+            } finally { $mutex.Dispose() }
+        }.ToString()).AddArgument($DrsLaunchMutexName)
+        return [string] ($shell.Invoke() | Select-Object -First 1)
+    } finally {
+        $shell.Dispose()
+        $runspace.Dispose()
+    }
+}
+
+function Get-DrsDIAdemInstances {
+    Write-DrsStubCall 'instances'
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    switch ([string] $DrsStub.instances) {
+        'one' { return [pscustomobject] @{ SessionId = $session } }
+        'two' { return @([pscustomobject] @{ SessionId = $session }, [pscustomobject] @{ SessionId = $session }) }
+        'other-session' { return [pscustomobject] @{ SessionId = $session + 1 } }
+    }
+}
+
+function Test-DrsAutomationRegistered {
+    Write-DrsStubCall 'registered'
+    return [bool] $DrsStub.registered
+}
+
+function New-DrsAutomation {
+    Write-DrsStubCall "create $(Get-DrsStubMutexState)"
+    if ($DrsStub.scenario -eq 'create-threw') { throw 'Stub automation did not start.' }
+    $automation = [pscustomobject] @{
+        bInterfaceLocked = [bool] $DrsStub.locked
+        bDontCloseApplication = $false
+        Scenario = [string] $DrsStub.scenario
+        Variables = @{}
+    }
+    Add-Member -InputObject $automation -MemberType ScriptMethod -Name CmdExecuteSync -Value {
+        param([string] $Command)
+        Write-DrsStubCall "command $(Get-DrsStubMutexState) keep=$($this.bDontCloseApplication) $Command"
+        if ($Command -like '*"DrsLaunchOpen")') {
+            switch ($this.Scenario) {
+                'opened' { $this.Variables['DrsLaunchResult'] = 'opened' }
+                'portal' { $this.Variables['DrsLaunchResult'] = 'error: Data Portal is not empty. Use an empty review session; DRS will not clear your data.' }
+                'error' { $this.Variables['DrsLaunchResult'] = 'error: Stub layout failure.' }
+                'command-refused' { return 0 }
+                'command-threw' { throw 'Stub command failed.' }
+            }
+        }
+        return 1
+    }
+    Add-Member -InputObject $automation -MemberType ScriptMethod -Name VariantVarSet -Value {
+        param([string] $Name, [string] $Value)
+        Write-DrsStubCall "set $(Get-DrsStubMutexState) $Name=$Value"
+        if ($this.Scenario -eq 'set-refused') { return 0 }
+        $this.Variables[$Name] = $Value
+        return 1
+    }
+    Add-Member -InputObject $automation -MemberType ScriptMethod -Name VariantVarGet -Value {
+        param([string] $Name, [ref] $Result)
+        Write-DrsStubCall "get $(Get-DrsStubMutexState) $Name"
+        if ($this.Scenario -eq 'unreadable') { return 0 }
+        if ($this.Scenario -eq 'read-threw') { throw 'Stub result read failed.' }
+        $Result.Value = $this.Variables[$Name]
+        return 1
+    }
+    return $automation
+}

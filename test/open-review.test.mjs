@@ -1,0 +1,184 @@
+// T-018 and T-019: tools/open-review.ps1, the station's entry from LBA (DRS-REQ-018, DRS-REQ-019), run with LBA's
+// command line and DIAdem stubbed by test/helpers/diadem-stub.ps1. No case reaches DIAdem.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import test from 'node:test';
+import { writeSyntheticRun } from '../src/synthetic-run.mjs';
+import {
+  holdMutex, readCalls, runEntry, skipWithoutPowerShell as skip, supportedRegistration, treeDigest, writeStub,
+} from './helpers/open-review.mjs';
+
+const OPENED = /^DRS Review opened(\r?\n)?$/;
+const exists = (path) => stat(path).then(() => true, () => false);
+
+async function fixture(t) {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-entry-test-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { runDir } = await writeSyntheticRun(join(parent, 'captures'));
+  return { parent, runDir, stationRoot: join(parent, 'station'), stub: join(parent, 'stub') };
+}
+
+const reviewArgs = ({ runDir, stationRoot }) => ['-RunFolder', runDir, '-StationRoot', stationRoot];
+
+function assertRefused(result, code, line) {
+  assert.equal(result.status, code, `exit code; stderr: ${result.stderr}`);
+  assert.equal(result.stdout, '', 'nothing on stdout');
+  assert.match(result.stderr, /^[^\r\n]+(\r?\n)?$/, 'exactly one line on stderr');
+  const cause = result.stderr.trim();
+  assert.match(cause, /\S\. \S.*\.$/, 'a cause and a fix hint');
+  assert.match(cause, line);
+}
+
+function assertHandshake(calls, tdms) {
+  assert.deepEqual(calls.slice(0, 3), ['registered', 'instances', 'create held']);
+  const transaction = calls.slice(3);
+  assert.equal(transaction.length, 5, calls.join('\n'));
+  assert.match(transaction[0], /^command held keep=True ScriptStart\(".+launch\.vbs", "DrsLaunchInit"\)$/);
+  assert.equal(transaction[1], `set held DrsLaunchTdms=${tdms}`);
+  assert.equal(transaction[2], 'set held DrsLaunchResult=pending');
+  assert.match(transaction[3], /^command held keep=True ScriptStart\(".+launch\.vbs", "DrsLaunchOpen"\)$/);
+  assert.equal(transaction[4], 'get held DrsLaunchResult');
+}
+
+async function stationTdms(stationRoot, runDir) {
+  const tdms = join(stationRoot, relative(join(runDir, '..'), runDir), 'run.tdms');
+  assert.ok(await exists(tdms), 'the run was converted under the station root');
+  return tdms;
+}
+
+/**
+ * Runs one refusal: the code, one line matching `line`, the run folder byte for byte as it was, and the stub's
+ * calls equal to `calls` (an array) or accepted by it (a function). `written` false: nothing under the station root.
+ */
+async function refusal(t, { stub: config = {}, args = reviewArgs, setup, code, line, calls = [], written = false, hold, node }) {
+  const f = await fixture(t);
+  if (setup) await setup(f);
+  const stub = await writeStub(f.stub, config);
+  const before = await treeDigest(f.runDir);
+  const release = hold ? await holdMutex(stub.mutexName, hold) : null;
+  let result;
+  try {
+    result = await runEntry(args(f), { stub: f.stub, node, emptyDir: f.parent });
+  } finally {
+    await release?.();
+  }
+  assertRefused(result, code, line);
+  assert.equal(await treeDigest(f.runDir), before, 'the run folder is unchanged');
+  const made = await readCalls(f.stub);
+  if (typeof calls === 'function') calls(made, f);
+  else assert.deepEqual(made, calls);
+  assert.ok(!made.some((call) => /^(command|set|get) /.test(call)) || code >= 7, 'no review command before a refusal');
+  if (!written) assert.equal(await exists(f.stationRoot), false, 'nothing was written under the station root');
+}
+
+const noCommand = (expected) => (calls) => assert.deepEqual(calls, expected);
+const fullHandshake = (calls, f) => assertHandshake(calls, join(f.stationRoot, relative(join(f.runDir, '..'), f.runDir), 'run.tdms'));
+const throughCreate = (calls) => assert.deepEqual(calls.slice(0, 3), ['registered', 'instances', 'create held']);
+
+const CASES = [
+  // 2: bad arguments; nothing is written and DIAdem is not contacted.
+  ['no arguments', { args: () => [], code: 2, line: /^Supply -RunFolder and -StationRoot\./ }],
+  ['no station root', { args: (f) => ['-RunFolder', f.runDir], code: 2, line: /^Supply -RunFolder and -StationRoot\./ }],
+  ['a parameter without its value', { args: (f) => ['-RunFolder', f.runDir, '-StationRoot'], code: 2, line: /^-StationRoot needs a value\./ }],
+  ['an unknown parameter', { args: (f) => [...reviewArgs(f), '-Snapshot', 'x'], code: 2, line: /^Unknown parameter '-Snapshot'\./ }],
+  ['a repeated parameter', { args: (f) => ['-RunFolder', f.runDir, ...reviewArgs(f)], code: 2, line: /^-RunFolder is given twice\./ }],
+  ['a positional argument', { args: (f) => [f.runDir, f.stationRoot], code: 2, line: /^Unexpected argument '/ }],
+  ['the developer route mixed in', { args: (f) => [...reviewArgs(f), '-UseOpenDIAdem'], code: 2, line: /^-Tdms and -UseOpenDIAdem cannot be combined/ }],
+  ['a relative run folder', { args: (f) => ['-RunFolder', 'captures', '-StationRoot', f.stationRoot], code: 2, line: /absolute paths/ }],
+  ['a run folder that does not exist', { args: (f) => ['-RunFolder', join(f.parent, 'absent'), '-StationRoot', f.stationRoot], code: 2, line: /is not a folder\. Select a finished LBA run folder/ }],
+  // 3: a refused station root, before anything is written.
+  ['a station root inside the run folder', { args: (f) => ['-RunFolder', f.runDir, '-StationRoot', join(f.runDir, 'station')], code: 3, line: /^Station root refused: .*Choose a station root outside every LBA run folder; nothing was written\.$/ }],
+  ['the run folder as station root', { args: (f) => ['-RunFolder', f.runDir, '-StationRoot', f.runDir], code: 3, line: /^Station root refused: / }],
+  ['a station root that is a file', {
+    setup: (f) => writeFile(f.stationRoot, 'not a folder'), written: true,
+    code: 3, line: /^Station root refused: .* is not a folder\./,
+  }],
+  // 4: a failed conversion; DIAdem is not contacted.
+  ['a folder that is not an LBA run', {
+    setup: async (f) => { f.runDir = join(f.parent, 'captures', 'not-a-run'); await mkdir(f.runDir); },
+    written: true, code: 4, line: /^The run was not converted: .*not an LBA run folder.*DIAdem was not contacted\.$/,
+  }],
+  ['a run whose capture.json is not JSON', {
+    setup: async (f) => {
+      f.runDir = join(f.parent, 'captures', `run-${randomUUID()}`);
+      await mkdir(f.runDir);
+      await writeFile(join(f.runDir, 'capture.json'), '{');
+    },
+    written: true, code: 4, line: /^The run was not converted: .*DIAdem was not contacted\.$/,
+  }],
+  // 5: no supported 64-bit DIAdem, refused before conversion (T-019 covers an unlisted release separately).
+  ['no 64-bit DIAdem registered', { stub: { registration: null }, code: 5, line: /^No 64-bit DIAdem is registered\. Install a 64-bit DIAdem release listed in diadem-support\.json\.$/ }],
+  ['a 32-bit DIAdem', { stub: { registration: { ...supportedRegistration, bitness: 32 } }, code: 5, line: /^DIAdem .* \(32-bit\) is not a supported release\. Install a 64-bit DIAdem release/ }],
+  // 6: DIAdem automation not registered.
+  ['unreadable registration metadata', { stub: { registration: undefined }, code: 6, line: /^Cannot read the DIAdem registration\. Repair the 64-bit DIAdem installation and retry\.$/ }],
+  ['invalid registration metadata', { stub: { registration: { ...supportedRegistration, executable: 'DIAdem.exe' } }, code: 6, line: /^Invalid DIAdem registration metadata\. Repair/ }],
+  ['no DIAdem.ToCommand class', { stub: { registered: false }, written: true, code: 6, line: /^DIAdem automation \(DIAdem\.ToCommand\) is not registered/, calls: ['registered'] }],
+  // 7: a DIAdem session that cannot take the review.
+  ['a Data Portal that is not empty', { stub: { instances: 'one', scenario: 'portal' }, written: true, code: 7, line: /^DIAdem did not open the review: Data Portal is not empty\. Use an empty review session; DRS will not clear your data\.$/, calls: fullHandshake }],
+  ['DIAdem busy', { stub: { instances: 'one', locked: true }, written: true, code: 7, line: /^DIAdem is busy\./, calls: noCommand(['registered', 'instances', 'create held']) }],
+  ['two DIAdem instances', { stub: { instances: 'two' }, written: true, code: 7, line: /^Cannot identify a single DIAdem instance/, calls: ['registered', 'instances'] }],
+  ['DIAdem in another Windows session', { stub: { instances: 'other-session' }, written: true, code: 7, line: /^Cannot identify a single DIAdem instance/, calls: ['registered', 'instances'] }],
+  ['another launch in progress', { hold: 'held', written: true, code: 7, line: /^Another DRS review launch is in progress/, calls: ['registered'] }],
+  ['a launch that stopped unexpectedly', { hold: 'abandoned', written: true, code: 7, line: /^A previous DRS launch stopped unexpectedly/, calls: ['registered'] }],
+  // 8: DIAdem did not confirm the layout.
+  ['a review error', { stub: { scenario: 'error' }, written: true, code: 8, line: /^DIAdem did not open the review: Stub layout failure\. See the DIAdem window/, calls: fullHandshake }],
+  ['a pending result', { stub: { scenario: 'pending' }, written: true, code: 8, line: /^DIAdem did not confirm the review \(DrsLaunchResult: pending\)/, calls: fullHandshake }],
+  ['an unreadable result', { stub: { scenario: 'unreadable' }, written: true, code: 8, line: /DrsLaunchResult: unreadable/, calls: fullHandshake }],
+  ['a failed result read', { stub: { scenario: 'read-threw' }, written: true, code: 8, line: /^DIAdem automation failed: Stub result read failed\./, calls: fullHandshake }],
+  ['a refused command', { stub: { scenario: 'command-refused' }, written: true, code: 8, line: /^DIAdem refused the review command\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 7); } }],
+  ['a failed command', { stub: { scenario: 'command-threw' }, written: true, code: 8, line: /^DIAdem automation failed: Stub command failed\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 7); } }],
+  ['a refused variable', { stub: { scenario: 'set-refused' }, written: true, code: 8, line: /^DIAdem did not accept DrsLaunchTdms\./, calls: (calls) => { throughCreate(calls); assert.equal(calls.length, 5); } }],
+  ['automation that does not start', { stub: { scenario: 'create-threw' }, written: true, code: 8, line: /^DIAdem automation did not start: Stub automation did not start\./, calls: ['registered', 'instances', 'create held'] }],
+  // 1: the station cannot run.
+  ['Node.js not on PATH', { node: false, code: 1, line: /^Node\.js is not on PATH\. Install Node\.js 24 or later and retry\.$/ }],
+];
+
+test('T-018: each refusal exits with its code and one line, and leaves the run folder unchanged', { skip, concurrency: 4 }, async (t) => {
+  await Promise.all(CASES.map(([name, options]) => t.test(name, (st) => refusal(st, options))));
+});
+
+test('T-019: the live route refuses an unlisted DIAdem release before conversion or DIAdem contact', { skip }, async (t) => {
+  await refusal(t, {
+    stub: { registration: { ...supportedRegistration, productVersion: '26.3.0' } },
+    code: 5, line: /^DIAdem 26\.3\.0 \(64-bit\) is not a supported release\. Install a 64-bit DIAdem release listed in diadem-support\.json\.$/,
+  });
+});
+
+test('T-018: success prints only "DRS Review opened" after DIAdem confirms the layout', { skip, concurrency: 2 }, async (t) => {
+  await Promise.all(['none', 'one'].map((instances) => t.test(
+    instances === 'none' ? 'DIAdem started by the entry' : 'an idle open DIAdem', async (st) => {
+      const f = await fixture(st);
+      await writeStub(f.stub, { instances });
+      const before = await treeDigest(f.runDir);
+      const result = await runEntry(reviewArgs(f), { stub: f.stub });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, OPENED);
+      assert.equal(result.stderr, '');
+      assert.equal(await treeDigest(f.runDir), before, 'the run folder is unchanged');
+      const tdms = await stationTdms(f.stationRoot, f.runDir);
+      assertHandshake(await readCalls(f.stub), tdms);
+      assert.equal((await readFile(tdms)).subarray(0, 4).toString('latin1'), 'TDSm');
+    },
+  )));
+});
+
+test('T-018: every outcome releases the launch mutex', { skip }, async (t) => {
+  const f = await fixture(t);
+  const mutexName = `Local\\DRS.ReviewLaunch.test-${randomUUID()}`;
+  const release = await holdMutex(mutexName, 'anchor');
+  try {
+    // A launch that kept the mutex past its exit would leave it abandoned for the next one.
+    for (const [scenario, code] of [['command-threw', 8], ['portal', 7], ['read-threw', 8], ['opened', 0], ['create-threw', 8], ['opened', 0]]) {
+      await rm(f.stub, { recursive: true, force: true });
+      await writeStub(f.stub, { mutexName, scenario });
+      const result = await runEntry(reviewArgs(f), { stub: f.stub });
+      assert.equal(result.status, code, `${scenario}: ${result.stderr}`);
+      assert.doesNotMatch(result.stderr, /previous DRS launch stopped unexpectedly/);
+    }
+  } finally {
+    await release();
+  }
+});
