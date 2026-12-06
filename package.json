@@ -7,7 +7,8 @@
   "type": "module",
   "bin": {
     "drs-convert": "bin/drs-convert.mjs",
-    "drs-requirements": "bin/drs-requirements.mjs"
+    "drs-requirements": "bin/drs-requirements.mjs",
+    "drs-agent": "bin/drs-agent.mjs"
   },
   "files": [
     "bin/",

@@ -21,6 +21,8 @@ All notable changes to this repository are recorded here. The format follows
   and lock release after command failures. The live cursor uses `Frames/ShownRow`
   in O(log n), including long unwritten gaps; legacy or incomplete indexes are
   refused with reconversion instructions.
+- The local E7 agent contract, JSONL/stdio MCP transports, salted-HMAC responses and logs, and A7 converted-fixture
+  stub approval (#44). Stub reports explicitly remain non-rendered and do not constitute DIAdem acceptance.
 - Exact-build DIAdem support metadata and a non-starting 64-bit registration probe with host-free T-019 checks (#52).
 - Frame correlation channels and a shared nanosecond-derived time key for synthetic and converted runs (ADR-0019, #38).
 - ADR-0020 proposes approval checks against reviewed baselines, with A1 to A6 in the test plan (#39).

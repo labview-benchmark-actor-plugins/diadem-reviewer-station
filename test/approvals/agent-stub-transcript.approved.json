@@ -1,0 +1,1466 @@
+[
+  {
+    "arguments": {
+      "instantS": 0.1,
+      "runDir": "<work>/captures/run-<uuid>",
+      "stationRoot": "<station>"
+    },
+    "command": "open",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "open",
+      "data": {
+        "state": {
+          "E1": {
+            "dett": [
+              {
+                "details": "h:d15b4c91479e",
+                "event": "h:9a6f94f2e803",
+                "eventType": 28,
+                "instantS": 0.1,
+                "row": 3,
+                "vi": "h:1c06aeb57bed"
+              }
+            ],
+            "dettCount": 1,
+            "fromS": 0.1,
+            "markerCount": 1,
+            "markers": [
+              {
+                "id": "h:f0752761c601",
+                "instantS": 0.1,
+                "kind": "user-marker",
+                "label": "h:6f2dd0918771",
+                "row": 1
+              }
+            ],
+            "untilS": 0.2,
+            "visa": [
+              {
+                "call": "h:52f2fffc75ce",
+                "durationS": 0.001,
+                "instantS": 0.1,
+                "row": 2,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              }
+            ],
+            "visaCount": 1
+          },
+          "ShownRow": 2,
+          "curves": [
+            {
+              "availability": "sampled",
+              "channel": "CpuPct",
+              "group": "Resources",
+              "sampleInstantS": -0.0005,
+              "unit": "%",
+              "value": 10
+            },
+            {
+              "availability": "sampled",
+              "channel": "RamMb",
+              "group": "Resources",
+              "sampleInstantS": -0.0005,
+              "unit": "MB",
+              "value": 8000
+            },
+            {
+              "availability": "sampled",
+              "channel": "DiskPct",
+              "group": "Resources",
+              "sampleInstantS": -0.0005,
+              "unit": "%",
+              "value": 0
+            }
+          ],
+          "frame": {
+            "ageMs": 0,
+            "arrivalTimed": null,
+            "frameIndex": 1,
+            "image": "h:cbbd731fca17",
+            "instantS": 0.1,
+            "intervalS": null,
+            "row": 2
+          },
+          "instantS": 0.1,
+          "markers": [
+            {
+              "id": "h:f0752761c601",
+              "instantS": 0.1,
+              "kind": "user-marker",
+              "label": "h:6f2dd0918771",
+              "row": 1
+            },
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            },
+            {
+              "id": "h:48edc12374b0",
+              "instantS": 0.7,
+              "kind": "user-marker",
+              "label": "h:bd1dc6744ab5",
+              "row": 3
+            }
+          ]
+        }
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "instantS": 0.2
+    },
+    "command": "cursor.set",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "cursor.set",
+      "data": {
+        "state": {
+          "E1": {
+            "dett": [
+              {
+                "details": "h:292fa049f5c3",
+                "event": "h:3491d531b5b5",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 4,
+                "vi": "h:153c74a58b93"
+              },
+              {
+                "details": "h:a92bdfedbbdf",
+                "event": "h:34f048897c5c",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 5,
+                "vi": "h:153c74a58b93"
+              }
+            ],
+            "dettCount": 2,
+            "fromS": 0.2,
+            "markerCount": 1,
+            "markers": [
+              {
+                "id": "h:d3d0392635e9",
+                "instantS": 0.2,
+                "kind": "user-marker",
+                "label": "h:46465a17880f",
+                "row": 2
+              }
+            ],
+            "untilS": 0.6,
+            "visa": [
+              {
+                "call": "h:22b9d5ee2186",
+                "durationS": 0.0015,
+                "instantS": 0.2,
+                "row": 3,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              }
+            ],
+            "visaCount": 1
+          },
+          "ShownRow": 4,
+          "curves": [
+            {
+              "availability": "sampled",
+              "channel": "CpuPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 11
+            },
+            {
+              "availability": "sampled",
+              "channel": "RamMb",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "MB",
+              "value": 8001
+            },
+            {
+              "availability": "sampled",
+              "channel": "DiskPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 1
+            }
+          ],
+          "frame": {
+            "ageMs": 0,
+            "arrivalTimed": null,
+            "frameIndex": 3,
+            "image": "h:e78afd114f55",
+            "instantS": 0.2,
+            "intervalS": 0,
+            "row": 4
+          },
+          "instantS": 0.2,
+          "markers": [
+            {
+              "id": "h:f0752761c601",
+              "instantS": 0.1,
+              "kind": "user-marker",
+              "label": "h:6f2dd0918771",
+              "row": 1
+            },
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            },
+            {
+              "id": "h:48edc12374b0",
+              "instantS": 0.7,
+              "kind": "user-marker",
+              "label": "h:bd1dc6744ab5",
+              "row": 3
+            }
+          ]
+        }
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "by": "frame",
+      "direction": "previous"
+    },
+    "command": "cursor.step",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "cursor.step",
+      "data": {
+        "selection": {
+          "by": "frame",
+          "instantS": 0.1,
+          "row": 2
+        },
+        "state": {
+          "E1": {
+            "dett": [
+              {
+                "details": "h:d15b4c91479e",
+                "event": "h:9a6f94f2e803",
+                "eventType": 28,
+                "instantS": 0.1,
+                "row": 3,
+                "vi": "h:1c06aeb57bed"
+              }
+            ],
+            "dettCount": 1,
+            "fromS": 0.1,
+            "markerCount": 1,
+            "markers": [
+              {
+                "id": "h:f0752761c601",
+                "instantS": 0.1,
+                "kind": "user-marker",
+                "label": "h:6f2dd0918771",
+                "row": 1
+              }
+            ],
+            "untilS": 0.2,
+            "visa": [
+              {
+                "call": "h:52f2fffc75ce",
+                "durationS": 0.001,
+                "instantS": 0.1,
+                "row": 2,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              }
+            ],
+            "visaCount": 1
+          },
+          "ShownRow": 2,
+          "curves": [
+            {
+              "availability": "sampled",
+              "channel": "CpuPct",
+              "group": "Resources",
+              "sampleInstantS": -0.0005,
+              "unit": "%",
+              "value": 10
+            },
+            {
+              "availability": "sampled",
+              "channel": "RamMb",
+              "group": "Resources",
+              "sampleInstantS": -0.0005,
+              "unit": "MB",
+              "value": 8000
+            },
+            {
+              "availability": "sampled",
+              "channel": "DiskPct",
+              "group": "Resources",
+              "sampleInstantS": -0.0005,
+              "unit": "%",
+              "value": 0
+            }
+          ],
+          "frame": {
+            "ageMs": 0,
+            "arrivalTimed": null,
+            "frameIndex": 1,
+            "image": "h:cbbd731fca17",
+            "instantS": 0.1,
+            "intervalS": null,
+            "row": 2
+          },
+          "instantS": 0.1,
+          "markers": [
+            {
+              "id": "h:f0752761c601",
+              "instantS": 0.1,
+              "kind": "user-marker",
+              "label": "h:6f2dd0918771",
+              "row": 1
+            },
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            },
+            {
+              "id": "h:48edc12374b0",
+              "instantS": 0.7,
+              "kind": "user-marker",
+              "label": "h:bd1dc6744ab5",
+              "row": 3
+            }
+          ]
+        }
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "by": "marker",
+      "direction": "next"
+    },
+    "command": "cursor.step",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "cursor.step",
+      "data": {
+        "selection": {
+          "by": "marker",
+          "instantS": 0.2,
+          "row": 2
+        },
+        "state": {
+          "E1": {
+            "dett": [
+              {
+                "details": "h:292fa049f5c3",
+                "event": "h:3491d531b5b5",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 4,
+                "vi": "h:153c74a58b93"
+              },
+              {
+                "details": "h:a92bdfedbbdf",
+                "event": "h:34f048897c5c",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 5,
+                "vi": "h:153c74a58b93"
+              }
+            ],
+            "dettCount": 2,
+            "fromS": 0.2,
+            "markerCount": 1,
+            "markers": [
+              {
+                "id": "h:d3d0392635e9",
+                "instantS": 0.2,
+                "kind": "user-marker",
+                "label": "h:46465a17880f",
+                "row": 2
+              }
+            ],
+            "untilS": 0.6,
+            "visa": [
+              {
+                "call": "h:22b9d5ee2186",
+                "durationS": 0.0015,
+                "instantS": 0.2,
+                "row": 3,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              }
+            ],
+            "visaCount": 1
+          },
+          "ShownRow": 4,
+          "curves": [
+            {
+              "availability": "sampled",
+              "channel": "CpuPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 11
+            },
+            {
+              "availability": "sampled",
+              "channel": "RamMb",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "MB",
+              "value": 8001
+            },
+            {
+              "availability": "sampled",
+              "channel": "DiskPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 1
+            }
+          ],
+          "frame": {
+            "ageMs": 0,
+            "arrivalTimed": null,
+            "frameIndex": 3,
+            "image": "h:e78afd114f55",
+            "instantS": 0.2,
+            "intervalS": 0,
+            "row": 4
+          },
+          "instantS": 0.2,
+          "markers": [
+            {
+              "id": "h:f0752761c601",
+              "instantS": 0.1,
+              "kind": "user-marker",
+              "label": "h:6f2dd0918771",
+              "row": 1
+            },
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            },
+            {
+              "id": "h:48edc12374b0",
+              "instantS": 0.7,
+              "kind": "user-marker",
+              "label": "h:bd1dc6744ab5",
+              "row": 3
+            }
+          ]
+        }
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "by": "dett",
+      "direction": "next",
+      "vi": "h:153c74a58b93"
+    },
+    "command": "cursor.step",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "cursor.step",
+      "data": {
+        "selection": {
+          "by": "dett",
+          "instantS": 0.7,
+          "row": 6
+        },
+        "state": {
+          "E1": {
+            "dett": [
+              {
+                "details": "h:352515cf5cf1",
+                "event": "h:d26932882053",
+                "eventType": 27,
+                "instantS": 0.7,
+                "row": 6,
+                "vi": "h:153c74a58b93"
+              }
+            ],
+            "dettCount": 1,
+            "fromS": 0.6,
+            "markerCount": 1,
+            "markers": [
+              {
+                "id": "h:48edc12374b0",
+                "instantS": 0.7,
+                "kind": "user-marker",
+                "label": "h:bd1dc6744ab5",
+                "row": 3
+              }
+            ],
+            "untilS": null,
+            "visa": [
+              {
+                "call": "h:aa708ac42a6b",
+                "durationS": 0.002,
+                "instantS": 0.6,
+                "row": 4,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              },
+              {
+                "call": "h:943bb46cd4e2",
+                "durationS": 0.0025,
+                "instantS": 0.7,
+                "row": 5,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              }
+            ],
+            "visaCount": 2
+          },
+          "ShownRow": 6,
+          "curves": [
+            {
+              "availability": "not-sampled",
+              "channel": "CpuPct",
+              "group": "Resources",
+              "sampleInstantS": 0.5995,
+              "unit": "%",
+              "value": null
+            },
+            {
+              "availability": "not-sampled",
+              "channel": "RamMb",
+              "group": "Resources",
+              "sampleInstantS": 0.5995,
+              "unit": "MB",
+              "value": null
+            },
+            {
+              "availability": "not-sampled",
+              "channel": "DiskPct",
+              "group": "Resources",
+              "sampleInstantS": 0.5995,
+              "unit": "%",
+              "value": null
+            }
+          ],
+          "frame": {
+            "ageMs": 99.99999999999997,
+            "arrivalTimed": null,
+            "frameIndex": 5,
+            "image": "h:c5f2c63b8d64",
+            "instantS": 0.6,
+            "intervalS": 0.39999999999999997,
+            "row": 6
+          },
+          "instantS": 0.7,
+          "markers": [
+            {
+              "id": "h:f0752761c601",
+              "instantS": 0.1,
+              "kind": "user-marker",
+              "label": "h:6f2dd0918771",
+              "row": 1
+            },
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            },
+            {
+              "id": "h:48edc12374b0",
+              "instantS": 0.7,
+              "kind": "user-marker",
+              "label": "h:bd1dc6744ab5",
+              "row": 3
+            }
+          ]
+        }
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "by": "dett",
+      "direction": "previous",
+      "eventType": 26
+    },
+    "command": "cursor.step",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "cursor.step",
+      "data": {
+        "selection": {
+          "by": "dett",
+          "instantS": 0.2,
+          "row": 5
+        },
+        "state": {
+          "E1": {
+            "dett": [
+              {
+                "details": "h:292fa049f5c3",
+                "event": "h:3491d531b5b5",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 4,
+                "vi": "h:153c74a58b93"
+              },
+              {
+                "details": "h:a92bdfedbbdf",
+                "event": "h:34f048897c5c",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 5,
+                "vi": "h:153c74a58b93"
+              }
+            ],
+            "dettCount": 2,
+            "fromS": 0.2,
+            "markerCount": 1,
+            "markers": [
+              {
+                "id": "h:d3d0392635e9",
+                "instantS": 0.2,
+                "kind": "user-marker",
+                "label": "h:46465a17880f",
+                "row": 2
+              }
+            ],
+            "untilS": 0.6,
+            "visa": [
+              {
+                "call": "h:22b9d5ee2186",
+                "durationS": 0.0015,
+                "instantS": 0.2,
+                "row": 3,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              }
+            ],
+            "visaCount": 1
+          },
+          "ShownRow": 4,
+          "curves": [
+            {
+              "availability": "sampled",
+              "channel": "CpuPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 11
+            },
+            {
+              "availability": "sampled",
+              "channel": "RamMb",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "MB",
+              "value": 8001
+            },
+            {
+              "availability": "sampled",
+              "channel": "DiskPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 1
+            }
+          ],
+          "frame": {
+            "ageMs": 0,
+            "arrivalTimed": null,
+            "frameIndex": 3,
+            "image": "h:e78afd114f55",
+            "instantS": 0.2,
+            "intervalS": 0,
+            "row": 4
+          },
+          "instantS": 0.2,
+          "markers": [
+            {
+              "id": "h:f0752761c601",
+              "instantS": 0.1,
+              "kind": "user-marker",
+              "label": "h:6f2dd0918771",
+              "row": 1
+            },
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            },
+            {
+              "id": "h:48edc12374b0",
+              "instantS": 0.7,
+              "kind": "user-marker",
+              "label": "h:bd1dc6744ab5",
+              "row": 3
+            }
+          ]
+        }
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "by": "visa",
+      "direction": "next",
+      "minimumDurationS": 0.0015
+    },
+    "command": "cursor.step",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "cursor.step",
+      "data": {
+        "selection": {
+          "by": "visa",
+          "instantS": 0.6,
+          "row": 4
+        },
+        "state": {
+          "E1": {
+            "dett": [
+              {
+                "details": "h:352515cf5cf1",
+                "event": "h:d26932882053",
+                "eventType": 27,
+                "instantS": 0.7,
+                "row": 6,
+                "vi": "h:153c74a58b93"
+              }
+            ],
+            "dettCount": 1,
+            "fromS": 0.6,
+            "markerCount": 1,
+            "markers": [
+              {
+                "id": "h:48edc12374b0",
+                "instantS": 0.7,
+                "kind": "user-marker",
+                "label": "h:bd1dc6744ab5",
+                "row": 3
+              }
+            ],
+            "untilS": null,
+            "visa": [
+              {
+                "call": "h:aa708ac42a6b",
+                "durationS": 0.002,
+                "instantS": 0.6,
+                "row": 4,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              },
+              {
+                "call": "h:943bb46cd4e2",
+                "durationS": 0.0025,
+                "instantS": 0.7,
+                "row": 5,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              }
+            ],
+            "visaCount": 2
+          },
+          "ShownRow": 6,
+          "curves": [
+            {
+              "availability": "not-sampled",
+              "channel": "CpuPct",
+              "group": "Resources",
+              "sampleInstantS": 0.5995,
+              "unit": "%",
+              "value": null
+            },
+            {
+              "availability": "not-sampled",
+              "channel": "RamMb",
+              "group": "Resources",
+              "sampleInstantS": 0.5995,
+              "unit": "MB",
+              "value": null
+            },
+            {
+              "availability": "not-sampled",
+              "channel": "DiskPct",
+              "group": "Resources",
+              "sampleInstantS": 0.5995,
+              "unit": "%",
+              "value": null
+            }
+          ],
+          "frame": {
+            "ageMs": 0,
+            "arrivalTimed": null,
+            "frameIndex": 5,
+            "image": "h:c5f2c63b8d64",
+            "instantS": 0.6,
+            "intervalS": 0.39999999999999997,
+            "row": 6
+          },
+          "instantS": 0.6,
+          "markers": [
+            {
+              "id": "h:f0752761c601",
+              "instantS": 0.1,
+              "kind": "user-marker",
+              "label": "h:6f2dd0918771",
+              "row": 1
+            },
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            },
+            {
+              "id": "h:48edc12374b0",
+              "instantS": 0.7,
+              "kind": "user-marker",
+              "label": "h:bd1dc6744ab5",
+              "row": 3
+            }
+          ]
+        }
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "by": "gap",
+      "direction": "previous"
+    },
+    "command": "cursor.step",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "cursor.step",
+      "data": {
+        "selection": {
+          "by": "gap",
+          "instantS": 0.25,
+          "row": 5
+        },
+        "state": {
+          "E1": {
+            "dett": [
+              {
+                "details": "h:292fa049f5c3",
+                "event": "h:3491d531b5b5",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 4,
+                "vi": "h:153c74a58b93"
+              },
+              {
+                "details": "h:a92bdfedbbdf",
+                "event": "h:34f048897c5c",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 5,
+                "vi": "h:153c74a58b93"
+              }
+            ],
+            "dettCount": 2,
+            "fromS": 0.2,
+            "markerCount": 1,
+            "markers": [
+              {
+                "id": "h:d3d0392635e9",
+                "instantS": 0.2,
+                "kind": "user-marker",
+                "label": "h:46465a17880f",
+                "row": 2
+              }
+            ],
+            "untilS": 0.6,
+            "visa": [
+              {
+                "call": "h:22b9d5ee2186",
+                "durationS": 0.0015,
+                "instantS": 0.2,
+                "row": 3,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              }
+            ],
+            "visaCount": 1
+          },
+          "ShownRow": 4,
+          "curves": [
+            {
+              "availability": "sampled",
+              "channel": "CpuPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 11
+            },
+            {
+              "availability": "sampled",
+              "channel": "RamMb",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "MB",
+              "value": 8001
+            },
+            {
+              "availability": "sampled",
+              "channel": "DiskPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 1
+            }
+          ],
+          "frame": {
+            "ageMs": 49.999999999999986,
+            "arrivalTimed": null,
+            "frameIndex": 3,
+            "image": "h:e78afd114f55",
+            "instantS": 0.2,
+            "intervalS": 0,
+            "row": 4
+          },
+          "instantS": 0.25,
+          "markers": [
+            {
+              "id": "h:f0752761c601",
+              "instantS": 0.1,
+              "kind": "user-marker",
+              "label": "h:6f2dd0918771",
+              "row": 1
+            },
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            },
+            {
+              "id": "h:48edc12374b0",
+              "instantS": 0.7,
+              "kind": "user-marker",
+              "label": "h:bd1dc6744ab5",
+              "row": 3
+            }
+          ]
+        }
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {},
+    "command": "state",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "state",
+      "data": {
+        "E1": {
+          "dett": [
+            {
+              "details": "h:292fa049f5c3",
+              "event": "h:3491d531b5b5",
+              "eventType": 26,
+              "instantS": 0.2,
+              "row": 4,
+              "vi": "h:153c74a58b93"
+            },
+            {
+              "details": "h:a92bdfedbbdf",
+              "event": "h:34f048897c5c",
+              "eventType": 26,
+              "instantS": 0.2,
+              "row": 5,
+              "vi": "h:153c74a58b93"
+            }
+          ],
+          "dettCount": 2,
+          "fromS": 0.2,
+          "markerCount": 1,
+          "markers": [
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            }
+          ],
+          "untilS": 0.6,
+          "visa": [
+            {
+              "call": "h:22b9d5ee2186",
+              "durationS": 0.0015,
+              "instantS": 0.2,
+              "row": 3,
+              "statusCode": 0,
+              "type": "h:35e377454f65"
+            }
+          ],
+          "visaCount": 1
+        },
+        "ShownRow": 4,
+        "curves": [
+          {
+            "availability": "sampled",
+            "channel": "CpuPct",
+            "group": "Resources",
+            "sampleInstantS": 0.1995,
+            "unit": "%",
+            "value": 11
+          },
+          {
+            "availability": "sampled",
+            "channel": "RamMb",
+            "group": "Resources",
+            "sampleInstantS": 0.1995,
+            "unit": "MB",
+            "value": 8001
+          },
+          {
+            "availability": "sampled",
+            "channel": "DiskPct",
+            "group": "Resources",
+            "sampleInstantS": 0.1995,
+            "unit": "%",
+            "value": 1
+          }
+        ],
+        "frame": {
+          "ageMs": 49.999999999999986,
+          "arrivalTimed": null,
+          "frameIndex": 3,
+          "image": "h:e78afd114f55",
+          "instantS": 0.2,
+          "intervalS": 0,
+          "row": 4
+        },
+        "instantS": 0.25,
+        "markers": [
+          {
+            "id": "h:f0752761c601",
+            "instantS": 0.1,
+            "kind": "user-marker",
+            "label": "h:6f2dd0918771",
+            "row": 1
+          },
+          {
+            "id": "h:d3d0392635e9",
+            "instantS": 0.2,
+            "kind": "user-marker",
+            "label": "h:46465a17880f",
+            "row": 2
+          },
+          {
+            "id": "h:48edc12374b0",
+            "instantS": 0.7,
+            "kind": "user-marker",
+            "label": "h:bd1dc6744ab5",
+            "row": 3
+          }
+        ]
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "label": "h:58029d80bda1"
+    },
+    "command": "marker.add",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "marker.add",
+      "data": {
+        "marker": {
+          "id": "h:8a00d75e168b",
+          "instantS": 0.25,
+          "kind": "station-marker",
+          "label": "h:58029d80bda1",
+          "row": 3
+        },
+        "state": {
+          "E1": {
+            "dett": [
+              {
+                "details": "h:292fa049f5c3",
+                "event": "h:3491d531b5b5",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 4,
+                "vi": "h:153c74a58b93"
+              },
+              {
+                "details": "h:a92bdfedbbdf",
+                "event": "h:34f048897c5c",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 5,
+                "vi": "h:153c74a58b93"
+              }
+            ],
+            "dettCount": 2,
+            "fromS": 0.2,
+            "markerCount": 2,
+            "markers": [
+              {
+                "id": "h:d3d0392635e9",
+                "instantS": 0.2,
+                "kind": "user-marker",
+                "label": "h:46465a17880f",
+                "row": 2
+              },
+              {
+                "id": "h:8a00d75e168b",
+                "instantS": 0.25,
+                "kind": "station-marker",
+                "label": "h:58029d80bda1",
+                "row": 3
+              }
+            ],
+            "untilS": 0.6,
+            "visa": [
+              {
+                "call": "h:22b9d5ee2186",
+                "durationS": 0.0015,
+                "instantS": 0.2,
+                "row": 3,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              }
+            ],
+            "visaCount": 1
+          },
+          "ShownRow": 4,
+          "curves": [
+            {
+              "availability": "sampled",
+              "channel": "CpuPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 11
+            },
+            {
+              "availability": "sampled",
+              "channel": "RamMb",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "MB",
+              "value": 8001
+            },
+            {
+              "availability": "sampled",
+              "channel": "DiskPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 1
+            }
+          ],
+          "frame": {
+            "ageMs": 49.999999999999986,
+            "arrivalTimed": null,
+            "frameIndex": 3,
+            "image": "h:e78afd114f55",
+            "instantS": 0.2,
+            "intervalS": 0,
+            "row": 4
+          },
+          "instantS": 0.25,
+          "markers": [
+            {
+              "id": "h:f0752761c601",
+              "instantS": 0.1,
+              "kind": "user-marker",
+              "label": "h:6f2dd0918771",
+              "row": 1
+            },
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            },
+            {
+              "id": "h:8a00d75e168b",
+              "instantS": 0.25,
+              "kind": "station-marker",
+              "label": "h:58029d80bda1",
+              "row": 3
+            },
+            {
+              "id": "h:48edc12374b0",
+              "instantS": 0.7,
+              "kind": "user-marker",
+              "label": "h:bd1dc6744ab5",
+              "row": 4
+            }
+          ]
+        }
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "id": "h:8a00d75e168b"
+    },
+    "command": "marker.remove",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "marker.remove",
+      "data": {
+        "marker": {
+          "id": "h:8a00d75e168b",
+          "instantS": 0.25,
+          "kind": "station-marker",
+          "label": "h:58029d80bda1",
+          "row": 3
+        },
+        "state": {
+          "E1": {
+            "dett": [
+              {
+                "details": "h:292fa049f5c3",
+                "event": "h:3491d531b5b5",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 4,
+                "vi": "h:153c74a58b93"
+              },
+              {
+                "details": "h:a92bdfedbbdf",
+                "event": "h:34f048897c5c",
+                "eventType": 26,
+                "instantS": 0.2,
+                "row": 5,
+                "vi": "h:153c74a58b93"
+              }
+            ],
+            "dettCount": 2,
+            "fromS": 0.2,
+            "markerCount": 1,
+            "markers": [
+              {
+                "id": "h:d3d0392635e9",
+                "instantS": 0.2,
+                "kind": "user-marker",
+                "label": "h:46465a17880f",
+                "row": 2
+              }
+            ],
+            "untilS": 0.6,
+            "visa": [
+              {
+                "call": "h:22b9d5ee2186",
+                "durationS": 0.0015,
+                "instantS": 0.2,
+                "row": 3,
+                "statusCode": 0,
+                "type": "h:35e377454f65"
+              }
+            ],
+            "visaCount": 1
+          },
+          "ShownRow": 4,
+          "curves": [
+            {
+              "availability": "sampled",
+              "channel": "CpuPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 11
+            },
+            {
+              "availability": "sampled",
+              "channel": "RamMb",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "MB",
+              "value": 8001
+            },
+            {
+              "availability": "sampled",
+              "channel": "DiskPct",
+              "group": "Resources",
+              "sampleInstantS": 0.1995,
+              "unit": "%",
+              "value": 1
+            }
+          ],
+          "frame": {
+            "ageMs": 49.999999999999986,
+            "arrivalTimed": null,
+            "frameIndex": 3,
+            "image": "h:e78afd114f55",
+            "instantS": 0.2,
+            "intervalS": 0,
+            "row": 4
+          },
+          "instantS": 0.25,
+          "markers": [
+            {
+              "id": "h:f0752761c601",
+              "instantS": 0.1,
+              "kind": "user-marker",
+              "label": "h:6f2dd0918771",
+              "row": 1
+            },
+            {
+              "id": "h:d3d0392635e9",
+              "instantS": 0.2,
+              "kind": "user-marker",
+              "label": "h:46465a17880f",
+              "row": 2
+            },
+            {
+              "id": "h:48edc12374b0",
+              "instantS": 0.7,
+              "kind": "user-marker",
+              "label": "h:bd1dc6744ab5",
+              "row": 3
+            }
+          ]
+        }
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {},
+    "command": "report.cursor",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "report.cursor",
+      "data": {
+        "acceptance": false,
+        "kind": "cursor",
+        "pageCount": 1,
+        "path": "<station>/run-<uuid>/reports/stub-cursor-<uuid>.json",
+        "rendered": false
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "fromMarkerId": "h:f0752761c601",
+      "toMarkerId": "h:48edc12374b0"
+    },
+    "command": "report.clip",
+    "result": {
+      "cause": "done (stub evidence only; no DIAdem acceptance)",
+      "command": "report.clip",
+      "data": {
+        "acceptance": false,
+        "kind": "clip",
+        "pageCount": 4,
+        "path": "<station>/run-<uuid>/reports/stub-clip-<uuid>.json",
+        "rendered": false
+      },
+      "evidence": "stub",
+      "exitCode": 0,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  },
+  {
+    "arguments": {
+      "h:00a399094474": true
+    },
+    "command": "state",
+    "result": {
+      "cause": "invalid command or arguments; follow agent-command@1; reveal is operator-only",
+      "command": "state",
+      "data": {
+        "code": "invalid-command",
+        "detail": "h:cbedde750015"
+      },
+      "evidence": "stub",
+      "exitCode": 2,
+      "logged": true,
+      "redacted": true,
+      "schema": "diadem-reviewer-station/agent-result@1"
+    }
+  }
+]

@@ -127,7 +127,7 @@ come from the laptop layout work. The latter checks are planned, not CI tests.
 | A4 `cli-drs-convert-*.approved.txt`, `cli-drs-requirements-*.approved.txt` | Each CLI's usage, one success summary and one line per refusal code reachable by the tests, with paths replaced by placeholders. | DRS-REQ-005, DRS-REQ-008, DRS-REQ-009, DRS-REQ-014, DRS-REQ-020 | Node, CI (#39) |
 | A5 `diadem-*.approved.json` on the laptop | Authorized real run's VIEW and REPORT state as JSON: sheets, areas, channels, cursor instant, `ShownRow`, E1 list and report fields. | DRS-REQ-015, DRS-REQ-023 | DIAdem laptop (layout work) |
 | A6 screenshot baselines on the laptop | Screenshots of VIEW and the E5 report page for the authorized real run, compared with operator-approved screenshots. | DRS-REQ-015, DRS-REQ-023 | DIAdem laptop (layout and acceptance work) |
-| A7 `agent-*.approved.json` | E7 command transcript on the synthetic run: every command, its exit code, cause line and redacted JSON, against a stubbed DIAdem driver (#35). | DRS-REQ-023 | Node, CI (FC-AGENT-API, #44) |
+| A7 `agent-stub-transcript.approved.json` | E7 command transcript from `test/agent-approvals.test.mjs`: every command/step kind, exit code, cause and redacted JSON. `test/agent.test.mjs` and `test/agent-stdio.test.mjs` add known-answer, HMAC/leak, I/O/boundary and shared CLI/MCP checks. Stub JSON reports are not rendered NI REPORTs; see `docs/agent-api.md` for the exact baseline addition. | DRS-REQ-023 | Node, CI (FC-AGENT-API, #44); no laptop acceptance claim |
 
 Host-free JSON and text baselines are under `test/approvals/`; both A5 and A6
 stay on the laptop outside the repository. A5 may export only its verdict and
