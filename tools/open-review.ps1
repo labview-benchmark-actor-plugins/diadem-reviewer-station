@@ -1,80 +1,78 @@
-[CmdletBinding()]
-param(
-    [string] $Tdms,
-    [switch] $UseOpenDIAdem
-)
-$ErrorActionPreference = 'Stop'
-if ([string]::IsNullOrWhiteSpace($Tdms)) {
-    throw 'Supply -Tdms with a trusted local run.tdms produced by drs-convert. No data was generated and DIAdem was not contacted.'
-}
+# Opens an LBA run for review in DIAdem (DRS-REQ-018). This is the station's entry for LBA; LBA runs:
+#
+#   powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File <station>\tools\open-review.ps1
+#       -RunFolder <finished LBA run folder> -StationRoot <station root>
+#
+# It refuses a station root equal to or inside an LBA run folder before writing anything, refuses a DIAdem
+# release that diadem-support.json does not list as supported 64-bit before contacting DIAdem (DRS-REQ-019), converts
+# the run under the station root with the station's converter (DRS-REQ-014), and opens it through the live route
+# (DIAdem.ToCommand, diadem/launch.vbs; DRS-REQ-015). The run folder is only read. An open DIAdem in this Windows
+# session is used only while its Data Portal is empty; diadem/review.vbs never clears existing data. A DIAdem that
+# the entry starts itself is shown, and its startup data, such as DIAdem's example data, is cleared before the review.
+#
+# On success it exits 0 and writes exactly one line to stdout, "DRS Review opened", after DIAdem reports the
+# layout built. On failure it writes nothing to stdout and one line "<cause>. <fix hint>" to stderr, and exits:
+#
+#   0  Opened.
+#   1  Station installation or unexpected error: Node.js 24 or later not on PATH, a station file missing (such as
+#      diadem/launch.vbs, diadem/review.vbs or tools/diadem-registration.ps1), an invalid diadem-support.json.
+#   2  Bad arguments, including a run folder that is not on a local drive (UNC or device path).
+#   3  Station root refused: equal to or inside an LBA run folder, or not a folder. Nothing was written.
+#   4  Failed conversion: the run folder is not a convertible finished LBA run. DIAdem was not contacted.
+#   5  No supported 64-bit DIAdem: none registered, or a release diadem-support.json does not list for 64-bit.
+#   6  DIAdem automation not registered: unreadable registration metadata, no DIAdem.ToCommand class, or a
+#      32-bit PowerShell host.
+#   7  DIAdem session not usable: a DRS Review sheet already open, Data Portal not empty, DIAdem busy, more than
+#      one DIAdem or one in another Windows session, another DRS launch in progress or one that stopped
+#      unexpectedly.
+#   8  DIAdem did not confirm the layout: DIAdem refused or failed the review command, or did not report it opened.
+#
+# The same codes, with code 4 for a refused snapshot, are shared through tools/drs-entry.ps1. The table is also
+# under DRS-REQ-018 in docs/requirements/srs.md.
+#
+# Developer route (T-015): -Tdms <trusted local run.tdms made by drs-convert> [-UseOpenDIAdem] opens an already
+# converted file. Without -UseOpenDIAdem it refuses an open DIAdem (code 7). It prints the same one success line.
 
-function Assert-ReviewSession {
-    # Multiple TOCommand objects need not mean multiple DIAdem instances.
-    $instances = [System.Diagnostics.Process]::GetProcessesByName('DIAdem')
-    if ($instances.Count -gt 0 -and -not $UseOpenDIAdem) {
-        throw 'DIAdem is already open. No review command was sent. Use -UseOpenDIAdem only in an idle review session with an empty Data Portal.'
-    }
-    if ($instances.Count -gt 1 -or ($instances.Count -eq 1 -and
-        $instances[0].SessionId -ne [System.Diagnostics.Process]::GetCurrentProcess().SessionId)) {
-        throw 'Cannot identify a single DIAdem instance in this Windows session. Defer until only the intended review session is open.'
-    }
-}
-$file = Get-Item -LiteralPath $Tdms
-if ($file.PSIsContainer -or $file.Name -ne 'run.tdms' -or $file.FullName -notmatch '^[A-Za-z]:\\') {
-    throw 'Select a trusted local station run.tdms, not the original LBA capture.'
-}
-$launch = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..\diadem\launch.vbs')).FullName
-
-function Invoke-ReviewCommand([string] $command) {
-    if ($diadem.bInterfaceLocked) { throw 'DIAdem is busy. Finish the current operation and retry.' }
-    if ($diadem.CmdExecuteSync($command) -ne 1) {
-        throw 'DIAdem refused the review command. See the DIAdem window for the cause; existing data was not cleared.'
-    }
-}
-
-function Set-ReviewVariable([string] $name, [string] $value) {
-    if ($diadem.VariantVarSet($name, $value) -ne 1) { throw "DIAdem did not accept $name. No review was opened." }
-}
-
-$mutex = [System.Threading.Mutex]::new($false, 'Local\DRS.ReviewLaunch')
-$ownsMutex = $false
+$arguments = $args
 try {
-    try {
-        $ownsMutex = $mutex.WaitOne(0)
-    } catch [System.Threading.AbandonedMutexException] {
-        $ownsMutex = $true
-        throw 'A previous DRS launch stopped unexpectedly. Inspect DIAdem before retrying; no review command was sent.'
-    }
-    if (-not $ownsMutex) {
-        throw 'Another DRS review launch is in progress in this Windows session. Wait for it to finish; no review command was sent.'
-    }
-    Assert-ReviewSession
-    if (-not [type]::GetTypeFromProgID('DIAdem.ToCommand')) {
-        throw 'DIAdem.ToCommand is not registered. Check the DIAdem installation and run 64-bit PowerShell.'
-    }
-    $diadem = New-Object -ComObject DIAdem.ToCommand
-    try {
-        $diadem.bDontCloseApplication = $true
-        # CmdExecuteSync runs DIAdem commands only: a user command such as DrsOpenReview is
-        # "Undefined command" there, and the call can still return 1 once that error is dismissed.
-        # Windows file names cannot contain the double quote used for its string arguments.
-        Invoke-ReviewCommand ('ScriptStart("{0}", "DrsLaunchInit")' -f $launch)
-        Set-ReviewVariable 'DrsLaunchTdms' $file.FullName
-        Set-ReviewVariable 'DrsLaunchResult' 'pending'
-        Invoke-ReviewCommand ('ScriptStart("{0}", "DrsLaunchOpen")' -f $launch)
-        $result = $null
-        if ($diadem.VariantVarGet('DrsLaunchResult', [ref] $result) -ne 1) { $result = 'unreadable' }
-    } finally {
-        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($diadem)
-    }
-    if ($result -like 'error: *') {
-        throw ('DIAdem did not open the review: {0}' -f $result.Substring(7))
-    }
-    if ($result -ne 'opened') {
-        throw "DIAdem did not confirm the review (DrsLaunchResult: $result). See the DIAdem window; existing data was not cleared."
-    }
-} finally {
-    if ($ownsMutex) { $mutex.ReleaseMutex() }
-    $mutex.Dispose()
+    . (Join-Path $PSScriptRoot 'drs-entry.ps1')
+} catch {
+    [Console]::Error.WriteLine('The station is incomplete: tools/drs-entry.ps1 did not load. Reinstall the pinned station release.')
+    exit 1
 }
-Write-Output 'DRS Review opened. Move the VIEW crosshair; use DrsTimeCursorSteps for the 100-step measurement.'
+
+Invoke-DrsEntry -Success 'DRS Review opened' -Body {
+    $usage = 'Use: open-review.ps1 -RunFolder <finished LBA run folder> -StationRoot <station root>.'
+    $options = Read-DrsArguments $arguments @{
+        RunFolder = 'Value'; StationRoot = 'Value'; Tdms = 'Value'; UseOpenDIAdem = 'Switch'
+    } $usage
+    $developer = $options.ContainsKey('Tdms') -or $options.ContainsKey('UseOpenDIAdem')
+    if ($developer -and ($options.ContainsKey('RunFolder') -or $options.ContainsKey('StationRoot'))) {
+        Stop-DrsEntry $DrsExit.Arguments "-Tdms and -UseOpenDIAdem cannot be combined with -RunFolder or -StationRoot. $usage"
+    }
+    if ($developer) {
+        $tdms = [string] $options['Tdms']
+        if ([string]::IsNullOrWhiteSpace($tdms)) {
+            Stop-DrsEntry $DrsExit.Arguments 'Supply -Tdms with a trusted local run.tdms produced by drs-convert. No data was generated and DIAdem was not contacted.'
+        }
+        $file = Get-Item -LiteralPath $tdms -ErrorAction SilentlyContinue
+        if ($null -eq $file -or $file.PSIsContainer -or $file.Name -ne 'run.tdms' -or $file.FullName -notmatch '^[A-Za-z]:\\') {
+            Stop-DrsEntry $DrsExit.Arguments 'Select a trusted local station run.tdms, not the original LBA capture. DIAdem was not contacted.'
+        }
+        $null = Get-DrsLaunchScript
+        Assert-Drs64BitHost
+        $null = Invoke-DrsNode @{ action = 'detect' }
+        Invoke-DrsLiveReview -Tdms $file.FullName -AllowOpenDIAdem ([bool] $options['UseOpenDIAdem'])
+        return
+    }
+    $runFolder = [string] $options['RunFolder']
+    $stationRoot = [string] $options['StationRoot']
+    if ([string]::IsNullOrWhiteSpace($runFolder) -or [string]::IsNullOrWhiteSpace($stationRoot)) {
+        Stop-DrsEntry $DrsExit.Arguments "Supply -RunFolder and -StationRoot. $usage Nothing was written and DIAdem was not contacted."
+    }
+    # An incomplete station is refused before the run is converted.
+    $null = Get-DrsLaunchScript
+    Assert-Drs64BitHost
+    $converted = Invoke-DrsNode @{ action = 'review'; runFolder = $runFolder; stationRoot = $stationRoot }
+    Invoke-DrsLiveReview -Tdms ([string] $converted.tdms) -AllowOpenDIAdem $true
+}

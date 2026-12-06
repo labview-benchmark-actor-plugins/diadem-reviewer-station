@@ -206,6 +206,18 @@ rejectRollback = False
 lateFailure = False
 rejectCallbacks = False
 
+' Session refusals carry the marker that tools/drs-entry.ps1 maps to its session exit code.
+Call View.Sheets.Add("DRS Review")
+Call Expect("Existing review", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] DRS Review already exists. Use its sheet or start a separate review session.")
+Call View.Sheets.Remove("DRS Review")
+Call Data.Root.ChannelGroups("Group").Channels.Put("Operator channel", 0, 0)
+Call Expect("Portal with data", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] Data Portal is not empty. Use an empty review session; DRS will not clear your data.")
+Call Data.Root.ChannelGroups("Group").Channels.Remove("Operator channel")
+Call Data.Root.ChannelGroups.Put("Frames", Empty, 0)
+Call Expect("Portal with a station group", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] Data Portal already contains a station group. Use an empty review session.")
+Call Data.Root.ChannelGroups.Remove("Frames")
+Call Expect("Loads after session refusals", loads, 0)
+
 folder = fso.BuildPath(fso.GetSpecialFolder(2), "drs-no-such-capture-folder")
 Call header.Put("drs_schema", "diadem-reviewer-station/run@1", 0)
 Call header.Put("lba_run_dir", folder, 0)
@@ -264,6 +276,6 @@ For Each callbackCase In Array( _
     Array("drscursorchanged,OtherCursorChanged", True))
   Call Expect("Exact cursor callback in '" & callbackCase(0) & "'", DrsHasUserCommand(callbackCase(0), "DrsCursorChanged"), callbackCase(1))
 Next
-WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were; legacy input, callback rollback and restoration failures are explicit; only the exact callback name counts as registered (no DIAdem)."
+WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were; session refusals carry their marker; legacy input, callback rollback and restoration failures are explicit; only the exact callback name counts as registered (no DIAdem)."
   ]]></script>
 </job>

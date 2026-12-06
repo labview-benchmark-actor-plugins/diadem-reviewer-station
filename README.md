@@ -137,31 +137,50 @@ checks still apply.
 
 ## Open an authorized real run in DIAdem VIEW (Windows laptop)
 
-With Node.js 24+ and 64-bit DIAdem installed, convert a finished, operator-approved
-capture to a station root outside the capture. From the repository in PowerShell:
+With Node.js 24+ on `PATH` and a 64-bit DIAdem release listed in
+[`diadem-support.json`](diadem-support.json) installed, LBA opens a finished run with the
+station's entry (DRS-REQ-018, [ADR-0017](docs/architecture/adr/ADR-0017-license-holders-through-lba.md)):
+
+```powershell
+powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File '<station>\tools\open-review.ps1' -RunFolder '<finished LBA run folder>' -StationRoot '<station root>'
+```
+
+It refuses a station root equal to or inside an LBA run folder before writing anything, refuses an
+unlisted or 32-bit DIAdem before contacting DIAdem (DRS-REQ-019), converts the run under
+the station root (DRS-REQ-014), only reading the run folder, and opens the review through
+`DIAdem.ToCommand` and `ScriptStart` ([`diadem/launch.vbs`](diadem/launch.vbs)). It
+prints exactly `DRS Review opened` only after DIAdem reports the layout built; otherwise
+it prints one line, `<cause>. <fix hint>`, to stderr and exits with a code from the table
+under [DRS-REQ-018](docs/requirements/srs.md#drs-req-018-entry-from-lba). It finds
+DIAdem through its registration, without starting it or reading its license. An open
+DIAdem in the same Windows session is used only while its Data Portal is empty; the
+entry never clears existing data. When no DIAdem is open, it starts one, shows its
+window and clears only the data that DIAdem loaded at startup, such as its example
+data. It does not start LabVIEW or record the screen.
+
+For the T-015 operator trial, a run already converted with the converter opens through
+the developer route of the same script. Convert a finished, operator-approved capture
+to a station root outside the capture. From the repository in PowerShell:
 
 ```powershell
 node .\bin\drs-convert.mjs '<approved capture folder>' --station-root '<station root>'
-```
-
-Keep the returned `tdms` path and its original capture together on the laptop.
-Pass that path explicitly to the launcher; it never generates input data. The
-review opens through `DIAdem.ToCommand` and `ScriptStart` ([`diadem/launch.vbs`](diadem/launch.vbs)).
-It prints `DRS Review opened` only when DIAdem confirms it; otherwise it stops with
-DIAdem's reason. It does not start LabVIEW or record the screen.
-
-```powershell
 .\tools\open-review.ps1 -Tdms '<converted run.tdms>'
 ```
 
-If DIAdem is already open, the default is to stop **without contacting it**.
+Keep the returned `tdms` path and its original capture together on the laptop.
+Pass that path explicitly; the launcher never generates input data. It prints the
+same one success line and uses the same exit codes.
+
+On the `-Tdms` route, if DIAdem is already open, the default is to stop **without contacting it** (code 7).
 Only when you are ready to switch to VIEW in your idle DIAdem session, with no
 loaded channels, add `-UseOpenDIAdem` to the same command. The command adds a
 sheet; it does not clear the portal, replace a layout, change a registry setting or
 close DIAdem. A DIAdem started from its icon may already show NI's `EXAMPLE` data;
 that counts as loaded channels, so the launcher refuses until the portal is empty.
 If there is other work open, leave it alone and defer the trial.
-No Python or PyWin32 is needed for this VBScript route.
+No Python or PyWin32 is needed for this VBScript route. Once the review is open,
+move the VIEW crosshair; in SCRIPT, `Call DrsTimeCursorSteps()` runs the 100-step
+measurement of T-015.
 
 The entire launch is serialized by a Windows-session mutex, including the
 input variables and the result read. A concurrent launch is refused before
@@ -179,8 +198,8 @@ See the [T-015 operator trial](docs/testing/test-plan.md#t-015-operator-trial)
 for the real-data checks and what to report. Host-free tests may still use
 `tools/prepare-review.mjs`; neither that fixture nor the legacy
 `diadem/check-synthetic.vbs` is part of the real-only laptop trial.
-The production `-RunFolder/-StationRoot` entry is tracked separately by
-DRS-REQ-018; this explicit `-Tdms` foundation does not complete it.
+The tests run `tools/open-review.ps1` against a DIAdem stub on every platform with
+PowerShell (T-018, T-019); the native acceptance of DRS-REQ-018 on the laptop is still outstanding.
 
 ## Documentation
 

@@ -7,10 +7,12 @@ import { validateJsonSchema } from './requirements-schema.mjs';
 
 const execute = promisify(execFile);
 
+/** The station script that reads the 64-bit DIAdem registration for detectDIAdem on Windows. */
+export const registrationScript = fileURLToPath(new URL('../tools/diadem-registration.ps1', import.meta.url));
+
 async function readWindowsRegistration() {
-  const script = fileURLToPath(new URL('../tools/diadem-registration.ps1', import.meta.url));
   const { stdout } = await execute('powershell.exe', [
-    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script,
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', registrationScript,
   ], {
     encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024,
   });
@@ -36,7 +38,7 @@ export async function detectDIAdem({
   }
   const registration = await readRegistration();
   if (registration === null) {
-    return { available: false, cause: 'DIAdem automation is not registered. Install or repair a supported 64-bit DIAdem.' };
+    return { available: false, cause: 'No 64-bit DIAdem is registered. Install a 64-bit DIAdem release listed in diadem-support.json.' };
   }
   if (!registration || typeof registration.productVersion !== 'string'
     || !Number.isInteger(registration.bitness) || typeof registration.executable !== 'string'
@@ -45,7 +47,8 @@ export async function detectDIAdem({
   }
   if (!support.releases.some((release) => release.productVersion === registration.productVersion
     && release.bitness === registration.bitness)) {
-    return { available: false, cause: 'The registered DIAdem release is not supported. Install a release listed in diadem-support.json.' };
+    const release = `${registration.productVersion.replace(/\s+/g, ' ').trim().slice(0, 64)} (${registration.bitness}-bit)`;
+    return { available: false, cause: `DIAdem ${release} is not a supported release. Install a 64-bit DIAdem release listed in diadem-support.json.` };
   }
   return {
     available: true, productVersion: registration.productVersion,

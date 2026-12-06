@@ -4,6 +4,12 @@ Sub DrsRequire(condition, message)
   If Not condition Then Err.Raise vbObjectError + 1515, "DRS Review", message
 End Sub
 
+' Marks a refusal because the DIAdem session cannot take the review. tools/drs-entry.ps1 maps the marker to its
+' session exit code and prints the refusal without it.
+Function DrsSessionRefusal(message)
+  DrsSessionRefusal = "[DRS-SESSION] " & message
+End Function
+
 Function DrsChart(area)
   area.DisplayObjType = "CurveChart2D"
   Set DrsChart = area.DisplayObj
@@ -57,13 +63,13 @@ End Sub
 Sub DrsOpenReview(tdms)
   Dim groups, group, props, rootValues, groupCount, cursorCallbacks, i, key, number, source, description, rollback
   Set groups = Data.Root.ChannelGroups
-  Call DrsRequire(Not View.Sheets.Exists("DRS Review"), "DRS Review already exists. Use its sheet or start a separate review session.")
+  Call DrsRequire(Not View.Sheets.Exists("DRS Review"), DrsSessionRefusal("DRS Review already exists. Use its sheet or start a separate review session."))
   ' A fresh Data Portal may contain its default group without any channels.
   For i = 1 To groups.Count
     Set group = groups(i)
-    Call DrsRequire(group.Channels.Count = 0, "Data Portal is not empty. Use an empty review session; DRS will not clear your data.")
+    Call DrsRequire(group.Channels.Count = 0, DrsSessionRefusal("Data Portal is not empty. Use an empty review session; DRS will not clear your data."))
     For Each key In Array("Frames", "Resources", "Gpu", "DettEvents", "VisaCalls", "Markers", "Uniform")
-      Call DrsRequire(StrComp(group.Name, key, vbTextCompare) <> 0, "Data Portal already contains a station group. Use an empty review session.")
+      Call DrsRequire(StrComp(group.Name, key, vbTextCompare) <> 0, DrsSessionRefusal("Data Portal already contains a station group. Use an empty review session."))
     Next
   Next
   Call DrsCheckRun(tdms)

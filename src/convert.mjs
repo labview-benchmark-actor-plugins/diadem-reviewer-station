@@ -807,6 +807,11 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
     if (created && !(await removeIfOurs(staging, identity, fs.rm ?? rm, check))) {
       error.abandonedStaging = staging;
       error.message += `. The staged run.tdms may be left: it was written as ${staging}, which may now resolve into the moved station folder or into an LBA run folder; if it is there, remove it`;
+    } else if (created && error.syscall === 'rename' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code)
+      && (await lstat(tdmsPath).catch(() => null))?.isFile()) {
+      // Windows refuses to replace a file another program holds open after every retry: DIAdem holds the run.tdms of a
+      // review it has loaded. The station's copy is in use; it was left as it was.
+      error.runFileInUse = tdmsPath;
     }
     throw error;
   }
