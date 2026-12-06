@@ -74,20 +74,32 @@ test('a refused or failed open leaves the Data Portal and VIEW as they were', { 
   assert.match(output, /a refused run never loads; a failed open leaves the portal and VIEW as they were/);
 });
 
-test('the Windows launch transaction refuses contention and abandonment and releases on failure', { skip: process.platform !== 'win32' }, async () => {
+test('the Windows launch transaction confirms only opened and releases on success or failure', { skip: process.platform !== 'win32' }, async () => {
   const parent = await mkdtemp(join(tmpdir(), 'drs-launch-lock-'));
   try {
     const name = `Local\\DRS.ReviewLaunch.test-${basename(parent)}`;
     const source = await readFile(new URL('../tools/open-review.ps1', import.meta.url), 'utf8');
     await mkdir(join(parent, 'tools'));
     await mkdir(join(parent, 'diadem'));
-    await writeFile(join(parent, 'tools', 'open-review.ps1'), source.replace('Local\\DRS.ReviewLaunch', name));
+    // Substitute OS discovery/activation dependencies, not command execution or cleanup.
+    const isolated = source.replace('Local\\DRS.ReviewLaunch', name)
+      .replace("GetProcessesByName('DIAdem')", `GetProcessesByName('${basename(parent)}')`)
+      .replace("GetTypeFromProgID('DIAdem.ToCommand')", "GetTypeFromProgID('Scripting.Dictionary')");
+    await writeFile(join(parent, 'tools', 'open-review.ps1'), isolated);
     await writeFile(join(parent, 'diadem', 'launch.vbs'), '');
     await writeFile(join(parent, 'run.tdms'), 'host-free launch guard fixture');
     const quote = value => value.replaceAll("'", "''");
     const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `
       $ErrorActionPreference = 'Stop'
-      function New-Object { throw 'Unexpected DIAdem contact in host-free test.' }
+      $global:fakeReview = $null
+      $expectedTdms = (Get-Item -LiteralPath '${quote(join(parent, 'run.tdms'))}').FullName
+      function New-Object([string] $ComObject) {
+        if ($ComObject -ne 'DIAdem.ToCommand' -or $null -eq $global:fakeReview) {
+          throw 'Unexpected DIAdem contact in host-free test.'
+        }
+        Assert-Held
+        return ,$global:fakeReview
+      }
       Add-Type @'
 using System;
 using System.Threading;
@@ -130,6 +142,12 @@ public sealed class ReviewMutexOwner : IDisposable {
           if ($probe.State -ne 'held') { throw "Launcher did not release the mutex: $($probe.State)" }
         } finally { $probe.Dispose() }
       }
+      function Assert-Held {
+        $probe = [ReviewMutexOwner]::new('${quote(name)}', $false)
+        try {
+          if ($probe.State -ne 'busy') { throw "Launch transaction is not locked: $($probe.State)" }
+        } finally { $probe.Dispose() }
+      }
       $anchor = [Threading.Mutex]::new($false, '${quote(name)}')
       try {
         $owner = [ReviewMutexOwner]::new('${quote(name)}', $false)
@@ -146,7 +164,76 @@ public sealed class ReviewMutexOwner : IDisposable {
         Assert-Released
         Invoke-RefusedReview 'DIAdem'
         Assert-Released
-        Write-Output 'Launch contention, abandoned ownership and failure cleanup: PASS (no DIAdem).'
+        foreach ($scenario in @(
+          @{ Name = 'opened'; Error = $null },
+          @{ Name = 'error'; Error = 'did not open the review: fixture failure' },
+          @{ Name = 'pending'; Error = 'did not confirm the review.*pending' },
+          @{ Name = 'unreadable'; Error = 'did not confirm the review.*unreadable' },
+          @{ Name = 'read-threw'; Error = 'Fixture result read failed' },
+          @{ Name = 'command-refused'; Error = 'DIAdem refused the review command' },
+          @{ Name = 'command-threw'; Error = 'Fixture command execution failed' }
+        )) {
+          $state = @{ Scenario = $scenario.Name; Commands = [Collections.Generic.List[string]]::new(); Variables = @{} }
+          $fake = Microsoft.PowerShell.Utility\\New-Object -ComObject Scripting.Dictionary
+          Add-Member -InputObject $fake -MemberType NoteProperty -Name TestState -Value $state
+          Add-Member -InputObject $fake -MemberType NoteProperty -Name bInterfaceLocked -Value $false
+          Add-Member -InputObject $fake -MemberType NoteProperty -Name bDontCloseApplication -Value $false
+          Add-Member -InputObject $fake -MemberType ScriptMethod -Name CmdExecuteSync -Value {
+            param([string] $command)
+            Assert-Held
+            if (-not $this.bDontCloseApplication) { throw 'Launcher did not preserve the application.' }
+            $current = $this.TestState
+            $current.Commands.Add($command)
+            if ($command -like '*DrsLaunchOpen*') {
+              switch ($current.Scenario) {
+                'opened' { $current.Variables.DrsLaunchResult = 'opened' }
+                'error' { $current.Variables.DrsLaunchResult = 'error: fixture failure' }
+                'command-refused' { return 0 }
+                'command-threw' { throw 'Fixture command execution failed.' }
+              }
+            }
+            return 1
+          }
+          Add-Member -InputObject $fake -MemberType ScriptMethod -Name VariantVarSet -Value {
+            param([string] $name, [string] $value)
+            Assert-Held
+            $this.TestState.Variables[$name] = $value
+            return 1
+          }
+          Add-Member -InputObject $fake -MemberType ScriptMethod -Name VariantVarGet -Value {
+            param([string] $name, [ref] $result)
+            Assert-Held
+            if ($this.TestState.Scenario -eq 'unreadable') { return 0 }
+            if ($this.TestState.Scenario -eq 'read-threw') { throw 'Fixture result read failed.' }
+            $result.Value = $this.TestState.Variables[$name]
+            return 1
+          }
+          $global:fakeReview = $fake
+          $failure = $null
+          $output = @()
+          try {
+            $output = @(& '${quote(join(parent, 'tools', 'open-review.ps1'))}' -Tdms '${quote(join(parent, 'run.tdms'))}' -UseOpenDIAdem)
+          } catch { $failure = $_.Exception.Message }
+          Assert-Released
+          if ($null -eq $scenario.Error) {
+            if ($null -ne $failure) { throw "Opened stand-in failed: $failure" }
+            if ($output.Count -ne 1 -or $output[0] -notmatch '^DRS Review opened[.]') {
+              throw "Opened stand-in did not emit exactly one success line: $output"
+            }
+            if ($state.Commands.Count -ne 2 -or $state.Commands[0] -notlike '*DrsLaunchInit*' -or
+                $state.Commands[1] -notlike '*DrsLaunchOpen*' -or
+                $state.Variables.DrsLaunchTdms -ne $expectedTdms) {
+              throw "Unexpected launch handshake: $($state.Commands -join '; '); TDMS: $($state.Variables.DrsLaunchTdms)"
+            }
+          } else {
+            if ($null -eq $failure -or $failure -notmatch $scenario.Error) {
+              throw "Unexpected $($scenario.Name) outcome: $failure"
+            }
+            if ($output -match 'DRS Review opened') { throw "False success for $($scenario.Name)." }
+          }
+          $global:fakeReview = $null
+        }
+        Write-Output 'Launch contention, abandonment, opened-only confirmation and failure cleanup: PASS (no DIAdem).'
       } finally { $anchor.Dispose() }
     `], { encoding: 'utf8', timeout: 25_000 });
     assert.ifError(result.error);

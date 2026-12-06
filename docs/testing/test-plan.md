@@ -50,7 +50,10 @@ open, and keep all real-derived state and images on the laptop.
    failure. A run whose header is refused (not a DRS run, or its capture folder
    is missing) is never loaded; a failure after loading removes the groups, root
    properties and `DRS Review` sheet that the attempt added and restores prior
-   root-property values. An incomplete rollback is reported with the original
+   root-property values and the previous VIEW cursor callback list, including
+   failures after event registration. NI documents
+   [`OnCursorChanged`](https://www.ni.com/docs/en-US/bundle/diadem/page/scriptview/events/view_events_cursorchanged.htm)
+   as a read/write string property. An incomplete rollback is reported with the original
    failure: stop and inspect it rather than retrying blindly. To measure launch time, use
    `Measure-Command { .\tools\open-review.ps1 -Tdms <converted run.tdms> }`
    (with the same switch if appropriate). This is VIEW setup time, **not**

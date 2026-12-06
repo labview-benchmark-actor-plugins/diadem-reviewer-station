@@ -55,7 +55,7 @@ End Sub
 
 ' Opens the run, or leaves the Data Portal and VIEW as they were and raises the reason.
 Sub DrsOpenReview(tdms)
-  Dim groups, group, props, rootValues, groupCount, i, key, number, source, description, rollback
+  Dim groups, group, props, rootValues, groupCount, cursorCallbacks, i, key, number, source, description, rollback
   Set groups = Data.Root.ChannelGroups
   Call DrsRequire(Not View.Sheets.Exists("DRS Review"), "DRS Review already exists. Use its sheet or start a separate review session.")
   ' A fresh Data Portal may contain its default group without any channels.
@@ -74,6 +74,7 @@ Sub DrsOpenReview(tdms)
   For i = 1 To props.Count
     rootValues(props(i).Name) = props(i).Value
   Next
+  cursorCallbacks = View.Events.OnCursorChanged
   On Error Resume Next
   Call DrsBuildReview(tdms)
   If Err.Number = 0 Then Exit Sub
@@ -81,7 +82,7 @@ Sub DrsOpenReview(tdms)
   source = Err.Source
   description = Err.Description
   On Error GoTo 0
-  rollback = DrsUndoOpen(groupCount, rootValues)
+  rollback = DrsUndoOpen(groupCount, rootValues, cursorCallbacks)
   If Len(rollback) > 0 Then description = description & " Rollback incomplete: " & rollback
   Err.Raise number, source, description
 End Sub
@@ -91,11 +92,13 @@ Sub DrsRecordRollbackError(ByRef failures, number, description)
   Err.Clear
 End Sub
 
-' Remove this run's additions, then restore any pre-existing root values overwritten by the load.
-Function DrsUndoOpen(groupCount, rootValues)
+' Restore callbacks before removing this run's additions and restoring overwritten root values.
+Function DrsUndoOpen(groupCount, rootValues, cursorCallbacks)
   Dim groups, props, i, key, value, original, failures
   failures = ""
   On Error Resume Next
+  If View.Events.OnCursorChanged <> cursorCallbacks Then View.Events.OnCursorChanged = cursorCallbacks
+  Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
   If View.Sheets.Exists("DRS Review") Then Call View.Sheets.Remove("DRS Review")
   Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
   Set groups = Data.Root.ChannelGroups

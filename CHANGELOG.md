@@ -16,7 +16,9 @@ All notable changes to this repository are recorded here. The format follows
   requires an explicit converted TDMS input; the laptop trial uses only
   authorized real data, never the host-free synthetic fixtures. Launches are
   serialized for the Windows session. Failed opens restore pre-existing root
-  values and report incomplete rollback. The live cursor uses `Frames/ShownRow`
+  values and the VIEW cursor callback list, and report incomplete rollback.
+  Host-free launch checks cover confirmed, failed, pending and unreadable results
+  and lock release after command failures. The live cursor uses `Frames/ShownRow`
   in O(log n), including long unwritten gaps; legacy or incomplete indexes are
   refused with reconversion instructions.
 - Exact-build DIAdem support metadata and a non-starting 64-bit registration probe with host-free T-019 checks (#52).
