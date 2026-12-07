@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, open, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { StubDriver } from '../src/agent-stub.mjs';
-import { readStationMarkers, RUN_FILE, STATION_MARKERS_FILE, UNREADABLE_LABEL } from '../src/convert.mjs';
-import { placeholderPng } from '../src/synthetic-run.mjs';
+import { convertRun, readStationMarkers, RUN_FILE, STATION_MARKERS_FILE, UNREADABLE_LABEL } from '../src/convert.mjs';
+import { placeholderPng, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { readTdms } from '../src/tdms-reader.mjs';
 import { agentFixture, treeDigest } from './helpers/agent-fixture.mjs';
+import { stationMarkerStep } from '../tools/station-marker.mjs';
 
 const TOOL = fileURLToPath(new URL('../tools/station-marker.mjs', import.meta.url));
 const TOOLS = dirname(TOOL);
@@ -102,6 +103,105 @@ test('T-023 P4: tools/station-marker.mjs saves a station marker beside the run a
   }
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
   assert.deepEqual(await readStationMarkers(stationRunDir), []);
+});
+
+test('T-023 P4: tools/station-marker.mjs refuses a --result that is a link or leads into the run folder, before any edit', async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-station-marker-result-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const stationRunDir = join(args.stationRoot, basename(run.runDir));
+  const capture = join(run.runDir, 'capture.json');
+  const captureBytes = await readFile(capture);
+  const before = await treeDigest(run.runDir);
+  const add = (result) => tool(['add', '--instant-ns=0', `--label-hex=${hex('kept out')}`, '--run-folder', run.runDir,
+    '--station-root', args.stationRoot, '--result', result]);
+  const refused = async (result, message, where) => {
+    const child = add(result);
+    assert.equal(child.status, 2, where);
+    assert.match(child.stderr, message, where);
+    assert.deepEqual(await readFile(capture), captureBytes, `${where}: capture.json is byte-identical`);
+    assert.equal(await readStationMarkers(stationRunDir), null, `${where}: no marker was added`);
+  };
+
+  // A folder link (a junction on Windows) to the run folder: outside it as given, inside it once resolved.
+  const runLink = join(parent, 'run-link');
+  await symlink(run.runDir, runLink, 'junction');
+  await refused(join(runLink, 'capture.json'), /^Give --result outside the LBA run folder; nothing was saved\.$/m, 'through a folder link');
+  await refused(runLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a folder link');
+  await refused(join(parent, 'missing', 'result.txt'), /^Give --result in a folder that exists; nothing was saved\.$/m, 'a missing folder');
+
+  await t.test('a file link to capture.json', async (st) => {
+    const fileLink = join(parent, 'result-link.txt');
+    try {
+      await symlink(capture, fileLink, 'file');
+    } catch (error) {
+      if (process.platform === 'win32' && error.code === 'EPERM') {
+        st.skip('creating a file symbolic link needs Developer Mode or the Create symbolic links right on Windows; CI on Linux runs it');
+        return;
+      }
+      throw error;
+    }
+    await refused(fileLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a file link');
+  });
+
+  // A hard link is a regular file: the result replaces the name, so capture.json keeps its bytes.
+  const hardLink = join(parent, 'result-hard.txt');
+  await link(capture, hardLink);
+  const child = add(hardLink);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal((await readResult(hardLink)).status, 'ok');
+  assert.deepEqual(await readFile(capture), captureBytes, 'a hard link to capture.json is replaced, not written through');
+  assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label), ['kept out']);
+  assert.deepEqual((await readdir(parent)).filter((name) => name.endsWith('.tmp')), [], 'no temporary result is left');
+});
+
+test('T-023 P4: a station marker step keeps the sidecar lock until its run.tdms is published, so a later step\'s set wins', async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-station-marker-lock-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const stationRunDir = join(args.stationRoot, basename(run.runDir));
+  const common = ['--run-folder', run.runDir, '--station-root', args.stationRoot, '--result', join(parent, 'unused.txt')];
+  const signal = () => {
+    let done;
+    const promise = new Promise((resolve) => { done = resolve; });
+    return { promise, done };
+  };
+  // A stops right before it publishes run.tdms: its sidecar is saved and its run.tdms staged.
+  const staged = signal();
+  const publish = signal();
+  const convertFs = {
+    open,
+    rename: async (from, to) => {
+      if (basename(to) === RUN_FILE) {
+        staged.done();
+        await publish.promise;
+      }
+      return rename(from, to);
+    },
+  };
+  const first = stationMarkerStep(['add', '--instant-ns=100000000', `--label-hex=${hex('first')}`, ...common], { convertFs });
+  await staged.promise;
+  // B starts while A is converting; A is let go once B finds the lock held, or once B ends without waiting.
+  const waits = signal();
+  const markerFs = {
+    open: async (path, flags) => {
+      try {
+        return await open(path, flags);
+      } catch (error) {
+        if (error.code === 'EEXIST' && path.endsWith('.lock')) waits.done();
+        throw error;
+      }
+    },
+  };
+  const second = stationMarkerStep(['add', '--instant-ns=200000000', `--label-hex=${hex('second')}`, ...common], { markerFs });
+  await Promise.race([waits.promise, second]);
+  publish.done();
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(results.map(([status, , message]) => [status, message]), [['ok', ''], ['ok', '']]);
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label), ['first', 'second']);
+  assert.deepEqual((await tdmsMarkers(stationRunDir)).filter((m) => m.kind === 'station-marker').map((m) => m.label), ['first', 'second'],
+    'the run.tdms published last holds the newer marker set');
 });
 
 // The exact double, so VBScript holds the value the converter wrote: (high * 2^26 + low) * 2^exponent.
@@ -283,9 +383,18 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   p4(['add', hex('\u2713'.repeat(80))], { value: /^s-[0-9a-f-]{36}$/, log: reopened, note: ['Station marker added at the cursor.'] });
   p4(['add', hex(`x${'\u2713'.repeat(80)}`)], { error: /^A station marker label has at most 80 characters; nothing was saved\.$/ });
   p4(['add', hex(`a${EMOJI}`)], { error: exactly(REVIEW_UNREADABLE) });
-  p4(['group', 'add'], {});
-  p4(['add', hex('late')], { error: /^The Data Portal changed since the review opened.*Nothing was saved\.$/ });
-  p4(['group', 'remove'], {});
+  // The review closes only while the Data Portal holds just what it opened: a change that keeps every count is refused too,
+  // before the review closes (no undo), so nothing is deleted.
+  const portalChanged = /^The Data Portal changed since the review opened.*Nothing was saved\.$/;
+  for (const [what, change, restore] of [['group', 'add', 'remove'], ['channel', 'replace', 'restore'], ['property', 'edit', 'unedit'],
+    ['property', 'swap', 'unswap']]) {
+    p4([what, change], {});
+    p4(['add', hex('late')], { error: portalChanged });
+    p4([what, restore], {});
+  }
+  p4(['property', 'unreadable'], {});
+  p4(['add', hex('late')], { error: /^DRS cannot read every name and root property value in the Data Portal.*Nothing was saved\.$/ });
+  p4(['property', 'readable'], {});
   p4(select('marker-remove:s-fixture-station'), { log: reopened, note: ['Station marker removed.'] });
   p4(['remove', hex('s-fixture-station')], {
     error: /^That station marker is no longer in the station's markers; nothing was removed\.$/, log: reopened });
@@ -308,6 +417,18 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     ['1', '2'].map((sequence) => ['R', sequence, 'error', REVIEW_UNREADABLE, '']));
   assert.deepEqual(await readFile(sidecarPath), sidecar, 'a refused label leaves the sidecar byte-identical');
 
+  // A station marker whose Kind or Id DIAdem cannot read gives no Remove entry, and the context menu still builds.
+  const stationRow = column('Markers', 'Id').indexOf('s-fixture-station');
+  const tags = (value) => unhex(value).split(',').filter(Boolean).map((entry) => entry.split('=')[1]);
+  for (const name of ['Kind', 'Id']) {
+    const edited = lines.map((line) => (line[0] === 'C' && line[1] === 'Markers' && line[2] === name
+      ? line.map((field, i) => (i === 3 + stationRow ? token(`${column('Markers', name)[stationRow]}${EMOJI}`) : field)) : line));
+    const menus = runScript([...edited, ['X', 'set', token(0.25)], ['X', 'menu'], ['X', 'set', token(0.2)], ['X', 'menu']], env).slice(1);
+    assert.deepEqual(menus.map(([, , status]) => status), ['ok', 'ok', 'ok', 'ok'], name);
+    assert.deepEqual(tags(menus[1][3]), MENU.map((tag) => `drs-review/${tag}`), `${name}: no Remove entry at 250 ms`);
+    assert.deepEqual(tags(menus[3][3]), [...MENU, 'marker-remove:s-fixture-readable'].map((tag) => `drs-review/${tag}`), `${name}: at 200 ms`);
+  }
+
   const output = runScript([...lines, ...ops.map((op) => op.line)], env);
 
   // E3: the interval histogram, independently binned from the run's Frames.
@@ -326,7 +447,9 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     const interval = column('Frames', 'Interval_s')[i];
     if (!Number.isFinite(interval)) continue;
     n += 1;
-    if (interval >= 0 && interval < 40 * (median / 10)) counts[Math.min(39, Math.floor(interval / (median / 10)))] += 1;
+    // Classes closed on the right: the first k from 1 to 40 with the interval at most k tenths of the median.
+    const k = Array.from({ length: 40 }, (_, i) => i + 1).find((c) => interval >= 0 && interval <= (c / 10) * median);
+    if (k) counts[k - 1] += 1;
     else overflow += 1;
   }
   assert.deepEqual([n, counts.filter(Boolean).length, unwritten, slow], [3, 3, 2, 1], 'the fixture fills three classes');
@@ -334,8 +457,31 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   assert.deepEqual(timing.slice(0, 3), ['T', 'drs-review/timing@1', `${counts.join(',')},${Math.round(2 * median * 1e9)}`]);
   const summary = unhex(timing[3]);
   assert.ok(summary.startsWith(`Written-frame intervals: ${n}; median ${median * 1000} ms; a gap is above ${2 * median * 1000} ms`), summary);
-  assert.ok(summary.includes(`; ${overflow} intervals at or above it.`), summary);
+  assert.ok(summary.includes(`; ${overflow} intervals above it.`), summary);
   assert.ok(summary.includes(`Gaps: ${unwritten} unwritten packets, ${slow} slow written frames.`), summary);
+
+  // E3 at the gap threshold: written intervals of 1, 1, 1, 2 and 2.5 s, median 1 s. Exactly twice the median is not a
+  // gap and is in class 20, the top of which is the threshold; 2.5 s is a gap in class 25.
+  const edgeParent = join(parent, 'edge');
+  const edgeRun = await writeSyntheticRun(edgeParent, { frames: false, gpu: false, resources: { atMs: [0], disks: [], counters: [] } });
+  await writeFile(join(edgeRun.runDir, 'frames.jsonl'), [0, 1000, 2000, 3000, 5000, 7500].map((ms, i) => JSON.stringify({
+    frameIndex: i, epochMs: edgeRun.startMs + ms, written: true, file: `invented-${i}.png` })).join('\n') + '\n');
+  const edgeConverted = await convertRun({ runDir: edgeRun.runDir, stationRoot: join(edgeParent, 'station') });
+  const edgeFrames = readTdms(await readFile(edgeConverted.tdmsPath)).groups.get('Frames');
+  assert.equal(edgeFrames.properties.interval_median_s, 1);
+  assert.deepEqual(edgeFrames.channels.get('Interval_s').values.slice(1), [1, 1, 1, 2, 2.5]);
+  assert.deepEqual(edgeFrames.channels.get('Gap').values, [0, 0, 0, 0, 0, 1], 'a gap is more than twice the median');
+  const edgeLines = [
+    ...Object.entries(edgeFrames.properties).flatMap(([name, value]) => (typeof value === 'number' ? [['G', 'Frames', name, token(value)]] : [])),
+    ...[...edgeFrames.channels].flatMap(([name, channel]) => (channel.type === 'timestamp' ? [] : [['C', 'Frames', name, ...channel.values.map(token)]])),
+    ['TIMING'],
+  ];
+  const [edgeTiming] = runScript(edgeLines, env);
+  const edgeCounts = Array(40).fill(0);
+  [edgeCounts[9], edgeCounts[19], edgeCounts[24]] = [3, 1, 1];
+  assert.deepEqual(edgeTiming.slice(0, 3), ['T', 'drs-review/timing@1', `${edgeCounts.join(',')},${2e9}`]);
+  const edgeSummary = unhex(edgeTiming[3]);
+  assert.ok(edgeSummary.includes('; 0 intervals above it.') && edgeSummary.includes('Gaps: 0 unwritten packets, 1 slow written frames.'), edgeSummary);
 
   const times = column('Frames', 'Time_s');
   const writtenRows = column('Frames', 'Written').flatMap((w, i) => w === 1 && column('Frames', 'ShownRow')[i] === i + 1 ? [i + 1] : []);

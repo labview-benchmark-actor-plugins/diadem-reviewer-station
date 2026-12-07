@@ -114,9 +114,14 @@ later, as CI runs.
 - `tools/station-marker.mjs` is the review's station marker step (P4): `add --instant-ns=<ns> --label-hex=<hex>` or
   `remove --id-hex=<hex>`, with `--run-folder`, `--station-root` and `--result <file>`. Text arrives as UTF-16 code
   units in hex, so no quoting or code page applies. It adds or removes one station marker with `addStationMarker` or
-  `removeStationMarker` and converts the run again. Its result file, outside the run folder, holds the status (`ok`,
-  `refused`, `in-use`, `not-converted` or `failed`), the marker id and a message; only `ok` exits 0. `refused` and
-  `failed` saved nothing; `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`.
+  `removeStationMarker` and converts the run again. It keeps the sidecar's lock until the new `run.tdms` is
+  published, so a second step on the same run waits for it (up to 30 s, then `busy`) and the later marker set is the
+  one published. Its result file, outside the run folder, holds the status (`ok`, `refused`, `in-use`,
+  `not-converted` or `failed`), the marker id and a message; only `ok` exits 0. `refused` and `failed` saved nothing;
+  `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`. `--result` is checked before any
+  edit, and the step exits 2 with the reason on stderr and writes nothing when it is in the run folder (as given, or
+  once links on its path are resolved), in a folder that does not exist, or is itself a link or a folder. The result
+  is written as a new file renamed over that name, so it never writes through a link.
 - `src/uniform.mjs`: the `Uniform` group
   ([ADR-0010](docs/architecture/adr/ADR-0010-sv-analyses-that-fit.md)): each CPU, RAM, disk and GPU curve on a
   0.1 s grid by linear interpolation, NaN before the first sample, after the last and in a gap of more than 0.5 s;
@@ -223,13 +228,19 @@ the first call (E1). A trace that the run does not hold is named as absent, not 
 read a text value with a character outside the Basic Multilingual Plane, such as an emoji, so such a VI, event or
 call, or a station marker label already in the sidecar, shows as "not readable in DIAdem", and a VI step never matches
 it. The **DRS Frame timing** sheet holds the histogram of the written frames' `Interval_s` in 40 classes of a tenth
-of the median, with the gap threshold drawn as a tall line, and counts the gaps (E3).
+of the median, closed on the right, and an overflow class above four times the median, with the gap threshold drawn
+as a tall line, and counts the gaps (E3). Twice the median is the top of class 20, so an interval of exactly twice
+the median, which is not a gap, is in class 20.
 
 A station marker is written only to the station's `markers.station.json`, never to the run folder (DRS-REQ-014,
 [ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)). DIAdem holds the loaded
 `run.tdms` open, so adding or removing one closes the review, runs `node tools\station-marker.mjs`, which saves the
 sidecar and converts the run again, and opens the review again at the same cursor. It does so only while the Data
-Portal holds just the review; otherwise nothing is saved. Node.js 24 or later on DIAdem's `PATH` is a precondition:
+Portal holds just the review: the same groups and the same channels in each, in order, by name, length and data type,
+and the same root properties and values as when the review opened. Otherwise, or when DRS cannot read one of those
+names or values, nothing is saved and nothing is removed, and DIAdem shows the reason. Values inside the review's
+channels are not compared: they are DRS's data, which the reopen loads again from `run.tdms`, so keep your own data
+in channels and groups of your own, in another review session. Node.js 24 or later on DIAdem's `PATH` is a precondition:
 if DIAdem cannot start it, nothing is saved, the review opens again and DIAdem shows the reason. A refused change,
 such as a longer label, a label with a character that DIAdem 2026 cannot read (use plain text) or an unknown id,
 leaves the sidecar as it was and the review open, and DIAdem shows the reason.

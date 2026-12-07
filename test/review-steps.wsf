@@ -11,7 +11,7 @@ function JsNaN() { return NaN; }
 SetLocale 1033
 
 Class TChannel
-  Public Name, UnitSymbol
+  Public Name, UnitSymbol, DataType
   Private items, count
   Private Sub Class_Initialize()
     count = 0
@@ -49,6 +49,14 @@ Class TNamed
   Public Name, Value, Channels, Properties
 End Class
 
+' A root property whose text value DIAdem 2026 cannot read back (#55).
+Class TUnreadable
+  Public Name
+  Public Property Get Value()
+    Err.Raise 211, "Test", "The value of " & Name & " cannot be read."
+  End Property
+End Class
+
 ' An ordered collection by name or 1-based index, as the Data Portal's lists are.
 Class TList
   Private items
@@ -83,6 +91,7 @@ Class TList
     Dim channel
     Set channel = New TChannel
     channel.Name = name
+    channel.DataType = dataType
     Call PutObject(name, channel)
     Set Add = channel
   End Function
@@ -275,7 +284,7 @@ End Class
 
 Dim Data, View, eRefTypeNameName, DataTypeChnFloat64, fso, librarySource, libraryFile, testLog, answers, nodeFails
 Dim undoFailure, reviewSheet, reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks, sequence, answerIndex, failure
-Dim added
+Dim added, displaced, originalValue
 eRefTypeNameName = 3
 DataTypeChnFloat64 = 8
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -418,6 +427,19 @@ Sub UnitChecks()
   Call Check("Text DIAdem cannot read", DrsText(ChannelOf(Array("a" & ChrW(&HD83D) & ChrW(&HDE00))), 1, "fallback"), "fallback")
   Call Check("No error left after unreadable text", Err.Number, 0)
   Call Check("Unreadable VI is no VI", DrsStepMatches("dett", ChannelOf(Array(26)), ChannelOf(Array(ChrW(&HD83D) & ChrW(&HDE00))), 1, Empty, ""), False)
+  Call Check("NaN is the same as NaN", DrsSameValue(nan, nan), True)
+  Call Check("NaN is not a number", DrsSameValue(nan, 1) Or DrsSameValue(1, nan), False)
+  Call Check("NoValue is the same as NoValue", DrsSameValue(Null, Null), True)
+  Call Check("NoValue is not empty text", DrsSameValue(Null, "") Or DrsSameValue("", Null), False)
+  Call Check("Text compares exactly", DrsSameValue("a", "A"), False)
+  Call Check("Text is not a number", DrsSameValue("1", 1), False)
+  Call Check("Equal numbers", DrsSameValue(0.25, 0.25), True)
+  Call Check("Zero interval", DrsIntervalClass(0, 0.1), 1)
+  Call Check("A tenth of the median", DrsIntervalClass(0.01, 0.1), 1)
+  Call Check("Twice the median", DrsIntervalClass(2 * 0.1, 0.1), 20)
+  Call Check("Above twice the median", DrsIntervalClass(0.20000000000000004, 0.1), 21)
+  Call Check("Four times the median", DrsIntervalClass(4 * 0.1, 0.1), 40)
+  Call Check("Above four times the median", DrsIntervalClass(0.4000000000000001, 0.1), 0)
   WScript.Echo "U" & vbTab & "ok"
 End Sub
 
@@ -508,6 +530,45 @@ Sub Run(fields)
       result = DrsRemoveStationMarker(added)
     Case "group"
       If fields(2) = "add" Then Call Data.Root.ChannelGroups.Add("Operator data") Else Call Data.Root.ChannelGroups.Remove("Operator data")
+    Case "channel"
+      ' The operator's own channel in place of the Markers group's last one: as many channels, as many values.
+      Set group = Data.Root.ChannelGroups("Markers")
+      If fields(2) = "replace" Then
+        Set displaced = group.Channels(group.Channels.Count)
+        Call group.Channels.Remove(group.Channels.Count)
+        Set entry = group.Channels.Add("Operator channel", displaced.DataType)
+        For i = 1 To displaced.Size
+          entry.Values(i) = 0
+        Next
+        If entry.Size <> displaced.Size Then Err.Raise 1515, "Test", "The operator channel is not as long."
+      Else
+        Call group.Channels.Remove("Operator channel")
+        Call group.Channels.PutObject(displaced.Name, displaced)
+      End If
+    Case "property"
+      Select Case fields(2)
+        Case "edit"
+          originalValue = Data.Root.Properties("workload").Value
+          Data.Root.Properties("workload").Value = "operator edit"
+        Case "unedit"
+          Data.Root.Properties("workload").Value = originalValue
+        Case "swap"
+          ' One root property removed and another added: as many root properties.
+          Set displaced = Data.Root.Properties(Data.Root.Properties.Count)
+          Call Data.Root.Properties.Remove(Data.Root.Properties.Count)
+          Call Data.Root.Properties.Put("Operator note", "kept")
+        Case "unswap"
+          Call Data.Root.Properties.Remove("Operator note")
+          Call Data.Root.Properties.PutObject(displaced.Name, displaced)
+        Case "unreadable"
+          Set entry = New TUnreadable
+          entry.Name = "Operator note"
+          Call Data.Root.Properties.PutObject(entry.Name, entry)
+        Case "readable"
+          Call Data.Root.Properties.Remove("Operator note")
+        Case Else
+          Err.Raise 1515, "Test", "Unknown property operation " & fields(2)
+      End Select
     Case "nodefail"
       nodeFails = (fields(2) = "on")
     Case "undofail"

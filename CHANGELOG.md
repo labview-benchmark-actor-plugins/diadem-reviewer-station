@@ -19,8 +19,14 @@ All notable changes to this repository are recorded here. The format follows
   must be plain text that DIAdem 2026 can read: `addStationMarker` refuses one with a character outside the Basic
   Multilingual Plane, such as an emoji, with code `label-unreadable` and one reason on every route (the review before
   it closes, `tools/station-marker.mjs` and the agent's `marker.add`, exit 1), and the sidecar stays unchanged. Any
-  other VI, event, call or label that DIAdem 2026 cannot read shows as not readable. A gap is
-  an interval of more than twice the median; exactly twice is not a gap. Host-free regressions run
+  other VI, event, call or label that DIAdem 2026 cannot read shows as not readable, and a station marker whose kind or
+  id cannot be read gets no Remove entry. A gap is an interval of more than twice the median; exactly twice is not a
+  gap and is in histogram class 20, as the classes are closed on the right. Before the review closes for a station
+  marker, the Data Portal's groups, channels (name, length and data type) and root properties (name and value) must be
+  as the review opened them, else nothing is saved or removed. `tools/station-marker.mjs` keeps the sidecar's lock
+  until it has published `run.tdms`, so the later of two steps' marker sets is published, and refuses before any edit
+  a `--result` that is a link or a folder, or lies in the run folder once links are resolved; it writes the result as
+  a new file renamed into place. Host-free regressions run
   `diadem/review.vbs` against DIAdem stand-ins and the agent stub's known answers; native acceptance remains #35's.
 - A trace check before DIAdem (#73, DRS-REQ-024): `tools/check-traces.ps1`
   checks a run's DETT and NI I/O Trace files and their timing against the

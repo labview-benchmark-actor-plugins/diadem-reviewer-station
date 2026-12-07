@@ -11,13 +11,21 @@
 // message, one per line. Only ok exits 0. refused saved nothing; in-use and not-converted saved the change in the
 // sidecar, but run.tdms was not replaced. A label that DIAdem 2026 cannot read, such as one with an emoji, is refused by
 // addStationMarker with its reason.
+//
+// The sidecar's lock is held through the conversion and the publishing of run.tdms, so a step that started later
+// waits (up to TOOL_LOCK_TIMEOUT_MS) and its marker set is the one published. --result is checked before any edit:
+// outside the run folder once links on its path are resolved, and not itself a link or anything but a file. It is
+// written as a new file renamed over that name, so a link put there meanwhile is replaced, never followed. A refused
+// --result exits 2 with the reason on stderr and writes nothing.
 
-import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { lstat, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { validInstant } from '../src/agent-contract.mjs';
-import { addStationMarker, ConvertRefusal, convertRun, removeStationMarker } from '../src/convert.mjs';
+import { addStationMarker, ConvertRefusal, convertRun, isWithin, realpathOfExisting, removeStationMarker } from '../src/convert.mjs';
 
 const OPTIONS = {
   'instant-ns': { type: 'string' },
@@ -28,6 +36,8 @@ const OPTIONS = {
   result: { type: 'string' },
 };
 const REOPEN = 'Close DIAdem without saving and open the run again with tools\\open-review.ps1';
+// A second step on the same run waits this long for the first, which keeps the lock while it converts the run.
+export const TOOL_LOCK_TIMEOUT_MS = 30000;
 
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 const clause = (text) => oneLine(text).replace(/[\s.]+$/, '');
@@ -67,19 +77,29 @@ function refusalMessage(error) {
   return `The station marker was refused: ${clause(error.message)}. Nothing was saved.`;
 }
 
-async function edit(args) {
+/**
+ * One add or remove, the run converted again and run.tdms published under the sidecar's lock; resolves to
+ * [status, id, message]. `convertFs` replaces convertRun's open and rename and `markerFs` the sidecar's, in tests.
+ */
+export async function stationMarkerStep(args, { convertFs, markerFs, lockTimeoutMs = TOOL_LOCK_TIMEOUT_MS } = {}) {
   let marker;
   let saved = false;
   try {
     const wanted = request(args);
     const { runDir, stationRoot } = wanted;
+    const common = {
+      runDir, stationRoot, lockTimeoutMs, ...(markerFs ? { fs: markerFs } : {}),
+      whileLocked: async (edited) => {
+        ({ marker } = edited);
+        saved = true;
+        await convertRun({ runDir, stationRoot, ...(convertFs ? { fs: convertFs } : {}) });
+      },
+    };
     if (wanted.action === 'add') {
-      ({ marker } = await addStationMarker({ runDir, stationRoot, instantMs: wanted.instantMs, label: wanted.label, id: `s-${randomUUID()}` }));
+      await addStationMarker({ ...common, instantMs: wanted.instantMs, label: wanted.label, id: `s-${randomUUID()}` });
     } else {
-      ({ marker } = await removeStationMarker({ runDir, stationRoot, id: wanted.id }));
+      await removeStationMarker({ ...common, id: wanted.id });
     }
-    saved = true;
-    await convertRun({ runDir, stationRoot });
     return ['ok', marker.id, ''];
   } catch (error) {
     if (!saved) {
@@ -95,20 +115,67 @@ async function edit(args) {
   }
 }
 
-const outside = (folder, path) => {
-  const rel = relative(folder, path);
-  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-};
-const args = process.argv.slice(2);
-const { values } = parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: false });
-const result = typeof values.result === 'string' && values.result !== '' ? resolve(values.result) : null;
-const runFolder = typeof values['run-folder'] === 'string' && values['run-folder'] !== '' ? resolve(values['run-folder']) : null;
-const inRun = result !== null && runFolder !== null && !outside(runFolder, result);
-if (result === null || inRun) {
-  process.stderr.write(`${result === null ? 'Give --result' : 'Give --result outside the LBA run folder'}; nothing was saved.\n`);
-  process.exitCode = 2;
-} else {
-  const [status, id, message] = await edit(args);
-  await writeFile(result, `\uFEFF${status}\r\n${oneLine(id)}\r\n${oneLine(message)}\r\n`, 'utf16le');
-  process.exitCode = status === 'ok' ? 0 : 1;
+/**
+ * Where the result is written, checked before any edit: { path, folder } with the folder's links resolved, or
+ * { refusal } when --result is missing, in the run folder (as given or once links are resolved), in a folder that
+ * does not exist, or names a link or anything but a regular file.
+ */
+export async function resultTarget(args) {
+  const { values } = parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: false });
+  if (typeof values.result !== 'string' || values.result === '') return { refusal: 'Give --result' };
+  const given = resolve(values.result);
+  const runFolder = typeof values['run-folder'] === 'string' && values['run-folder'] !== '' ? resolve(values['run-folder']) : null;
+  const inRun = { refusal: 'Give --result outside the LBA run folder' };
+  if (runFolder !== null && isWithin(given, runFolder)) return inRun;
+  let folder;
+  try {
+    folder = await realpath(dirname(given));
+  } catch {
+    return { refusal: 'Give --result in a folder that exists' };
+  }
+  const path = join(folder, basename(given));
+  if (runFolder !== null && isWithin(path, await realpathOfExisting(runFolder))) return inRun;
+  const leaf = await lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (leaf !== null && !leaf.isFile()) return { refusal: 'Give --result as a new or regular file, not a link or a folder' };
+  return { path, folder };
 }
+
+// A new file beside the result, renamed over its name: a link at that name is replaced, never followed.
+async function writeResult({ path, folder }, text) {
+  const temp = join(folder, `.${basename(path)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+  await writeFile(temp, text, { encoding: 'utf16le', flag: 'wx' });
+  try {
+    await rename(temp, path);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
+async function main(args) {
+  const target = await resultTarget(args);
+  if (target.refusal) {
+    process.stderr.write(`${target.refusal}; nothing was saved.\n`);
+    return 2;
+  }
+  const [status, id, message] = await stationMarkerStep(args);
+  // The result's folder is checked again: one swapped for a link during the step gets no result.
+  const again = await resultTarget(args);
+  if (again.refusal || again.path !== target.path) {
+    process.stderr.write(`The station marker step ended with ${status}, but --result changed during it, so no result was written.\n`);
+    return 2;
+  }
+  await writeResult(target, `\uFEFF${status}\r\n${oneLine(id)}\r\n${oneLine(message)}\r\n`);
+  return status === 'ok' ? 0 : 1;
+}
+
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) process.exitCode = await main(process.argv.slice(2));

@@ -936,12 +936,17 @@ async function removeIfOurs(path, identity, remove, check) {
  * station-marker, `instantMs` in ms after the run's first frame (LBA's axis), a label of at most 80 characters
  * and `createdAt`; an `id`, when given, is kept. A label with a character outside the Basic Multilingual Plane is
  * refused with code label-unreadable (UNREADABLE_LABEL); a sidecar that already holds one is still read. Earlier entries are kept in their order; a sidecar that is not
- * valid is refused, not replaced. Returns { path, marker, markers }.
+ * valid is refused, not replaced. Returns { path, marker, markers }, and `after` when `whileLocked` is given.
  *
  * The read, append and write run under an exclusive lock, `markers.station.json.lock` beside the sidecar, created
  * with `wx` and holding the writer's pid, time and token, so two writers never lose each other's marker. A lock
  * held by another writer is retried for `lockTimeoutMs`, then refused with code `busy`; it is never removed here,
  * even when stale (the README says how to clear one by hand).
+ *
+ * `whileLocked({ path, marker, markers })`, when given, runs once the sidecar is saved and before the lock is released,
+ * so work that must see this marker set and no later one, such as converting the run again and publishing run.tdms
+ * (tools/station-marker.mjs), cannot be overtaken by another writer. Its result is returned as `after`; when it
+ * throws, the error is rethrown once the lock is released, and the sidecar stays saved.
  *
  * @param {object} options
  * @param {string} options.runDir the LBA run folder (named run-<uuid>) the marker belongs to
@@ -952,28 +957,30 @@ async function removeIfOurs(path, identity, remove, check) {
  * @param {string} [options.id] an optional id, kept as the marker's Id
  * @param {number} [options.lockTimeoutMs] how long to wait for another writer's lock (default 2000)
  * @param {object} [options.fs] replaces node:fs/promises' open (for the lock and the staging file) and rename in tests
+ * @param {Function} [options.whileLocked] runs after the sidecar is saved, under its lock; see above
  */
-export async function addStationMarker({ runDir, stationRoot, instantMs, label = '', createdAt = new Date().toISOString(), id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { writeFile, rename } }) {
+export async function addStationMarker({ runDir, stationRoot, instantMs, label = '', createdAt = new Date().toISOString(), id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { writeFile, rename }, whileLocked }) {
   if (typeof label === 'string' && /[\uD800-\uDFFF]/.test(label)) refuse('label-unreadable', UNREADABLE_LABEL);
   const marker = { ...(id !== undefined ? { id } : {}), kind: STATION_MARKER_KIND, instantMs, label, createdAt };
   checkStationMarker(marker, 'the new station marker');
-  return editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs }, (markers) => ({
+  return editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs, whileLocked }, (markers) => ({
     marker, markers: [...markers, marker],
   }));
 }
 
-/** Remove exactly one station-owned id under the same lock and boundary checks as addition. */
-export async function removeStationMarker({ runDir, stationRoot, id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { open, rename } }) {
+/** Remove exactly one station-owned id under the same lock, boundary checks and `whileLocked` as addition. */
+export async function removeStationMarker({ runDir, stationRoot, id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { open, rename }, whileLocked }) {
   if (typeof id !== 'string' || id === '') refuse('bad-input', 'give a nonempty station marker id');
-  return editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs }, (markers) => {
+  return editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs, whileLocked }, (markers) => {
     const found = markers.filter((marker) => marker.id === id);
     if (found.length !== 1) refuse('station-marker-not-found', 'the id must identify exactly one station marker');
     return { marker: found[0], markers: markers.filter((marker) => marker.id !== id) };
   });
 }
 
-async function editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs }, edit) {
+async function editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs, whileLocked }, edit) {
   if (typeof runDir !== 'string' || runDir === '') refuse('bad-run-folder', 'give the LBA run folder the marker belongs to');
+  if (whileLocked !== undefined && typeof whileLocked !== 'function') refuse('bad-input', 'whileLocked must be a function');
   if (typeof lockTimeoutMs !== 'number' || !Number.isFinite(lockTimeoutMs) || lockTimeoutMs < 0) {
     refuse('bad-input', `lockTimeoutMs must be a finite number of ms, 0 or more; got ${String(lockTimeoutMs)}`);
   }
@@ -994,7 +1001,8 @@ async function editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs }, ed
     const { marker, markers } = edit((await readStationMarkers(stationRunDir)) ?? []);
     const bytes = Buffer.from(`${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers }, null, 2)}\n`, 'utf8');
     await writeStagedOwned(path, bytes, fs.open ?? open, fs.rename ?? rename, recheck);
-    return { path, marker, markers };
+    if (!whileLocked) return { path, marker, markers };
+    return { path, marker, markers, after: await whileLocked({ path, marker, markers }) };
   } finally {
     await releaseLock(lock);
   }

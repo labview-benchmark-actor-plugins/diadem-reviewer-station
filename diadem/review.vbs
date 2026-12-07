@@ -119,14 +119,70 @@ Sub DrsReviewSetTools(folder)
   DrsReviewTools = folder
 End Sub
 
+' What a station marker edit checks before it closes the review (P4): every group's channels in order, by name, length
+' and data type, and the root properties' names and values. Values inside channels are not compared: the review's
+' channels hold DRS's data, which the reopen loads again from run.tdms. Empty when a name or value cannot be read, as
+' then the review's ownership cannot be proven.
 Function DrsPortalShape()
-  Dim groups, i, shape
+  Dim groups, props, group, channel, i, j, text, values, name, value
+  DrsPortalShape = Empty
+  On Error Resume Next
   Set groups = Data.Root.ChannelGroups
-  shape = Data.Root.Properties.Count & "|" & groups.Count
-  For i = 1 To groups.Count
-    shape = shape & "|" & groups(i).Name & ":" & groups(i).Channels.Count
+  Set props = Data.Root.Properties
+  text = props.Count & "|" & groups.Count
+  If Err.Number <> 0 Then
+    Err.Clear
+    Exit Function
+  End If
+  ReDim values(props.Count)
+  For i = 1 To props.Count
+    name = props(i).Name
+    value = props(i).Value
+    If Err.Number <> 0 Or IsArray(value) Then
+      Err.Clear
+      Exit Function
+    End If
+    text = text & "|P" & DrsHex(name)
+    values(i) = value
   Next
-  DrsPortalShape = shape
+  For i = 1 To groups.Count
+    Set group = groups(i)
+    text = text & "|G" & DrsHex(group.Name) & ":" & group.Channels.Count
+    For j = 1 To group.Channels.Count
+      Set channel = group.Channels(j)
+      text = text & "|C" & DrsHex(channel.Name) & ":" & channel.Size & ":" & channel.DataType
+    Next
+    If Err.Number <> 0 Then
+      Err.Clear
+      Exit Function
+    End If
+  Next
+  DrsPortalShape = Array(text, values)
+End Function
+
+Function DrsSamePortal(a, b)
+  Dim i
+  DrsSamePortal = False
+  If Not IsArray(a) Or Not IsArray(b) Then Exit Function
+  If a(0) <> b(0) Then Exit Function
+  For i = 1 To UBound(a(1))
+    If Not DrsSameValue(a(1)(i), b(1)(i)) Then Exit Function
+  Next
+  DrsSamePortal = True
+End Function
+
+' Equal values of one type, text compared exactly; NoValue equals only NoValue and NaN only NaN.
+Function DrsSameValue(a, b)
+  DrsSameValue = False
+  If IsNull(a) Or IsNull(b) Then
+    DrsSameValue = IsNull(a) And IsNull(b)
+  ElseIf VarType(a) <> VarType(b) Then
+    Exit Function
+  ElseIf VarType(a) <> vbString And IsNumeric(a) Then
+    If a = a And b = b Then DrsSameValue = (a = b) Else DrsSameValue = Not (a = a) And Not (b = b)
+  Else
+    DrsSameValue = (a = b)
+  End If
 End Function
 
 Sub DrsRecordRollbackError(ByRef failures, number, description)
@@ -274,9 +330,10 @@ Sub DrsBuildReview(tdms)
   Call View.Refresh()
 End Sub
 
-' E3: the written frames' Interval_s in 40 classes of a tenth of the run's median, so twice the median, the gap
-' threshold, is a class edge. Binned here, with an overflow class, not by ChnHistogram (ADR-0010). Every gap is a
-' cursor stop through Previous gap / Next gap on the review sheet.
+' E3: the written frames' Interval_s in 40 classes of a tenth of the run's median, closed on the right, so twice the
+' median, the gap threshold, is class 20's upper edge: an interval of exactly twice the median is in class 20 and not a
+' gap, as Gap is more than twice. Binned here, with an overflow class above 40 tenths, not by ChnHistogram (ADR-0010).
+' Every gap is a cursor stop through Previous gap / Next gap on the review sheet.
 Sub DrsBuildTiming(groups)
   Dim frames, written, intervals, gaps, median, width, counts(40), n, unwritten, slow, overflow, i, v, k
   Dim group, centres, totals, edge, level, sheet, chartArea, textArea, chart, curve, text, top
@@ -300,13 +357,8 @@ Sub DrsBuildTiming(groups)
       If DrsIsValue(v) Then
         n = n + 1
         If Not IsEmpty(width) Then
-          If v >= 0 And v < 40 * width Then
-            k = Int(v / width) + 1
-            If k > 40 Then k = 40
-            counts(k) = counts(k) + 1
-          Else
-            overflow = overflow + 1
-          End If
+          k = DrsIntervalClass(v, median)
+          If k > 0 Then counts(k) = counts(k) + 1 Else overflow = overflow + 1
         End If
       End If
     Else
@@ -343,11 +395,31 @@ Sub DrsBuildTiming(groups)
     curve.Type = "Spike"
     text = "Written-frame intervals: " & n & "; median " & Round(median * 1000, 3) & " ms; a gap is above " & _
            Round(2 * median * 1000, 3) & " ms (the tall line)." & vbCrLf & "Classes of " & Round(width * 1000, 3) & _
-           " ms from 0 to " & Round(40 * width * 1000, 3) & " ms; " & overflow & " intervals at or above it."
+           " ms from 0 to " & Round(40 * width * 1000, 3) & " ms; " & overflow & " intervals above it."
   End If
   textArea.DisplayObj.Text = text & vbCrLf & "Gaps: " & unwritten & " unwritten packets, " & slow & _
     " slow written frames. Step through them with Previous gap and Next gap in the DRS Review context menu."
 End Sub
+
+' An interval's class, 1 to 40: the least k with v <= (k / 10) * median, so class k holds ((k - 1) / 10, k / 10] times
+' the median and class 1 also holds 0. Class 20's edge is then 2 * median exactly as the gap rule computes it, and the
+' division only estimates k, so its rounding never moves an interval across an edge. 0 for overflow: above 40 tenths.
+Function DrsIntervalClass(v, median)
+  Dim k
+  DrsIntervalClass = 0
+  If v < 0 Or v > 4 * median Then Exit Function
+  k = -Int(-v / (median / 10))
+  If k < 1 Then k = 1
+  If k > 40 Then k = 40
+  Do While k > 1
+    If v > ((k - 1) / 10) * median Then Exit Do
+    k = k - 1
+  Loop
+  Do While v > (k / 10) * median
+    k = k + 1
+  Loop
+  DrsIntervalClass = k
+End Function
 
 ' A DIAdem NoValue reads as Null; a NaN that arrives as a number compares unordered, and VBScript's > then holds.
 Function DrsIsValue(value)
@@ -709,7 +781,7 @@ Sub DrsReviewMenuShowing(area, points)
 End Sub
 
 Function DrsMenuEntries(sheet)
-  Dim entries, cols, times, x, row, label
+  Dim entries, cols, times, x, row, label, kind, id
   entries = Array(Array("First written frame", "frame:first"), Array("Previous written frame", "frame:previous"), _
     Array("Next written frame", "frame:next"), Array("Last written frame", "frame:last"), _
     Array("Previous marker", "marker:previous"), Array("Next marker", "marker:next"), _
@@ -724,11 +796,20 @@ Function DrsMenuEntries(sheet)
   row = DrsUpperBound(times, x - 0.000001, False) + 1
   Do While row <= times.Size
     If times.Values(row) > x + 0.000001 Then Exit Do
-    If cols("Kind").Values(row) = "station-marker" And Len("" & cols("Id").Values(row)) > 0 Then
-      ReDim Preserve entries(UBound(entries) + 1)
-      label = DrsText(cols("Label"), row, Null)
-      If IsNull(label) Then label = "Remove station marker (label not readable in DIAdem)" Else label = "Remove station marker '" & label & "'"
-      entries(UBound(entries)) = Array(label, "marker-remove:" & cols("Id").Values(row))
+    ' A Kind or Id DIAdem cannot read gives no Remove entry; VBScript's And would read both, so the checks nest.
+    kind = DrsText(cols("Kind"), row, Null)
+    If Not IsNull(kind) Then
+      If kind = "station-marker" Then
+        id = DrsText(cols("Id"), row, Null)
+        If Not IsNull(id) Then
+          If Len(id) > 0 Then
+            ReDim Preserve entries(UBound(entries) + 1)
+            label = DrsText(cols("Label"), row, Null)
+            If IsNull(label) Then label = "Remove station marker (label not readable in DIAdem)" Else label = "Remove station marker '" & label & "'"
+            entries(UBound(entries)) = Array(label, "marker-remove:" & id)
+          End If
+        End If
+      End If
     End If
     row = row + 1
   Loop
@@ -846,10 +927,16 @@ End Function
 ' so the review closes first, then opens the converted run at the same cursor. It closes only while the Data Portal
 ' and root properties hold just this review, so no data of the operator's is removed.
 Function DrsEditStationMarkers(x, args, done)
-  Dim fso, tdms, stationRunDir, runFolder, result, command, code, outcome, failures, message, sheet
+  Dim fso, tdms, stationRunDir, runFolder, result, command, code, outcome, failures, message, sheet, shape
   Call DrsRequire(Not IsEmpty(DrsReviewTdms), "This review was not opened by DRS. Open the run with tools\open-review.ps1.")
   Call DrsRequire(Len("" & DrsReviewTools) > 0, "Station markers need the station's tools folder. Open the run with tools\open-review.ps1.")
-  Call DrsRequire(DrsPortalShape() = DrsReviewShape, "The Data Portal changed since the review opened, and saving a station marker reopens the run. " & _
+  shape = DrsPortalShape()
+  Call DrsRequire(IsArray(shape) And IsArray(DrsReviewShape), "DRS cannot read every name and root property value in the Data Portal " & _
+    "(DIAdem 2026 does not read text with a character such as an emoji), so it cannot prove that reopening the run removes only " & _
+    "the review's data. Remove such a name or value you added, or keep your data elsewhere and open the run again with " & _
+    "tools\open-review.ps1. Nothing was saved.")
+  Call DrsRequire(DrsSamePortal(shape, DrsReviewShape), "The Data Portal changed since the review opened: a group, a channel " & _
+    "(its name, length or data type) or a root property (its name or value). Saving a station marker reopens the run, and " & _
     "DRS will not remove your data: keep it elsewhere, then open the run again with tools\open-review.ps1. Nothing was saved.")
   Set fso = CreateObject("Scripting.FileSystemObject")
   tdms = DrsReviewTdms
