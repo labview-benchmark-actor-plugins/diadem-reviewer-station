@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // DRS-REQ-024 / ADR-0021 (#49): post the DIAdem laptop's A5 and A6 verdicts as commit statuses on the exact commit
 // tested. A5 compares received VIEW and REPORT state JSON with approved state JSON; A6 compares received screenshots
 // with images the operator approved in a6-approval.json. Both directories stay on the laptop, outside every git
