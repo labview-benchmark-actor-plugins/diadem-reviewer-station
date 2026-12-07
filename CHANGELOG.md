@@ -15,8 +15,10 @@ All notable changes to this repository are recorded here. The format follows
   frame's interval with the DETT event and NI I/O Trace call counts, first VI and first call up to the next written
   frame (E1). A **DRS Frame timing** sheet shows the histogram of `Interval_s` and counts the gaps (E3). A station
   marker is saved only to the station sidecar by the new `tools/station-marker.mjs`, which converts the run again;
-  the review closes and reopens at the same cursor, and the run folder stays unchanged. Host-free regressions run
-  `diadem/review.vbs` against DIAdem stand-ins and the agent stub's known answers; native acceptance remains #35's.
+  the review closes and reopens at the same cursor, and the run folder stays unchanged. A VI, event, call or label that
+  DIAdem 2026 cannot read (a character outside the Basic Multilingual Plane) shows as not readable. Host-free
+  regressions run `diadem/review.vbs` against DIAdem stand-ins and the agent stub's known answers; native acceptance
+  remains #35's.
 - A trace check before DIAdem (#73, DRS-REQ-024): `tools/check-traces.ps1`
   checks a run's DETT and NI I/O Trace files and their timing against the
   capture, with the trace reading that conversion uses, and prints one

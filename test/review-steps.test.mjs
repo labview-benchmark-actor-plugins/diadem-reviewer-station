@@ -140,9 +140,18 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
 }, async (t) => {
   const parent = await mkdtemp(join(tmpdir(), 'drs-review-steps-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
+  // DIAdem cannot read a label with a character outside the Basic Multilingual Plane, so its remove entry says so.
   const stationLabel = `Estaci\u00f3n \u2713 ${EMOJI}`;
+  const readableLabel = `Estaci\u00f3n \u2713`;
+  const removeText = {
+    'drs-review/marker-remove:s-fixture-station': 'Remove station marker (label not readable in DIAdem)',
+    'drs-review/marker-remove:s-fixture-readable': `Remove station marker '${readableLabel}'`,
+  };
   const { run, args } = await agentFixture(parent, {
-    stationMarkers: [{ instantMs: 250, label: stationLabel, id: 's-fixture-station' }],
+    stationMarkers: [
+      { instantMs: 250, label: stationLabel, id: 's-fixture-station' },
+      { instantMs: 200, label: readableLabel, id: 's-fixture-readable' },
+    ],
   });
   const stationRunDir = join(args.stationRoot, basename(run.runDir));
   const tdms = join(stationRunDir, RUN_FILE);
@@ -231,6 +240,8 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   await set(0.25);
   ops.push({ line: ['X', 'menu'], menu: [...MENU, `marker-remove:s-fixture-station`], ...at() });
   await set(0.2);
+  ops.push({ line: ['X', 'menu'], menu: [...MENU, 'marker-remove:s-fixture-readable'], ...at() });
+  await set(0.21);
   ops.push({ line: ['X', 'menu'], menu: MENU, ...at() });
   await set(-0.1);
   await step(select('frame:next'), { by: 'frame', direction: 'next' }, { menu: true });
@@ -371,7 +382,7 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
         }), where);
         for (const [, tag, entryText] of entries) {
           assert.ok(unhex(entryText).length > 0, where);
-          if (tag.startsWith('drs-review/marker-remove:')) assert.equal(unhex(entryText), `Remove station marker '${stationLabel}'`, where);
+          if (tag.startsWith('drs-review/marker-remove:')) assert.equal(unhex(entryText), removeText[tag], where);
         }
       } else if (op.value instanceof RegExp) {
         assert.match(text, op.value, where);
@@ -389,9 +400,10 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   }
   assert.ok(nearestLines >= 2, 'the fixture exercises the nearest written frame line');
 
-  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => [m.label, m.instantMs]), [[addedLabel, 250]]);
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => [m.label, m.instantMs]),
+    [[readableLabel, 200], [addedLabel, 250]]);
   assert.deepEqual((await tdmsMarkers(stationRunDir)).filter((m) => m.kind === 'station-marker').map((m) => [m.label, m.instantS]),
-    [[addedLabel, 0.25]]);
+    [[readableLabel, 0.2], [addedLabel, 0.25]]);
   assert.deepEqual(await readdir(temp), [], 'every result file is removed');
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
 });

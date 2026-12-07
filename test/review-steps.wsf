@@ -20,8 +20,18 @@ Class TChannel
   Public Property Get Size()
     Size = count
   End Property
+  ' Like DIAdem 2026 in a native check (#55), a text value with a character outside the Basic Multilingual Plane does
+  ' not read.
   Public Property Get Values(row)
+    Dim i
     If row < 1 Or row > count Then Err.Raise 9, "Test", "Row " & row & " of " & Name & " is out of range."
+    If VarType(items(row - 1)) = vbString Then
+      For i = 1 To Len(items(row - 1))
+        If (AscW(Mid(items(row - 1), i, 1)) And &HF800&) = &HD800& Then
+          Err.Raise 211, "Test", "The index " & row & " is outside the valid range for the Values property."
+        End If
+      Next
+    End If
     Values = items(row - 1)
   End Property
   Public Property Let Values(row, value)
@@ -404,6 +414,10 @@ Sub UnitChecks()
   Call Check("Empty VI is a VI, not any", DrsStepMatches("dett", ChannelOf(Array(26)), ChannelOf(Array("x.vi")), 1, Empty, ""), False)
   Call Check("VI matches exactly", DrsStepMatches("dett", ChannelOf(Array(26)), ChannelOf(Array("x.vi")), 1, Empty, "X.vi"), False)
   Call Check("Distinct keys for any and empty", DrsKeyPart(Empty) <> DrsKeyPart(""), True)
+  Call Check("Readable text", DrsText(ChannelOf(Array("Estaci" & ChrW(&HF3) & "n " & ChrW(&H2713))), 1, Null), "Estaci" & ChrW(&HF3) & "n " & ChrW(&H2713))
+  Call Check("Text DIAdem cannot read", DrsText(ChannelOf(Array("a" & ChrW(&HD83D) & ChrW(&HDE00))), 1, "fallback"), "fallback")
+  Call Check("No error left after unreadable text", Err.Number, 0)
+  Call Check("Unreadable VI is no VI", DrsStepMatches("dett", ChannelOf(Array(26)), ChannelOf(Array(ChrW(&HD83D) & ChrW(&HDE00))), 1, Empty, ""), False)
   WScript.Echo "U" & vbTab & "ok"
 End Sub
 

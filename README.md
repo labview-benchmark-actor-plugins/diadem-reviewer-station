@@ -217,7 +217,9 @@ its text box and every chart follow (DRS-REQ-023, [ADR-0019](docs/architecture/a
 At a boundary, or with no match, the cursor stays and the text box says so. Besides the frame, the text box shows
 the written frame nearest the cursor and its distance (P5), and the shown frame's interval and whether it is a gap,
 with the DETT events and NI I/O Trace calls from it up to the next written frame: their counts, the first VI and
-the first call (E1). A trace that the run does not hold is named as absent, not counted as 0. The **DRS Frame timing**
+the first call (E1). A trace that the run does not hold is named as absent, not counted as 0. DIAdem 2026 does not
+read a text value with a character outside the Basic Multilingual Plane, such as an emoji, so such a VI, event, call
+or station marker label shows as "not readable in DIAdem", and a VI step never matches it. The **DRS Frame timing**
 sheet holds the histogram of the written frames' `Interval_s` in 40 classes of a tenth of the median, with the gap
 threshold drawn as a tall line, and counts the gaps (E3).
 

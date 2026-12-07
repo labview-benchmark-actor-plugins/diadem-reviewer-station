@@ -357,6 +357,16 @@ Function DrsIsValue(value)
   DrsIsValue = (value = value)
 End Function
 
+' DIAdem 2026 raises error 211 reading a text value that holds a character outside the Basic Multilingual Plane, such as
+' an emoji (seen in a native check, #55), so a name or label from the run reads as fallback instead.
+Function DrsText(channel, row, fallback)
+  Dim text
+  On Error Resume Next
+  text = "" & channel.Values(row)
+  If Err.Number = 0 Then DrsText = text Else DrsText = fallback
+  Err.Clear
+End Function
+
 ' NI does not document the list separator, so match the whole command name between non-identifier characters.
 Function DrsHasUserCommand(callbacks, command)
   Dim pattern
@@ -510,9 +520,10 @@ Function DrsTraceText(cols, times, row)
   End If
   text = text & cols("MarkerCount").Values(row) & " markers"
   first = cols("FirstDettRow").Values(row)
-  If first > 0 Then text = text & vbCrLf & "First VI: " & events("VI").Values(first) & " (" & events("Event").Values(first) & ")"
+  If first > 0 Then text = text & vbCrLf & "First VI: " & DrsText(events("VI"), first, "(not readable in DIAdem)") & _
+    " (" & DrsText(events("Event"), first, "not readable in DIAdem") & ")"
   first = cols("FirstVisaRow").Values(row)
-  If first > 0 Then text = text & vbCrLf & "First call: " & calls("Call").Values(first)
+  If first > 0 Then text = text & vbCrLf & "First call: " & DrsText(calls("Call"), first, "(not readable in DIAdem)")
   DrsTraceText = text
 End Function
 
@@ -649,7 +660,12 @@ Function DrsStepMatches(kind, c1, c2, row, a, b)
         DrsStepMatches = False
         If DrsIsValue(v) Then DrsStepMatches = (v = a)
       End If
-      If DrsStepMatches And Not IsEmpty(b) Then DrsStepMatches = (StrComp("" & c2.Values(row), b, vbBinaryCompare) = 0)
+      If DrsStepMatches And Not IsEmpty(b) Then
+        ' A VI that DIAdem cannot read matches no VI, not even an empty one.
+        v = DrsText(c2, row, Null)
+        DrsStepMatches = False
+        If Not IsNull(v) Then DrsStepMatches = (StrComp(v, b, vbBinaryCompare) = 0)
+      End If
   End Select
 End Function
 
@@ -693,7 +709,7 @@ Sub DrsReviewMenuShowing(area, points)
 End Sub
 
 Function DrsMenuEntries(sheet)
-  Dim entries, cols, times, x, row
+  Dim entries, cols, times, x, row, label
   entries = Array(Array("First written frame", "frame:first"), Array("Previous written frame", "frame:previous"), _
     Array("Next written frame", "frame:next"), Array("Last written frame", "frame:last"), _
     Array("Previous marker", "marker:previous"), Array("Next marker", "marker:next"), _
@@ -710,7 +726,9 @@ Function DrsMenuEntries(sheet)
     If times.Values(row) > x + 0.000001 Then Exit Do
     If cols("Kind").Values(row) = "station-marker" And Len("" & cols("Id").Values(row)) > 0 Then
       ReDim Preserve entries(UBound(entries) + 1)
-      entries(UBound(entries)) = Array("Remove station marker '" & cols("Label").Values(row) & "'", "marker-remove:" & cols("Id").Values(row))
+      label = DrsText(cols("Label"), row, Null)
+      If IsNull(label) Then label = "Remove station marker (label not readable in DIAdem)" Else label = "Remove station marker '" & label & "'"
+      entries(UBound(entries)) = Array(label, "marker-remove:" & cols("Id").Values(row))
     End If
     row = row + 1
   Loop
@@ -779,7 +797,7 @@ Function DrsDettDefaults(sheet)
   first = cols("FirstDettRow").Values(row)
   If first < 1 Then Exit Function
   Set events = Data.Root.ChannelGroups("DettEvents").Channels
-  DrsDettDefaults = Array("" & events("EventType").Values(first), "" & events("VI").Values(first))
+  DrsDettDefaults = Array("" & events("EventType").Values(first), DrsText(events("VI"), first, ""))
 End Function
 
 Function DrsEmptyAsAny(text)
