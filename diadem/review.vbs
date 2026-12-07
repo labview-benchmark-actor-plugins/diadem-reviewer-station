@@ -488,6 +488,14 @@ Sub DrsCursorChanged(cursor)
   Dim sheet, cols, times, x, row, nearest, info, image, name, fso, picture, caption, arrival, written
   Set sheet = cursor.Sheet
   If Not DrsIsReviewSheet(sheet) Then Exit Sub
+  ' A step's place holds only while the cursor stays where the step left it: once it moves away, even back to the same
+  ' instant, the next step starts from the cursor again. DrsStepTo keeps the place only after its own move.
+  If Not IsEmpty(DrsStepX) Then
+    If cursor.X1 <> DrsStepX Then
+      DrsStepKey = Empty
+      DrsStepX = Empty
+    End If
+  End If
   Set cols = Data.Root.ChannelGroups("Frames").Channels
   Set times = cols("Time_s")
   Set picture = sheet.Areas("Frame").DisplayObj
@@ -678,7 +686,8 @@ Function DrsStepVisa(direction, minimumDurationS)
 End Function
 
 ' Steps to the next row after the cursor, or the previous row before it, that matches. Repeating the same step from
-' where it left the cursor moves one matching row on, so rows at one instant are visited in row order.
+' where it left the cursor moves one matching row on, so rows at one instant are visited in row order; a cursor moved
+' away since (DrsCursorChanged) starts it from the cursor again.
 Function DrsStepEvent(direction, kind, groupName, what, a, b)
   Dim sheet, cols, times, x, key, row, delta, c1, c2
   Set sheet = DrsActiveReview()
@@ -748,6 +757,7 @@ Function DrsStepTo(sheet, key, row, times, what)
     DrsStepTo = 0
     Exit Function
   End If
+  ' Moving the cursor runs DrsCursorChanged, which drops the previous step's place; this step's is kept after it.
   sheet.Cursor.X1 = times.Values(row)
   DrsStepKey = key
   DrsStepRow = row
@@ -927,7 +937,7 @@ End Function
 ' so the review closes first, then opens the converted run at the same cursor. It closes only while the Data Portal
 ' and root properties hold just this review, so no data of the operator's is removed.
 Function DrsEditStationMarkers(x, args, done)
-  Dim fso, tdms, stationRunDir, runFolder, result, command, code, outcome, failures, message, sheet, shape
+  Dim fso, tdms, stationRunDir, runFolder, result, command, code, outcome, failures, message, sheet, shape, offset
   Call DrsRequire(Not IsEmpty(DrsReviewTdms), "This review was not opened by DRS. Open the run with tools\open-review.ps1.")
   Call DrsRequire(Len("" & DrsReviewTools) > 0, "Station markers need the station's tools folder. Open the run with tools\open-review.ps1.")
   shape = DrsPortalShape()
@@ -944,8 +954,16 @@ Function DrsEditStationMarkers(x, args, done)
   runFolder = "" & Data.Root.Properties("lba_run_dir").Value
   Call DrsRequire(StrComp(fso.GetFileName(stationRunDir), fso.GetFileName(runFolder), vbTextCompare) = 0, _
     "This review's run.tdms is not in the station's folder for its run. Open the run with tools\open-review.ps1.")
+  ' A run converted with the operator's UTC offset (ADR-0005) is converted again with it; any other run without one.
+  offset = ""
+  If DrsRootText("utc_offset_source") = "operator" Then
+    offset = DrsUtcOffsetText(Data.Root.Properties("utc_offset_minutes").Value)
+    Call DrsRequire(Len(offset) > 0, "This run's recorded UTC offset is not a whole number of minutes from -12:00 to +14:00, " & _
+      "so the run cannot be converted again with it. Open the run again with tools\open-review.ps1. Nothing was saved.")
+    offset = " --utc-offset=" & offset
+  End If
   result = fso.BuildPath(fso.GetSpecialFolder(2), "drs-station-marker-" & fso.GetTempName())
-  command = """node"" " & DrsArg(fso.BuildPath(DrsReviewTools, "station-marker.mjs")) & " " & args & _
+  command = """node"" " & DrsArg(fso.BuildPath(DrsReviewTools, "station-marker.mjs")) & " " & args & offset & _
     " --run-folder " & DrsArg(runFolder) & " --station-root " & DrsArg(fso.GetParentFolderName(stationRunDir)) & _
     " --result " & DrsArg(result)
   failures = DrsUndoOpen(DrsReviewGroupCount, DrsReviewRootValues, DrsReviewCallbacks)
@@ -993,6 +1011,19 @@ Function DrsReadResult(fso, file)
   stream.Close
   Call fso.DeleteFile(file)
   If UBound(lines) >= 2 Then DrsReadResult = Array(lines(0), lines(1), lines(2))
+End Function
+
+' The operator's UTC offset as +hh:mm or -hh:mm, as tools/station-marker.mjs takes it; "" for anything but a whole
+' number of minutes from -12:00 to +14:00.
+Function DrsUtcOffsetText(minutes)
+  Dim size
+  DrsUtcOffsetText = ""
+  If Not DrsIsValue(minutes) Then Exit Function
+  If minutes <> Int(minutes) Then Exit Function
+  If minutes < -720 Or minutes > 840 Then Exit Function
+  size = Abs(minutes)
+  If minutes < 0 Then DrsUtcOffsetText = "-" Else DrsUtcOffsetText = "+"
+  DrsUtcOffsetText = DrsUtcOffsetText & Right("0" & Int(size / 60), 2) & ":" & Right("0" & (size - 60 * Int(size / 60)), 2)
 End Function
 
 ' A trailing backslash would escape the closing quote of a command-line argument.

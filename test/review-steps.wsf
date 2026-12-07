@@ -140,8 +140,18 @@ Class TData
   Public Root
 End Class
 
+' Once Events is on, moving the cursor runs DrsCursorChanged before the next statement, as DIAdem's OnCursorChanged
+' may for a cursor moved by a script.
 Class TCursor
-  Public X1, Sheet, [Type], Mode
+  Public Sheet, [Type], Mode, Events
+  Private position
+  Public Property Get X1
+    X1 = position
+  End Property
+  Public Property Let X1(value)
+    position = value
+    If Events Then Call DrsCursorChanged(Me)
+  End Property
 End Class
 
 Class TText
@@ -316,7 +326,10 @@ Function DrsUndoOpen(groupCount, rootValues, callbacks)
 End Function
 
 Function DrsRunNode(command)
-  Call Note("node")
+  Dim at
+  ' The UTC offset passed to tools/station-marker.mjs, if any, is logged with the run.
+  at = InStr(command, " --utc-offset=")
+  If at > 0 Then Call Note("node" & Mid(command, at, Len(" --utc-offset=+00:00"))) Else Call Note("node")
   If nodeFails Then Err.Raise 70, "Test", "Permission denied (test)."
   DrsRunNode = DrsRunNodeUnderTest(command)
 End Function
@@ -440,6 +453,15 @@ Sub UnitChecks()
   Call Check("Above twice the median", DrsIntervalClass(0.20000000000000004, 0.1), 21)
   Call Check("Four times the median", DrsIntervalClass(4 * 0.1, 0.1), 40)
   Call Check("Above four times the median", DrsIntervalClass(0.4000000000000001, 0.1), 0)
+  Call Check("Negative UTC offset", DrsUtcOffsetText(-300), "-05:00")
+  Call Check("UTC offset with minutes", DrsUtcOffsetText(330), "+05:30")
+  Call Check("Zero UTC offset", DrsUtcOffsetText(0), "+00:00")
+  Call Check("Lowest UTC offset", DrsUtcOffsetText(-720), "-12:00")
+  Call Check("Highest UTC offset", DrsUtcOffsetText(840), "+14:00")
+  Call Check("UTC offset above +14:00", DrsUtcOffsetText(841), "")
+  Call Check("UTC offset of part of a minute", DrsUtcOffsetText(2.5), "")
+  Call Check("NaN UTC offset", DrsUtcOffsetText(nan), "")
+  Call Check("Text UTC offset", DrsUtcOffsetText("60"), "")
   WScript.Echo "U" & vbTab & "ok"
 End Sub
 
@@ -470,6 +492,7 @@ Sub OpenTestReview(fields)
   nodeFails = False
   reviewSheet.Cursor.X1 = 0
   Call DrsReviewOpened(reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks)
+  reviewSheet.Cursor.Events = True
 End Sub
 
 Sub Report(status, value)
@@ -493,7 +516,6 @@ Sub Run(fields)
   Select Case fields(1)
     Case "set"
       reviewSheet.Cursor.X1 = Decode(fields(2))
-      Call DrsCursorChanged(reviewSheet.Cursor)
     Case "frame"
       result = DrsStepFrame(fields(2))
     Case "marker"

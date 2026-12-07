@@ -2,8 +2,8 @@
 // review, then opens the run again. It adds or removes one station marker in the station's sidecar and converts the
 // run again, so run.tdms shows the change. The LBA run folder is only read (DRS-REQ-014).
 //
-//   node tools/station-marker.mjs add --instant-ns=<ns> --label-hex=<hex> --run-folder <dir> --station-root <dir> --result <file>
-//   node tools/station-marker.mjs remove --id-hex=<hex> --run-folder <dir> --station-root <dir> --result <file>
+//   node tools/station-marker.mjs add --instant-ns=<ns> --label-hex=<hex> [--utc-offset=<+hh:mm>] --run-folder <dir> --station-root <dir> --result <file>
+//   node tools/station-marker.mjs remove --id-hex=<hex> [--utc-offset=<+hh:mm>] --run-folder <dir> --station-root <dir> --result <file>
 //
 // --instant-ns is the cursor in whole nanoseconds after the run's first frame. Text arrives as UTF-16 code units of
 // four hex digits each, so neither quoting nor a code page applies on the command line. The result file is UTF-16
@@ -11,6 +11,12 @@
 // message, one per line. Only ok exits 0. refused saved nothing; in-use and not-converted saved the change in the
 // sidecar, but run.tdms was not replaced. A label that DIAdem 2026 cannot read, such as one with an emoji, is refused by
 // addStationMarker with its reason.
+//
+// --utc-offset is the operator's UTC offset that the run's conversion used (run.tdms's utc_offset_source is operator,
+// ADR-0005): the review passes it so the run is converted again as before, and a run whose offset came from its DETT
+// pair, or that has none, gets none. It is checked (-12:00 to +14:00; a negative one is written --utc-offset=-05:00)
+// before any edit. A conversion that is still refused leaves the edit in the sidecar, which every conversion merges
+// (ADR-0008 decision 3), and run.tdms as it was: the step reports not-converted and says so.
 //
 // The sidecar's lock is held through the conversion and the publishing of run.tdms, so a step that started later
 // waits (up to TOOL_LOCK_TIMEOUT_MS) and its marker set is the one published. --result is checked before any edit:
@@ -26,11 +32,13 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { validInstant } from '../src/agent-contract.mjs';
 import { addStationMarker, ConvertRefusal, convertRun, isWithin, realpathOfExisting, removeStationMarker } from '../src/convert.mjs';
+import { parseUtcOffset } from '../src/text-exports.mjs';
 
 const OPTIONS = {
   'instant-ns': { type: 'string' },
   'label-hex': { type: 'string' },
   'id-hex': { type: 'string' },
+  'utc-offset': { type: 'string' },
   'run-folder': { type: 'string' },
   'station-root': { type: 'string' },
   result: { type: 'string' },
@@ -58,7 +66,15 @@ function request(args) {
   for (const name of ['run-folder', 'station-root', 'result']) {
     if (!values[name]) throw new Refusal(`give --${name}`);
   }
-  const base = { action, runDir: values['run-folder'], stationRoot: values['station-root'] };
+  let utcOffset;
+  if (values['utc-offset'] !== undefined) {
+    try {
+      utcOffset = parseUtcOffset(values['utc-offset']);
+    } catch (error) {
+      throw new Refusal(error.message);
+    }
+  }
+  const base = { action, runDir: values['run-folder'], stationRoot: values['station-root'], utcOffset };
   if (action === 'remove') {
     const id = decodeHex(values['id-hex'], 'id-hex');
     if (id === '') throw new Refusal('give the id of the station marker to remove');
@@ -86,13 +102,13 @@ export async function stationMarkerStep(args, { convertFs, markerFs, lockTimeout
   let saved = false;
   try {
     const wanted = request(args);
-    const { runDir, stationRoot } = wanted;
+    const { runDir, stationRoot, utcOffset } = wanted;
     const common = {
       runDir, stationRoot, lockTimeoutMs, ...(markerFs ? { fs: markerFs } : {}),
       whileLocked: async (edited) => {
         ({ marker } = edited);
         saved = true;
-        await convertRun({ runDir, stationRoot, ...(convertFs ? { fs: convertFs } : {}) });
+        await convertRun({ runDir, stationRoot, utcOffset, ...(convertFs ? { fs: convertFs } : {}) });
       },
     };
     if (wanted.action === 'add') {
@@ -111,7 +127,8 @@ export async function stationMarkerStep(args, { convertFs, markerFs, lockTimeout
     if (error?.runFileInUse) {
       return ['in-use', marker.id, `The station marker change was saved, but DIAdem still holds this run's run.tdms, so the review does not show it yet. ${REOPEN}.`];
     }
-    return ['not-converted', marker.id, `The station marker change was saved, but the run was not converted again: ${clause(error?.message)}. ${REOPEN}.`];
+    return ['not-converted', marker.id, `The station marker change was saved in the station's markers, but run.tdms was not updated: ` +
+      `${clause(error?.message)}. The change is kept for the run's next conversion. ${REOPEN}.`];
   }
 }
 

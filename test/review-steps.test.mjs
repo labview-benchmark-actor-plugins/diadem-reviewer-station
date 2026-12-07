@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { StubDriver } from '../src/agent-stub.mjs';
 import { convertRun, readStationMarkers, RUN_FILE, STATION_MARKERS_FILE, UNREADABLE_LABEL } from '../src/convert.mjs';
 import { placeholderPng, writeSyntheticRun } from '../src/synthetic-run.mjs';
-import { readTdms } from '../src/tdms-reader.mjs';
+import { readTdms, tdmsTimeToUnixNs } from '../src/tdms-reader.mjs';
 import { agentFixture, treeDigest } from './helpers/agent-fixture.mjs';
 import { stationMarkerStep } from '../tools/station-marker.mjs';
 
@@ -204,6 +204,48 @@ test('T-023 P4: a station marker step keeps the sidecar lock until its run.tdms 
     'the run.tdms published last holds the newer marker set');
 });
 
+test('T-023 P4: tools/station-marker.mjs converts a run again with the operator\'s UTC offset its conversion used', async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-station-marker-offset-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  // NI I/O Trace times of day at -05:00 and no DETT pair: only the operator's offset dates the calls (ADR-0005).
+  const run = await writeSyntheticRun(parent, { dett: false, iotrace: { format: 'xml', offsetMinutes: -300 } });
+  const stationRoot = join(parent, 'station');
+  const { tdmsPath } = await convertRun({ runDir: run.runDir, stationRoot, utcOffset: -300 });
+  const stationRunDir = dirname(tdmsPath);
+  const converted = await readFile(tdmsPath);
+  const before = await treeDigest(run.runDir);
+  const common = ['--run-folder', run.runDir, '--station-root', stationRoot, '--result', join(parent, 'unused.txt')];
+  const add = (label, ...extra) => stationMarkerStep(['add', '--instant-ns=100000000', `--label-hex=${hex(label)}`, ...extra, ...common]);
+
+  for (const given of ['-5', '05:00', '+05:60', '+14:01', '']) {
+    const [status, id, message] = await add('malformed', `--utc-offset=${given}`);
+    assert.deepEqual([status, id], ['refused', ''], given);
+    assert.match(message, /^The station marker was refused: --utc-offset ".*" must be \+hh:mm or -hh:mm, from -12:00 to \+14:00\. Nothing was saved\.$/, given);
+  }
+  assert.equal(await readStationMarkers(stationRunDir), null, 'a malformed --utc-offset is refused before any edit');
+  assert.deepEqual(await readFile(tdmsPath), converted);
+
+  // Without it the conversion is refused as before: the edit stays in the sidecar for the run's next conversion, and
+  // run.tdms stays as it was.
+  const [status, id, message] = await add('without');
+  assert.equal(status, 'not-converted');
+  assert.match(id, /^s-[0-9a-f-]{36}$/);
+  assert.match(message, new RegExp('^The station marker change was saved in the station\'s markers, but run\\.tdms was not updated: ' +
+    '.*has no UTC offset.*\\. The change is kept for the run\'s next conversion\\. Close DIAdem without saving'));
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label), ['without']);
+  assert.deepEqual(await readFile(tdmsPath), converted, 'run.tdms is not updated');
+
+  // With it, as the review passes it, the run is converted again with the same offset, and run.tdms holds both markers.
+  const [withStatus, , withMessage] = await add('with', '--utc-offset=-05:00');
+  assert.deepEqual([withStatus, withMessage], ['ok', '']);
+  const { properties, groups } = readTdms(await readFile(tdmsPath));
+  assert.deepEqual([properties.utc_offset_minutes, properties.utc_offset_source], [-300, 'operator']);
+  assert.deepEqual(groups.get('VisaCalls').channels.get('Time').values.map((time) => tdmsTimeToUnixNs(time) / 1000n),
+    run.visaCalls.map((call) => call.epochUs), 'the I/O Trace calls are dated with the same offset');
+  assert.deepEqual((await tdmsMarkers(stationRunDir)).filter((m) => m.kind === 'station-marker').map((m) => m.label), ['without', 'with']);
+  assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
+});
+
 // The exact double, so VBScript holds the value the converter wrote: (high * 2^26 + low) * 2^exponent.
 function token(value) {
   if (value === null) return 'N';
@@ -254,11 +296,14 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   const removeText = {
     'drs-review/marker-remove:s-fixture-station': 'Remove station marker (label not readable in DIAdem)',
     'drs-review/marker-remove:s-fixture-readable': `Remove station marker '${readableLabel}'`,
+    'drs-review/marker-remove:s-fixture-tied': 'Remove station marker \'tied\'',
   };
+  // Markers rows 2, 3 and 4 are at 0.2 s: the capture's middle marker and two station markers.
   const { run, args } = await agentFixture(parent, {
     stationMarkers: [
       { instantMs: 250, label: stationLabel, id: 's-fixture-station' },
       { instantMs: 200, label: readableLabel, id: 's-fixture-readable' },
+      { instantMs: 200, label: 'tied', id: 's-fixture-tied' },
     ],
   });
   const stationRunDir = join(args.stationRoot, basename(run.runDir));
@@ -342,13 +387,28 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   await dett('next', 26);
   await set(0.21);
   assert.equal(await dett('previous', 26), 5, 'a moved cursor starts the step from the cursor again');
+  // A step goes on from where it left the cursor only while the cursor stays there; the review's own move, which runs
+  // DrsCursorChanged, keeps it.
+  assert.deepEqual(column('Markers', 'Time_s').slice(0, 5), [0.1, 0.2, 0.2, 0.2, 0.25]);
+  const marker = (direction) => step(['marker', direction], { by: 'marker', direction });
+  await set(0.15);
+  assert.deepEqual([await marker('next'), await marker('next'), await marker('next')], [2, 3, 4], 'tied rows in row order');
+  await set(0.15);
+  assert.deepEqual([await marker('next'), await marker('next')], [2, 3]);
+  await set(0.5);
+  await set(0.2);
+  assert.equal(await marker('next'), 5, 'moved away and back: the first marker after 0.2 s, not row 4');
+  await marker('previous');
+  await set(0.5);
+  await set(0.25);
+  assert.equal(await marker('previous'), 4, 'moved away and back: the last marker before 0.25 s');
   for (const x of [0.16, 0.24, 0.45, 0.62, 0.6, 0.7, 2]) await set(x);
 
   // The context menu: free IDs from 22000 down, and Remove for a station marker at the cursor.
   await set(0.25);
   ops.push({ line: ['X', 'menu'], menu: [...MENU, `marker-remove:s-fixture-station`], ...at() });
   await set(0.2);
-  ops.push({ line: ['X', 'menu'], menu: [...MENU, 'marker-remove:s-fixture-readable'], ...at() });
+  ops.push({ line: ['X', 'menu'], menu: [...MENU, 'marker-remove:s-fixture-readable', 'marker-remove:s-fixture-tied'], ...at() });
   await set(0.21);
   ops.push({ line: ['X', 'menu'], menu: MENU, ...at() });
   await set(-0.1);
@@ -426,7 +486,24 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     const menus = runScript([...edited, ['X', 'set', token(0.25)], ['X', 'menu'], ['X', 'set', token(0.2)], ['X', 'menu']], env).slice(1);
     assert.deepEqual(menus.map(([, , status]) => status), ['ok', 'ok', 'ok', 'ok'], name);
     assert.deepEqual(tags(menus[1][3]), MENU.map((tag) => `drs-review/${tag}`), `${name}: no Remove entry at 250 ms`);
-    assert.deepEqual(tags(menus[3][3]), [...MENU, 'marker-remove:s-fixture-readable'].map((tag) => `drs-review/${tag}`), `${name}: at 200 ms`);
+    assert.deepEqual(tags(menus[3][3]), [...MENU, 'marker-remove:s-fixture-readable', 'marker-remove:s-fixture-tied']
+      .map((tag) => `drs-review/${tag}`), `${name}: at 200 ms`);
+  }
+
+  // A run converted with the operator's UTC offset is converted again with it: the review passes the offset its run.tdms
+  // records. Node.js is kept from running (nodefail), so nothing is written.
+  const withOffset = (source, minutes) => lines.map((line) => (line[0] !== 'P' ? line
+    : line[1] === hex('utc_offset_source') ? ['P', line[1], token(source)]
+      : line[1] === hex('utc_offset_minutes') ? ['P', line[1], token(minutes)] : line));
+  for (const [source, minutes, log, error] of [
+    ['operator', -300, 'undo;node --utc-offset=-05:00;open', /gave no result/],
+    ['operator', 330, 'undo;node --utc-offset=+05:30;open', /gave no result/],
+    ['dett-pair', 120, 'undo;node;open', /gave no result/],
+    ['operator', 2.5, '', /^This run's recorded UTC offset is not a whole number of minutes from -12:00 to \+14:00, .*Nothing was saved\.$/],
+  ]) {
+    const [, outcome] = runScript([...withOffset(source, minutes), ['X', 'nodefail', 'on'], ['X', 'add', hex('offset')]], env).slice(1);
+    assert.deepEqual([outcome[2], unhex(outcome[6])], ['error', log], `${source} ${minutes}`);
+    assert.match(unhex(outcome[3]), error, `${source} ${minutes}`);
   }
 
   const output = runScript([...lines, ...ops.map((op) => op.line)], env);
@@ -564,9 +641,9 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   assert.ok(nearestLines >= 2, 'the fixture exercises the nearest written frame line');
 
   assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => [m.label, m.instantMs]),
-    [[readableLabel, 200], [addedLabel, 250]]);
+    [[readableLabel, 200], ['tied', 200], [addedLabel, 250]]);
   assert.deepEqual((await tdmsMarkers(stationRunDir)).filter((m) => m.kind === 'station-marker').map((m) => [m.label, m.instantS]),
-    [[readableLabel, 0.2], [addedLabel, 0.25]]);
+    [[readableLabel, 0.2], ['tied', 0.2], [addedLabel, 0.25]]);
   assert.deepEqual(await readdir(temp), [], 'every result file is removed');
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
 });

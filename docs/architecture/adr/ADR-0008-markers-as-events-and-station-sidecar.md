@@ -55,7 +55,12 @@ a list of start and end positions
    `markers.station.json` in the station's run folder, with kind
    `station-marker`, `instantMs` on LBA's axis, a label of at most 80
    characters, and `createdAt`. The converter merges it into `Markers` on every
-   conversion. The station never writes `capture.json`.
+   conversion. The station never writes `capture.json`. The review's station
+   marker step (`tools/station-marker.mjs`) converts the run again after an
+   edit, with `--utc-offset` set to the operator's offset that `run.tdms`
+   records when its conversion used one (ADR-0005). If that conversion is
+   refused, the edit stays in the sidecar for the run's next conversion, the
+   step reports `not-converted`, and `run.tdms` is unchanged.
 4. **Events.** The layout script offers searches over the shared time base:
    markers by kind or label text, and windows around a marker in which DETT
    events, VISA calls or curves meet a condition. Results become status

@@ -112,13 +112,17 @@ later, as CI runs.
   `openat` with `O_NOFOLLOW`) fixes both;
   [DRS#22](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/22) tracks it.
 - `tools/station-marker.mjs` is the review's station marker step (P4): `add --instant-ns=<ns> --label-hex=<hex>` or
-  `remove --id-hex=<hex>`, with `--run-folder`, `--station-root` and `--result <file>`. Text arrives as UTF-16 code
-  units in hex, so no quoting or code page applies. It adds or removes one station marker with `addStationMarker` or
-  `removeStationMarker` and converts the run again. It keeps the sidecar's lock until the new `run.tdms` is
+  `remove --id-hex=<hex>`, with `--run-folder`, `--station-root`, `--result <file>` and, for a run converted with
+  the operator's UTC offset, `--utc-offset=<+hh:mm>`. Text arrives as UTF-16 code units in hex, so no quoting or code
+  page applies. It adds or removes one station marker with `addStationMarker` or `removeStationMarker` and converts the
+  run again, with `--utc-offset` if given; the review passes the offset that `run.tdms` records when its
+  `utc_offset_source` is `operator`, and nothing otherwise. A malformed `--utc-offset` is refused before any edit. It
+  keeps the sidecar's lock until the new `run.tdms` is
   published, so a second step on the same run waits for it (up to 30 s, then `busy`) and the later marker set is the
   one published. Its result file, outside the run folder, holds the status (`ok`, `refused`, `in-use`,
   `not-converted` or `failed`), the marker id and a message; only `ok` exits 0. `refused` and `failed` saved nothing;
-  `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`. `--result` is checked before any
+  `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`: the message says so, and the change
+  is kept for the run's next conversion, which merges the sidecar. `--result` is checked before any
   edit, and the step exits 2 with the reason on stderr and writes nothing when it is in the run folder (as given, or
   once links on its path are resolved), in a folder that does not exist, or is itself a link or a folder. The result
   is written as a new file renamed over that name, so it never writes through a link.
@@ -217,11 +221,14 @@ its text box and every chart follow (DRS-REQ-023, [ADR-0019](docs/architecture/a
   median written interval (E3); exactly twice is not a gap.
 - **Previous** and **Next DETT event of a type or VI...**, and **Previous** and **Next VISA call slower than...** (E2).
   DIAdem asks for the type number and the VI (empty matches any; it offers those of the first DETT event at the
-  shown frame), or for the duration in seconds. Repeating a step visits events at one instant in row order.
+  shown frame), or for the duration in seconds.
 - **Add station marker at cursor...**, with a plain-text label of at most 80 characters, and **Remove station marker
   '&lt;label&gt;'** for a station marker at the cursor (P4).
 
-At a boundary, or with no match, the cursor stays and the text box says so. Besides the frame, the text box shows
+At a boundary, or with no match, the cursor stays and the text box says so. Repeating a marker, gap, DETT or VISA
+step visits rows at one instant in row order while the cursor stays where the step left it; once the cursor moves,
+even away and back to the same instant, the next step starts strictly after (or before) the cursor. Besides the frame,
+the text box shows
 the written frame nearest the cursor and its distance (P5), and the shown frame's interval and whether it is a gap,
 with the DETT events and NI I/O Trace calls from it up to the next written frame: their counts, the first VI and
 the first call (E1). A trace that the run does not hold is named as absent, not counted as 0. DIAdem 2026 does not
@@ -240,7 +247,8 @@ Portal holds just the review: the same groups and the same channels in each, in 
 and the same root properties and values as when the review opened. Otherwise, or when DRS cannot read one of those
 names or values, nothing is saved and nothing is removed, and DIAdem shows the reason. Values inside the review's
 channels are not compared: they are DRS's data, which the reopen loads again from `run.tdms`, so keep your own data
-in channels and groups of your own, in another review session. Node.js 24 or later on DIAdem's `PATH` is a precondition:
+in channels and groups of your own, in another review session. A run converted with the operator's UTC offset
+(`--utc-offset`) is converted again with the offset its `run.tdms` records. Node.js 24 or later on DIAdem's `PATH` is a precondition:
 if DIAdem cannot start it, nothing is saved, the review opens again and DIAdem shows the reason. A refused change,
 such as a longer label, a label with a character that DIAdem 2026 cannot read (use plain text) or an unknown id,
 leaves the sidecar as it was and the review open, and DIAdem shows the reason.
