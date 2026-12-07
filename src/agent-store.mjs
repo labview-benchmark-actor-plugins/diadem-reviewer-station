@@ -9,6 +9,8 @@ import {
 import { AgentError } from './agent-contract.mjs';
 
 // A report refusal with its code, keeping the original error as its message and cause.
+const pathGone = (error) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+
 function reportError(code, error) {
   if (error instanceof AgentError && error.code === code) return error;
   const refusal = new AgentError(code, String(error?.message ?? code));
@@ -131,12 +133,19 @@ export class AgentStore {
     if (!(await stat(path)).isDirectory()) throw new AgentError('unsafe-path');
   }
 
+  // The path must still name the handle's file: a file or folder replaced, or renamed or removed without a replacement
+  // (ENOENT, ENOTDIR), is unsafe-path alike.
   async checkHandle(path, handle) {
     await this.guard(path);
     const info = await handle.stat({ bigint: true });
-    if (!info.isFile() || info.nlink !== 1n || !sameFile(info, await lstat(path, { bigint: true }))) {
-      throw new AgentError('unsafe-path');
+    let named;
+    try {
+      named = await lstat(path, { bigint: true });
+    } catch (error) {
+      if (pathGone(error)) throw new AgentError('unsafe-path');
+      throw error;
     }
+    if (!info.isFile() || info.nlink !== 1n || !sameFile(info, named)) throw new AgentError('unsafe-path');
   }
 
   async readReveal() {
@@ -209,7 +218,9 @@ export class AgentStore {
   // Stub evidence under the names diadem/report.vbs gives its PDFs (DrsReportFreeName): stub-<base>.json, else
   // stub-<base>-2.json to stub-<base>-99.json, the first name no file or folder has; an existing file is never replaced.
   // Refusals use the REPORT codes: an unsafe or unavailable reports folder, or a report file that changed while it
-  // was written, is report-target; a name taken meanwhile is report-exists; a failed write is report-failed.
+  // was written, is report-target; a name taken meanwhile is report-exists; a failed write is report-failed. On a refusal
+  // only the file at the report's path with the report's identity is removed: a report file or folder renamed away
+  // meanwhile is left as it is, and nothing at the path is nothing to clean up, not a cleanup failure.
   async writeStubReport(kind, { base, markers, pages, ...metadata }) {
     const reveal = this.reveal;
     const reports = join(this.stationRunDir, 'reports');
@@ -277,7 +288,7 @@ export class AgentStore {
         await this.guard(path);
         if (sameFile(identity, await lstat(path, { bigint: true }))) await rm(path);
       } catch (cleanupError) {
-        failures.push(cleanupError);
+        if (!pathGone(cleanupError)) failures.push(cleanupError);
       }
       const code = !(error instanceof AgentError) ? 'report-failed' : error.code === 'unsafe-path' ? 'report-target' : error.code;
       if (failures.length > 1) {

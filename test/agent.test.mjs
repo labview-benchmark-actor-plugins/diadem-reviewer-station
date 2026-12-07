@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { link, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { Agent } from '../src/agent.mjs';
 import { AgentStore, LOG_FILE, REVEAL_FILE, SALT_FILE } from '../src/agent-store.mjs';
@@ -483,7 +483,8 @@ test('T-023 E7: large clips stream every redacted page and trace within a bounde
 });
 
 test('T-023 E7: streamed report failures are awaited, explicit and clean up only the owned file', async (t) => {
-  for (const stage of ['write', 'close', 'cleanup', 'replacement']) await t.test(stage, async () => {
+  const renamed = (stage) => stage === 'renamed-file' || stage === 'renamed-folder';
+  for (const stage of ['write', 'close', 'cleanup', 'replacement', 'renamed-file', 'renamed-folder']) await t.test(stage, async (st) => {
     const f = await fixture();
     let pagesBuilt = 0;
     let reporting = false;
@@ -526,7 +527,18 @@ test('T-023 E7: streamed report failures are awaited, explicit and clean up only
             await new Promise((resolve) => setImmediate(resolve));
             assert.equal(pagesBuilt, before, 'page production must wait for I/O');
             await write(...args);
-            if (stage !== 'close' && /"state"\s*:/.test(String(args[0]))) {
+            if (renamed(stage) && !this.renamedTo && /"state"\s*:/.test(String(args[0]))) {
+              // Renamed away with nothing put in its place, and every write succeeds.
+              const [from, to] = stage === 'renamed-file' ? [path, `${path}.renamed`]
+                : [join(this.stationRunDir, 'reports'), join(this.stationRunDir, 'reports.renamed')];
+              try {
+                await rename(from, to);
+                this.renamedTo = stage === 'renamed-file' ? to : join(to, basename(path));
+              } catch (error) {
+                if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+                this.renameRefused = error.code;
+              }
+            } else if (!renamed(stage) && stage !== 'close' && /"state"\s*:/.test(String(args[0]))) {
               if (stage === 'cleanup') this.failCleanup = true;
               if (stage === 'replacement') {
                 await close();
@@ -547,17 +559,32 @@ test('T-023 E7: streamed report failures are awaited, explicit and clean up only
     reporting = true;
     const failed = await agent.execute(request('report.clip', { fromMarkerId: 'fixture-start', toMarkerId: 'fixture-end' }));
     reporting = false;
+    if (agent.store.renameRefused) {
+      st.skip(`Windows refuses (${agent.store.renameRefused}) to rename a folder that holds an open file; this stage runs on Linux`);
+      return;
+    }
     assert.equal(failed.exitCode, 1);
     assert.equal(failed.logged, true);
     assert.equal(failed.redacted, true);
     assert.ok(validResult(failed));
-    assert.equal(failed.data.code, 'report-failed', 'a failed report write is B1\'s report-failed');
+    if (renamed(stage)) {
+      assert.equal(failed.data.code, 'report-target', 'a report renamed away is B1\'s report-target');
+      assert.ok(!(agent.store.reportError instanceof AggregateError), 'nothing at the path is not a cleanup failure');
+    } else assert.equal(failed.data.code, 'report-failed', 'a failed report write is B1\'s report-failed');
     assert.match(failed.data.detail, /^h:[a-f0-9]{12}$/);
     assert.equal(Object.hasOwn(failed.data, 'path'), false);
     assert.equal(Object.hasOwn(failed.data, 'pageCount'), false);
-    assert.equal(pagesBuilt, stage === 'close' ? 4 : 1);
-    const files = await readdir(join(f.converted.stationRunDir, 'reports'));
-    if (stage === 'replacement') {
+    assert.equal(pagesBuilt, stage === 'close' || renamed(stage) ? 4 : 1);
+    if (renamed(stage)) {
+      assert.equal(JSON.parse(await readFile(agent.store.renamedTo, 'utf8')).pages.length, 4, 'the renamed file is left as written');
+      const reports = join(f.converted.stationRunDir, 'reports');
+      if (stage === 'renamed-file') assert.deepEqual(await readdir(reports), [basename(agent.store.renamedTo)]);
+      else await assert.rejects(readdir(reports), { code: 'ENOENT' });
+    }
+    const files = renamed(stage) ? [] : await readdir(join(f.converted.stationRunDir, 'reports'));
+    if (renamed(stage)) {
+      // Checked above.
+    } else if (stage === 'replacement') {
       assert.equal(files.length, 2, 'do not delete a replacement file or chase the moved original');
       assert.equal(await readFile(reportPath, 'utf8'), 'invented foreign report');
     } else if (stage === 'cleanup') {
