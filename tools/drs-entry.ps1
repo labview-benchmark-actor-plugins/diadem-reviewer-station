@@ -1,6 +1,7 @@
-# Shared by the station's LBA entries, tools/open-review.ps1 and tools/open-requirements.ps1 (#63): the exit codes,
-# the one line of cause, the Node.js step (tools/drs-entry.mjs) and the live route to DIAdem: DIAdem.ToCommand and
-# ScriptStart of diadem/launch.vbs (DRS-REQ-015). Dot-source it from an entry script; it is not a command.
+# Shared by the station's LBA entries, tools/open-review.ps1 and tools/open-requirements.ps1 (#63), and
+# tools/check-traces.ps1 (DRS-REQ-024): the exit codes, the one line of cause, the Node.js step
+# (tools/drs-entry.mjs) and the live route to DIAdem: DIAdem.ToCommand and ScriptStart of diadem/launch.vbs
+# (DRS-REQ-015). Dot-source it from an entry script; it is not a command.
 #
 # The exit codes are documented in tools/open-review.ps1 and under DRS-REQ-018 in docs/requirements/srs.md.
 # A failure writes one line "<cause>. <fix hint>" to stderr and nothing to stdout.
@@ -44,11 +45,13 @@ function Get-DrsFailure([Exception] $Exception) {
 }
 
 # Runs the entry's body and ends the process: exit 0 with exactly $Success on stdout, or the failure's code with its
-# one line on stderr. Pipeline output of the body is discarded, so nothing else reaches stdout.
-function Invoke-DrsEntry([scriptblock] $Body, [string] $Success) {
+# one line on stderr. Pipeline output of the body is discarded, so nothing else reaches stdout. With
+# -SuccessFromBody the success line is the body's last output instead (tools/check-traces.ps1 prints its result).
+function Invoke-DrsEntry([scriptblock] $Body, [string] $Success, [switch] $SuccessFromBody) {
     $code = $DrsExit.Opened
     try {
-        $null = & $Body
+        $output = @(& $Body)
+        if ($SuccessFromBody) { $Success = if ($output.Count -gt 0) { [string] $output[-1] } else { '' } }
     } catch {
         $known = Get-DrsFailure $_.Exception
         if ($null -ne $known) {
@@ -99,8 +102,9 @@ function Assert-Drs64BitHost {
     }
 }
 
-# Runs tools/drs-entry.mjs with one JSON request and returns its result; a refusal becomes the entry's failure.
-function Invoke-DrsNode([hashtable] $Request) {
+# Runs tools/drs-entry.mjs with one JSON request and returns its result; a refusal becomes the entry's failure. With
+# -Raw it returns the result's JSON line as Node.js wrote it.
+function Invoke-DrsNode([hashtable] $Request, [switch] $Raw) {
     $node = Get-Command -Name node -CommandType Application -ErrorAction SilentlyContinue |
         Where-Object { $_.Extension -eq '.exe' -or $_.Extension -eq '' } | Select-Object -First 1
     if ($null -eq $node) { Stop-DrsEntry $DrsExit.Station 'Node.js is not on PATH. Install Node.js 24 or later and retry.' }
@@ -134,6 +138,7 @@ function Invoke-DrsNode([hashtable] $Request) {
         Stop-DrsEntry $DrsExit.Station (Join-DrsCause "The station's Node.js step failed" $detail 'Check Node.js 24 or later on PATH and reinstall the pinned station release.')
     }
     if ([int] $result.code -ne 0) { Stop-DrsEntry ([int] $result.code) ([string] $result.message) }
+    if ($Raw) { return $output.Trim() }
     return $result
 }
 

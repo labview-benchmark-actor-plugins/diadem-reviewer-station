@@ -8,6 +8,15 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- A trace check before DIAdem (#73, DRS-REQ-024): `tools/check-traces.ps1`
+  checks a run's DETT and NI I/O Trace files and their timing against the
+  capture, with the trace reading that conversion uses, and prints one
+  `drs-trace-check@1` result of aggregates only, with the verdict `pass`, `warn`
+  or `fail` and a fix for each finding. It only reads the run folder and never
+  contacts DIAdem. ADR-0014, amendment 1, records its 2 s tolerance. An I/O
+  Trace export of exactly 1000 calls, NI I/O Trace's default Call history depth
+  (NI I/O Trace help, Capture Options), that starts more than 2 s after the
+  capture warns that its earlier calls were probably dropped.
 - A release gate for the native approval checks A5 and A6 (DRS-REQ-025, ADR-0022, #49). On the DIAdem laptop,
   `tools/native-evidence.mjs` compares the received VIEW and REPORT state with the approved state, and the received
   screenshots with the operator-approved images, all kept outside the repository. It posts only the verdicts and
