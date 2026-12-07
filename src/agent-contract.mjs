@@ -54,6 +54,13 @@ const CAUSES = Object.freeze({
   'log-failed': 'local command logging failed; command may have completed; inspect station state before retrying',
   'io-failed': 'local I/O failed; check station permissions and required files before retrying',
   'driver-failed': 'driver failed; inspect station state before retrying',
+  'diadem-unavailable': 'no 64-bit DIAdem automation on this host; use the stub driver or a licensed DIAdem 2026 station',
+  'diadem-busy': 'DIAdem session not usable; close other DIAdem instances, data or launches, then retry',
+  'diadem-failed': 'DIAdem automation failed; see the DIAdem window, inspect station state before retrying',
+  'not-review-layout': "DIAdem does not show this run's DRS Review; activate its sheet or open the run again",
+  'diadem-mismatch': "DIAdem's cursor or E1 state disagrees with run.tdms; close DIAdem without saving and open the run again",
+  'review-stale': 'station markers changed outside the open review; close DIAdem without saving and open the run again',
+  'report-unavailable': 'DIAdem REPORT output is not wired in this driver yet; no report was written',
 });
 
 export function errorCause(error) {

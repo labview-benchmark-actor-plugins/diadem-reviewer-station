@@ -9,8 +9,8 @@ and Vibration Toolkit.
 [#1](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/1); the converter reads DETT
 `.det` traces (#10), converts a run folder to `run.tdms` (#11), joins the DETT `.txt` export and reads the NI I/O
 Trace exports (#12), merges the station markers into `Markers` (#13) and writes the `Uniform` waveforms (#14).
-The Node-only E7 agent contract (#44) adds CLI/stdio MCP control over a converted-fixture stub;
-this is not a DIAdem driver or laptop acceptance result.
+The E7 agent contract (#44) adds CLI/stdio MCP control over a converted-fixture stub by default, and a
+DIAdem driver (`--driver=diadem`, #55) that drives the open DRS Review; neither is a laptop acceptance result.
 
 ## Local agent (E7)
 
@@ -18,8 +18,11 @@ this is not a DIAdem driver or laptop acceptance result.
 exposes exactly the same eight commands as local stdio MCP tools, with no network listener.
 Both default to salted-HMAC redaction, an operator-controlled per-run reveal file, and local
 arguments/exit-code/latency logs under `<stationRoot>\run-<uuid>\agent\`.
-The stub reads existing FC-INDEX `run.tdms`, writes only station markers and explicitly
+The stub (the default) reads existing FC-INDEX `run.tdms`, writes only station markers and explicitly
 non-rendered JSON report evidence, and never opens DIAdem or writes the input capture.
+`--driver=diadem` (with or without `--mcp`) drives the licensed DIAdem 2026's DRS Review on the station
+through `tools\open-review.ps1` and the review's own commands; without DIAdem it fails with `diadem-unavailable`,
+never falling back to the stub, and its report commands answer `report-unavailable` until the REPORT slice is wired.
 See the [command/schema/driver contract](docs/agent-api.md), including the exact A7 baseline
 addition and FC-LAYOUT handoff. No runtime dependencies or compilation step are added.
 

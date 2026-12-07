@@ -8,6 +8,15 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- The E7 agent's DIAdem driver (FC-LAYOUT slice C, DRS-REQ-023, #55): `drs-agent --driver=diadem` and
+  `drs-agent --mcp --driver=diadem` drive the open DRS Review on the licensed DIAdem 2026 (the stub stays the
+  default). `open` (with P6, at an instant or a marker), `cursor.set`, `cursor.step` (frame, marker, DETT event,
+  VISA call, gap), `state`, `marker.add` and `marker.remove` run the review's own commands through the approved
+  route (`tools/open-review.ps1`; a new long-lived `tools/diadem-agent.ps1` child with `diadem/agent-bridge.vbs`;
+  `DrsSetCursor` added to `diadem/review.vbs`), and every result is checked against `run.tdms` at DIAdem's own
+  cursor. New error codes `diadem-unavailable`, `diadem-busy`, `diadem-failed`, `not-review-layout`,
+  `diadem-mismatch` and `review-stale`; `report.cursor` and `report.clip` fail with `report-unavailable` until the
+  REPORT slice is wired. Without DIAdem the driver fails explicitly and never falls back to the stub.
 - Frame correlator commands in the DIAdem review (DRS-REQ-023, ADR-0019, #55), all on the one crosshair cursor: the
   review sheet's context menu steps to the first, previous, next and last written frame (P2), the previous or next
   marker, gap (E3), DETT event of a type or VI, or VISA call slower than a duration (E2), and adds or removes a station

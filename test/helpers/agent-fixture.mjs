@@ -38,14 +38,16 @@ export async function agentFixture(parent, { stationMarkers = [] } = {}) {
     }));
     await writeFile(join(stationRunDir, STATION_MARKERS_FILE), `${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers }, null, 2)}\n`);
   }
-  const converted = await convertRun({
+  // reconvert converts the run again from the same invented traces, as tools/station-marker.mjs does after an edit.
+  const reconvert = () => convertRun({
     runDir: run.runDir, stationRoot, dett: injectedDettSource(dett), visa: injectedVisaSource(visa),
   });
+  const converted = await reconvert();
   await writeFile(join(stationRoot, SALT_FILE), TEST_SALT);
   let marker = 0;
   const agent = new Agent({ driverFactory: () => new StubDriver({ markerId: () => `invented-station-${++marker}` }) });
   const args = { runDir: run.runDir, stationRoot };
-  return { run, converted, args, agent };
+  return { run, converted, args, agent, reconvert };
 }
 
 export async function treeDigest(directory) {

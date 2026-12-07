@@ -1,10 +1,11 @@
 # Local correlator agent API (E7)
 
-FC-AGENT-API (#44), ADR-0019 decision 5, DRS-REQ-023. This increment is **Node-only**.
-The default driver reads an already converted `run.tdms`; it does not launch DIAdem,
+FC-AGENT-API (#44), ADR-0019 decision 5, DRS-REQ-023.
+The default driver (stub) is **Node-only**: it reads an already converted `run.tdms`; it does not launch DIAdem,
 open a picture, interact with applications, listen on a socket, or make a rendered NI REPORT.
-Successful commands say `evidence: "stub"` and explicitly deny DIAdem acceptance.
-The DIAdem driver, real-run acceptance and E6 display latency remain laptop work.
+Its successful commands say `evidence: "stub"` and explicitly deny DIAdem acceptance.
+`--driver=diadem` selects the [DIAdem driver](#diadem-driver-fc-layout-55), which drives the open DRS Review
+on a licensed DIAdem 2026 station. Its REPORT commands, real-run acceptance (FC-AT) and E4 remain pending (#55).
 
 ## Transport and schema
 
@@ -29,6 +30,8 @@ Node 24 or later; no runtime dependencies or build step.
   returns process exit code 1 rather than leaving a CLI/MCP caller waiting.
   The diagnostic is fixed and contains no exception, stack or private data;
   if stderr has also failed, the nonzero exit remains the failure signal.
+- `--driver=stub` (the default) or `--driver=diadem`, with or without `--mcp`, selects the driver for the whole
+  process. Any other argument, or a repeated one, is a usage error (exit 2).
 - `--help` is transport help, not a command. There is **no** reveal argument, tool, or environment switch.
 
 CLI request example (substitute an operator-approved run and a separate station root):
@@ -218,6 +221,57 @@ transports. The shared agent owns schema validation, redaction, per-run reveal a
 A real driver must preserve the causal/tie, station-marker and cursor-preserving report
 semantics and use the approved DIAdem automation route. Laptop acceptance remains separate.
 
+## DIAdem driver (FC-LAYOUT, #55)
+
+[src/agent-diadem-driver.mjs](../src/agent-diadem-driver.mjs) implements the interface above with
+`evidence: "diadem"`; `drs-agent --driver=diadem` and `drs-agent --mcp --driver=diadem` select it.
+Run it from the station's checkout, on the Windows station with the licensed DIAdem 2026 (ADR-0009). Success says
+`done (DIAdem driver; acceptance is separate)`: a driver result is not an FC-AT verdict.
+
+- **Route (DRS-REQ-018).** `open` with no DRS Review in DIAdem runs `tools\open-review.ps1 -RunFolder <run>
+  -StationRoot <root>`, the production entry: it converts the run, opens the review and holds the launch mutex.
+  Its exit codes become `diadem-failed` (1 station, 8 layout not confirmed), `bad-run-folder` (2 not a local
+  folder, 4 not a convertible finished run), `root-in-run` (3), `diadem-unavailable` (5, 6) and `diadem-busy`
+  (7, including a DIAdem whose Data Portal is not empty). Every other call goes to one long-lived
+  `tools\diadem-agent.ps1` child: 64-bit PowerShell, `DIAdem.ToCommand` through `tools\drs-entry.ps1`, and
+  `ScriptStart` of `diadem\agent-bridge.vbs`, which runs the open review's own user commands
+  (`DrsSetCursor`, `DrsStepFrame`, `DrsStepMarker`, `DrsStepGap`, `DrsStepDett`, `DrsStepVisa`,
+  `DrsAddStationMarker`, `DrsRemoveStationMarker`). The child holds the launch mutex for each call, never starts
+  DIAdem (no DIAdem is `absent`), refuses more than one DIAdem or a locked interface with `diadem-busy`, and never
+  saves or closes anything. Text crosses as UTF-16 hex and instants as their IEEE 754 bits, so values are exact.
+- **What it checks.** After every command the bridge reads what VIEW shows: the review's `run.tdms`, the caption's
+  shown row, that the caption finished at the cursor, the picture's file name, each group's row count, and the
+  FC-INDEX counts and first rows at the shown frame. The driver checks them against `run.tdms` as DIAdem loaded it
+  and returns that file's state at DIAdem's own cursor; a disagreement is `diadem-mismatch`, never repaired.
+  A step's row must be in its group, at the cursor, match its filter and lie in its direction; a boundary
+  (`step-boundary`) leaves the cursor where it was. A DETT `vi` selector is resolved to the run's raw VI first; one
+  that names no VI of the run is a boundary without calling DIAdem.
+- **Opening.** An open review of the same run is reused; one of another run, or a sheet other than the DRS
+  Review, is `not-review-layout`, as is any later command once DIAdem no longer shows the run's review.
+  Without `instantS` or `markerId`, `open` keeps **DIAdem's cursor** (the stub starts at 0). P6: with one of them
+  the cursor is set there and must read back exactly.
+- **Station markers (ADR-0008).** `marker.add` and `marker.remove` run the review's own edit, which writes only
+  the station sidecar through `tools\station-marker.mjs`, converts the run again and reopens the review at the
+  cursor. Labels DIAdem cannot read are refused (`label-unreadable`) and ids that are not one station marker
+  (`station-marker-not-found`) before DIAdem is called. Every command first checks that the sidecar's station
+  markers are the ones of the `run.tdms` that DIAdem shows; a sidecar changed outside the review is
+  `review-stale`. Capture and DETT markers are read-only. The run folder is never written.
+- **REPORT.** `report.cursor` and `report.clip` fail with `report-unavailable` (exit 1) and write nothing until the
+  REPORT functions of slice B1 (E5, P7) are wired into this driver (#55). The stub report is never used for them.
+- **No fallback.** Off Windows, without a registered 64-bit `DIAdem.ToCommand`, or where PowerShell cannot start,
+  every command fails with `diadem-unavailable`; the stub is never used instead. The driver prints and logs
+  nothing; the shared agent audits each command as for the stub.
+
+| Code | Cause |
+| --- | --- |
+| `diadem-unavailable` | no 64-bit DIAdem automation on this host |
+| `diadem-busy` | another DIAdem, a launch in progress or a locked interface |
+| `diadem-failed` | the automation or a review command failed; see the DIAdem window |
+| `not-review-layout` | DIAdem does not show this run's DRS Review |
+| `diadem-mismatch` | VIEW's cursor, picture or E1 counts disagree with `run.tdms` |
+| `review-stale` | the station sidecar changed outside the open review |
+| `report-unavailable` | REPORT output not wired yet (interim, until B1) |
+
 ## Host-free validation and baseline addition
 
 `test/agent.test.mjs` checks known answers, RFC 4231 HMAC output, privacy including errors,
@@ -229,6 +283,13 @@ Regressions also check lazy page protection, awaited writes, write/close failure
 ownership-safe cleanup when a report path has been replaced.
 `test/agent-stdio.test.mjs` checks real Node CLI/MCP subprocesses, protocol-only stdout,
 same-command parity, malformed/oversized input and transport failures.
+`test/agent-diadem-driver.test.mjs` runs the DIAdem driver against a scripted fake of the automation route that
+records every call: P6, every step kind and direction against the stub's answers, station marker edits in the
+sidecar only, refusals (no DIAdem, automation failure, another sheet or run, mismatch, stale sidecar, unknown id,
+unreadable label, reports), the PowerShell child protocol and `--driver` selection, with unchanged run folder bytes.
+On Windows, `test/review-steps.test.mjs` also runs `diadem/agent-bridge.vbs` on the VBScript stand-ins of
+`test/review-steps.wsf`: every step kind lands where the stub's does, the readout matches run.tdms, and each refusal
+carries its agent error code.
 Only the existing synthetic generator is used; no operator/customer captures are read.
 
 **Exact A7 addition:** `test/approvals/agent-stub-transcript.approved.json`, produced by

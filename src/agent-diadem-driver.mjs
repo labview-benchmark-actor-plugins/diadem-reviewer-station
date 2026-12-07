@@ -1,0 +1,319 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readStationMarkers, RUN_FILE, STATION_MARKER_KIND } from './convert.mjs';
+import { AgentError } from './agent-contract.mjs';
+import { StubDriver } from './agent-stub.mjs';
+import { tdmsTimeToUnixNs } from './tdms-reader.mjs';
+
+const TOOLS = fileURLToPath(new URL('../tools/', import.meta.url));
+const POWERSHELL_ARGS = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File'];
+const AUTOMATION_CODES = new Set(['diadem-unavailable', 'diadem-busy', 'diadem-failed', 'not-review-layout']);
+// tools/open-review.ps1's exit codes (DRS-REQ-018) as agent error codes.
+export const OPEN_REVIEW_CODES = Object.freeze({
+  1: 'diadem-failed', 2: 'bad-run-folder', 3: 'root-in-run', 4: 'bad-run-folder',
+  5: 'diadem-unavailable', 6: 'diadem-unavailable', 7: 'diadem-busy', 8: 'diadem-failed',
+});
+const READOUT = ['tdms', 'shownRow', 'captionDone', 'image', 'frameRows', 'markerRows', 'dettRows', 'visaRows',
+  'dettCount', 'visaCount', 'markerCount', 'firstDettRow', 'firstVisaRow', 'firstMarkerRow'];
+const STEP_GROUPS = { frame: 'Frames', gap: 'Frames', marker: 'Markers', dett: 'DettEvents', visa: 'VisaCalls' };
+
+export const hex = (text) => Array.from(String(text), (unit) => unit.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')).join('');
+export const unhex = (text) => String.fromCharCode(...(String(text).match(/[0-9A-Fa-f]{4}/g) ?? []).map((unit) => Number.parseInt(unit, 16)));
+export function bits(value) {
+  const buffer = Buffer.alloc(8);
+  buffer.writeDoubleBE(value);
+  return buffer.toString('hex');
+}
+export function fromBits(text) {
+  if (typeof text !== 'string' || !/^[0-9a-f]{16}$/.test(text)) return null;
+  return Buffer.from(text, 'hex').readDoubleBE();
+}
+
+/**
+ * The approved automation route (DRS-REQ-018) as a transport: tools/open-review.ps1 opens a run, and one long-lived
+ * tools/diadem-agent.ps1 child runs diadem/agent-bridge.vbs in the open review for every other call. Off Windows, or
+ * where PowerShell cannot start, every call fails with diadem-unavailable; nothing falls back to the stub. The child's
+ * stderr is discarded and it is never left keeping Node.js alive while idle.
+ */
+export class DiademAutomation {
+  constructor({ platform = process.platform, spawnProcess = spawn, powershell } = {}) {
+    this.platform = platform;
+    this.spawnProcess = spawnProcess;
+    this.powershell = powershell ?? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    this.child = null;
+    this.waiting = [];
+  }
+
+  available() {
+    if (this.platform !== 'win32') throw new AgentError('diadem-unavailable');
+  }
+
+  start() {
+    const child = this.spawnProcess(this.powershell, [...POWERSHELL_ARGS, join(TOOLS, 'diadem-agent.ps1')], {
+      stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+    });
+    const fail = (code) => {
+      if (this.child === child) this.child = null;
+      for (const { reject } of this.waiting.splice(0)) reject(new AgentError(code));
+    };
+    child.on('error', (error) => fail(error?.code === 'ENOENT' ? 'diadem-unavailable' : 'diadem-failed'));
+    child.on('exit', () => fail('diadem-failed'));
+    child.stdin.on('error', () => fail('diadem-failed'));
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      const next = this.waiting.shift();
+      if (!next) return;
+      let answer;
+      try {
+        answer = JSON.parse(line);
+      } catch {
+        next.reject(new AgentError('diadem-failed'));
+        return;
+      }
+      next.resolve(answer);
+      this.idle();
+    });
+    this.child = child;
+    return child;
+  }
+
+  idle() {
+    if (this.waiting.length || !this.child) return;
+    this.child.unref?.();
+    this.child.stdout?.unref?.();
+    this.child.stdin?.unref?.();
+  }
+
+  async call(request) {
+    this.available();
+    const child = this.child ?? this.start();
+    child.ref?.();
+    child.stdout?.ref?.();
+    child.stdin?.ref?.();
+    const answer = await new Promise((resolve, reject) => {
+      this.waiting.push({ resolve, reject });
+      child.stdin.write(`${JSON.stringify(request)}\n`);
+    });
+    if (!answer || answer.ok !== true) {
+      throw new AgentError(AUTOMATION_CODES.has(answer?.code) ? answer.code : 'diadem-failed');
+    }
+    return answer;
+  }
+
+  async openReview({ runDir, stationRoot }) {
+    this.available();
+    return new Promise((resolve, reject) => {
+      const child = this.spawnProcess(this.powershell, [...POWERSHELL_ARGS, join(TOOLS, 'open-review.ps1'),
+        '-RunFolder', runDir, '-StationRoot', stationRoot], { stdio: 'ignore', windowsHide: true });
+      child.on('error', (error) => reject(new AgentError(error?.code === 'ENOENT' ? 'diadem-unavailable' : 'diadem-failed')));
+      child.on('exit', (code) => resolve(code));
+    });
+  }
+
+  close() {
+    const child = this.child;
+    this.child = null;
+    child?.stdin?.end();
+    child?.unref?.();
+  }
+}
+
+/** run.tdms as DIAdem loaded it: every marker of its Markers group, station markers included, never the sidecar. */
+class LoadedRun extends StubDriver {
+  async refreshMarkers() {
+    if (this.markers) return;
+    this.markers = this.values('Markers', 'Time_s').map((instantS, i) => ({
+      instantS, timeNs: tdmsTimeToUnixNs(this.values('Markers', 'Time')[i]),
+      id: this.values('Markers', 'Id')[i], kind: this.values('Markers', 'Kind')[i], label: this.values('Markers', 'Label')[i],
+    }));
+    this.markerCounts = this.values('Frames', 'MarkerCount');
+    this.firstMarkers = this.values('Frames', 'FirstMarkerRow');
+  }
+}
+
+/**
+ * The E7 driver on the licensed DIAdem 2026 (FC-LAYOUT, #55): every command runs in the open DRS Review through the
+ * review's own user commands, so the cursor, caption, picture and station markers are DIAdem's. After each command
+ * the driver reads what VIEW shows and checks it against run.tdms as DIAdem loaded it: the shown frame, its picture,
+ * the FC-INDEX counts and first rows at the cursor, each group's rows, and that the caption finished at the cursor.
+ * Any disagreement is refused with diadem-mismatch, never repaired. The returned state is run.tdms's at DIAdem's own
+ * cursor. Station markers change only through the review (DrsAddStationMarker, DrsRemoveStationMarker), which edits the
+ * sidecar and converts the run again; run.tdms is then read again. A sidecar that no longer matches the open review's
+ * station markers is refused with review-stale. The REPORT methods refuse with report-unavailable until slice B1's
+ * REPORT functions are wired (#55). Nothing is printed, logged or written here.
+ */
+export class DiademDriver {
+  evidence = 'diadem';
+
+  constructor({ automation = new DiademAutomation() } = {}) {
+    this.automation = automation;
+  }
+
+  async open(args, context) {
+    this.context = context;
+    this.tdms = resolve(join(context.stationRunDir, RUN_FILE));
+    let readout = await this.bridge('readout');
+    if (readout.status !== 'run') {
+      const code = await this.automation.openReview({ runDir: context.runDir, stationRoot: context.stationRoot });
+      if (code !== 0) throw new AgentError(OPEN_REVIEW_CODES[code] ?? 'diadem-failed');
+      readout = await this.bridge('readout');
+    }
+    this.checkRun(readout);
+    await this.load();
+    if (args.instantS !== undefined || args.markerId !== undefined) return { state: (await this.cursorSet(args)).state };
+    return { state: await this.verify(readout) };
+  }
+
+  async load() {
+    const run = new LoadedRun();
+    await run.open({}, this.context);
+    this.run = run;
+  }
+
+  async bridge(op, { direction = '', x = null, number = null, text = null } = {}) {
+    const answer = await this.automation.call({
+      op, tdms: hex(this.tdms), direction, x: x === null ? null : bits(x), number: number === null ? null : bits(number),
+      text: text === null ? null : hex(text),
+    });
+    if (answer.status === 'absent') return { status: 'absent' };
+    const out = typeof answer.out === 'string' ? answer.out : '';
+    if (out === 'none') return { status: 'none' };
+    const fields = out.split('\t');
+    if (fields[0] === 'error') {
+      throw new AgentError(['not-review-layout', 'diadem-failed'].includes(fields[1]) ? fields[1] : 'diadem-failed');
+    }
+    if (fields[0] !== 'ok' || fields.length !== READOUT.length + 2) throw new AgentError('diadem-failed');
+    const readout = { status: 'run', x: fromBits(answer.x), x0: fromBits(answer.x0), result: unhex(fields.at(-1)) };
+    READOUT.forEach((name, i) => {
+      readout[name] = ['tdms', 'image'].includes(name) ? unhex(fields[i + 1]) : Number(fields[i + 1]);
+    });
+    if (readout.x === null || readout.x0 === null) throw new AgentError('diadem-failed');
+    return readout;
+  }
+
+  checkRun(readout) {
+    if (readout.status !== 'run') throw new AgentError('not-review-layout');
+    if (resolve(readout.tdms).toLowerCase() !== this.tdms.toLowerCase()) throw new AgentError('not-review-layout');
+  }
+
+  // The sidecar's station markers are the ones of the run.tdms that DIAdem shows (ADR-0008, decision 3).
+  async checkFresh() {
+    const sidecar = (await readStationMarkers(this.context.stationRunDir)) ?? [];
+    const key = (id, label) => JSON.stringify([id, label]);
+    const want = sidecar.map((marker) => ({ key: key(marker.id ?? '', marker.label),
+      timeNs: this.run.t0Ns + BigInt(Math.round(marker.instantMs * 1e6)) }));
+    const have = this.run.markers.filter((marker) => marker.kind === STATION_MARKER_KIND)
+      .map((marker) => ({ key: key(marker.id, marker.label), timeNs: marker.timeNs }));
+    const order = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.timeNs < b.timeNs ? -1 : a.timeNs > b.timeNs ? 1 : 0);
+    want.sort(order);
+    have.sort(order);
+    const near = (a, b) => (a > b ? a - b : b - a) <= 1000n;
+    if (want.length !== have.length || want.some((marker, i) => marker.key !== have[i].key || !near(marker.timeNs, have[i].timeNs))) {
+      throw new AgentError('review-stale');
+    }
+  }
+
+  async verify(readout) {
+    this.checkRun(readout);
+    await this.checkFresh();
+    const run = this.run;
+    const rows = (group) => run.values(group, 'Time_s').length;
+    if (readout.frameRows !== rows('Frames') || readout.markerRows !== rows('Markers')
+        || readout.dettRows !== rows('DettEvents') || readout.visaRows !== rows('VisaCalls')) throw new AgentError('review-stale');
+    const state = run.stateAt(readout.x);
+    const shown = state.ShownRow;
+    const at = (name) => (shown ? run.values('Frames', name)[shown - 1] : 0);
+    const expected = {
+      shownRow: shown, captionDone: 1, image: state.frame?.image ?? '',
+      dettCount: at('DettCount'), visaCount: at('VisaCount'), markerCount: at('MarkerCount'),
+      firstDettRow: at('FirstDettRow'), firstVisaRow: at('FirstVisaRow'), firstMarkerRow: at('FirstMarkerRow'),
+    };
+    if (Object.entries(expected).some(([name, value]) => readout[name] !== value)) throw new AgentError('diadem-mismatch');
+    return state;
+  }
+
+  async cursorSet({ instantS, markerId }) {
+    const target = markerId === undefined ? instantS : this.run.marker(markerId).instantS;
+    const readout = await this.bridge('set', { x: target });
+    const state = await this.verify(readout);
+    if (!Object.is(readout.x, target)) throw new AgentError('diadem-mismatch');
+    return { state };
+  }
+
+  async cursorStep(args) {
+    const { by, direction } = args;
+    const run = this.run;
+    const options = { direction };
+    if (by === 'dett') {
+      if (args.eventType !== undefined) options.number = args.eventType;
+      if (args.vi !== undefined) {
+        const vis = [...new Set(run.values('DettEvents', 'VI'))].filter((vi) => this.context.matches(vi, args.vi));
+        if (!vis.length) throw new AgentError('step-boundary');
+        options.text = vis.includes(args.vi) ? args.vi : vis[0];
+      }
+    }
+    if (by === 'visa') options.number = args.minimumDurationS;
+    const readout = await this.bridge(`step-${by}`, options);
+    const state = await this.verify(readout);
+    const row = Number(readout.result);
+    if (!Number.isSafeInteger(row) || row < 0) throw new AgentError('diadem-mismatch');
+    if (row === 0) {
+      if (!Object.is(readout.x, readout.x0)) throw new AgentError('diadem-mismatch');
+      throw new AgentError('step-boundary');
+    }
+    const group = STEP_GROUPS[by];
+    const i = row - 1;
+    const times = run.values(group, 'Time_s');
+    const matches = by === 'frame' ? run.written.includes(row)
+      : by === 'gap' ? run.values('Frames', 'Gap')[i] === 1
+      : by === 'dett' ? (options.number === undefined || run.values(group, 'EventType')[i] === options.number)
+        && (options.text === undefined || run.values(group, 'VI')[i] === options.text)
+      : by === 'visa' ? run.values(group, 'Duration_s')[i] > options.number
+      : true;
+    const ordered = direction === 'next' ? readout.x >= readout.x0 : direction === 'previous' ? readout.x <= readout.x0
+      : row === (direction === 'first' ? run.written[0] : run.written.at(-1));
+    if (row > times.length || !Object.is(times[i], readout.x) || !matches || !ordered) throw new AgentError('diadem-mismatch');
+    return { selection: { by, row, instantS: readout.x }, state };
+  }
+
+  async state() {
+    return this.verify(await this.bridge('readout'));
+  }
+
+  async markerAdd({ label }) {
+    if (/[\uD800-\uDFFF]/.test(label)) throw new AgentError('label-unreadable');
+    await this.checkFresh();
+    const readout = await this.bridge('marker-add', { text: label });
+    await this.load();
+    const state = await this.verify(readout);
+    return { marker: this.run.markerData(this.run.marker(readout.result, true)), state };
+  }
+
+  async markerRemove({ id }) {
+    await this.checkFresh();
+    const removed = this.run.markerData(this.run.marker(id, true));
+    const readout = await this.bridge('marker-remove', { text: removed.id });
+    await this.load();
+    const state = await this.verify(readout);
+    if (this.run.markers.some((marker) => marker.id === removed.id && marker.kind === STATION_MARKER_KIND)) {
+      throw new AgentError('diadem-mismatch');
+    }
+    return { marker: removed, state };
+  }
+
+  async reportCursor() {
+    throw new AgentError('report-unavailable');
+  }
+
+  async reportClip() {
+    throw new AgentError('report-unavailable');
+  }
+}
+
+/** One automation child per process, shared by every driver the Agent makes; close() ends it at exit. */
+export function diademDriverFactory({ automation = new DiademAutomation() } = {}) {
+  const factory = () => new DiademDriver({ automation });
+  factory.close = () => automation.close();
+  return factory;
+}

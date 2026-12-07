@@ -1,0 +1,437 @@
+// T-023 E7 native driver (FC-LAYOUT slice C, #55), host-free: src/agent-diadem-driver.mjs against a scripted fake of
+// the approved automation route. The fake answers as tools/diadem-agent.ps1 and diadem/agent-bridge.vbs do, from the
+// converted fixture run, and records every call; marker edits go through the station sidecar and a new conversion, as
+// tools/station-marker.mjs does. No case starts PowerShell or reaches DIAdem.
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { after, before, test } from 'node:test';
+import { Agent } from '../src/agent.mjs';
+import { StubDriver } from '../src/agent-stub.mjs';
+import { validResult } from '../src/agent-contract.mjs';
+import {
+  bits, DiademAutomation, DiademDriver, diademDriverFactory, fromBits, hex, OPEN_REVIEW_CODES, unhex,
+} from '../src/agent-diadem-driver.mjs';
+import { main } from '../src/agent-stdio.mjs';
+import { addStationMarker, readStationMarkers, removeStationMarker, STATION_MARKERS_FILE } from '../src/convert.mjs';
+import { agentFixture, request, treeDigest } from './helpers/agent-fixture.mjs';
+import { workDir } from './helpers/work-dir.mjs';
+
+let work;
+let counter = 0;
+before(() => { work = workDir('agent-diadem'); });
+after(() => work.remove());
+
+const ROW_GROUPS = ['Frames', 'Markers', 'DettEvents', 'VisaCalls'];
+const AT_SHOWN = ['DettCount', 'VisaCount', 'MarkerCount', 'FirstDettRow', 'FirstVisaRow', 'FirstMarkerRow'];
+
+// The review DIAdem would show: run.tdms as loaded (a StubDriver on the converted run, whose sidecar markers are the
+// TDMS's), the cursor, and the step place that DrsStepKey/DrsStepX keep in diadem/review.vbs.
+class FakeAutomation {
+  constructor(f, { open = true } = {}) {
+    this.f = f;
+    this.calls = [];
+    this.isOpen = open;
+    this.x = 0;
+    this.openCode = 0;
+    this.answer = null;
+    this.tamper = null;
+    this.otherRun = false;
+    this.sheet = 'review';
+    this.markerIds = 0;
+  }
+
+  async review() {
+    if (!this.sim) {
+      this.sim = new StubDriver();
+      await this.sim.open({}, { ...this.context(), matches: (value, selector) => value === selector });
+      this.sim.instantS = this.x;
+    }
+    return this.sim;
+  }
+
+  context() {
+    return { runDir: this.f.args.runDir, stationRoot: this.f.args.stationRoot, stationRunDir: this.f.converted.stationRunDir };
+  }
+
+  async readout(result = '') {
+    const sim = await this.review();
+    const tdms = this.otherRun ? join(this.f.args.stationRoot, 'run-other', 'run.tdms') : join(this.f.converted.stationRunDir, 'run.tdms');
+    const shown = sim.stateAt(this.x).ShownRow;
+    const fields = {
+      tdms: hex(tdms), shownRow: shown, done: 1, image: hex(shown ? sim.values('Frames', 'Image')[shown - 1] : ''),
+      ...Object.fromEntries(ROW_GROUPS.map((group) => [group, sim.values(group, 'Time_s').length])),
+      ...Object.fromEntries(AT_SHOWN.map((name) => [name, shown ? sim.values('Frames', name)[shown - 1] : 0])),
+    };
+    this.tamper?.(fields);
+    return ['ok', ...Object.values(fields), hex(String(result))].join('\t');
+  }
+
+  async edit(op, text) {
+    const common = { runDir: this.f.args.runDir, stationRoot: this.f.args.stationRoot, whileLocked: () => this.f.reconvert() };
+    const { marker } = op === 'marker-add'
+      ? await addStationMarker({ ...common, instantMs: Math.round(this.x * 1e9) / 1e6, label: text, id: `s-invented-${++this.markerIds}` })
+      : await removeStationMarker({ ...common, id: text });
+    this.sim = null;
+    return marker.id;
+  }
+
+  async call(message) {
+    this.calls.push({ op: message.op, direction: message.direction, x: fromBits(message.x), number: fromBits(message.number),
+      text: message.text === null ? null : unhex(message.text), tdms: unhex(message.tdms) });
+    if (this.answer) return this.answer(message);
+    if (!this.isOpen) return { ok: true, status: 'absent' };
+    if (this.sheet !== 'review') return { ok: true, status: 'run', out: `error\tnot-review-layout\t${hex('Activate the DRS Review sheet.')}`, x: null, x0: null };
+    const x0 = this.x;
+    let result = '';
+    if (message.op !== 'readout' && this.otherRun) {
+      return { ok: true, status: 'run', out: `error\tnot-review-layout\t${hex('another run')}`, x: null, x0: null };
+    }
+    const sim = await this.review();
+    sim.instantS = this.x;
+    if (message.op === 'set') {
+      this.x = fromBits(message.x);
+      sim.selection = null;
+    } else if (message.op.startsWith('step-')) {
+      const args = { by: message.op.slice(5), direction: message.direction };
+      if (args.by === 'dett') {
+        if (message.number !== null) args.eventType = fromBits(message.number);
+        if (message.text !== null) args.vi = unhex(message.text);
+      }
+      if (args.by === 'visa') args.minimumDurationS = fromBits(message.number);
+      try {
+        const step = await sim.cursorStep(args);
+        result = step.selection.row;
+        this.x = step.selection.instantS;
+      } catch (error) {
+        if (error.code !== 'step-boundary') throw error;
+        result = 0;
+      }
+    } else if (message.op === 'marker-add' || message.op === 'marker-remove') {
+      result = await this.edit(message.op, unhex(message.text));
+    } else if (message.op !== 'readout') {
+      throw new Error(`unexpected op ${message.op}`);
+    }
+    if (this.moveX) this.x = this.moveX(this.x);
+    return { ok: true, status: 'run', out: await this.readout(result), x: bits(this.x), x0: bits(x0) };
+  }
+
+  async openReview(places) {
+    this.calls.push({ op: 'open-review', ...places });
+    if (this.openCode === 0) {
+      this.isOpen = true;
+      this.x = 0;
+      this.sim = null;
+    }
+    return this.openCode;
+  }
+
+  close() {
+    this.closed = true;
+  }
+}
+
+async function setup({ open = true, stationMarkers } = {}) {
+  const f = await agentFixture(join(work.dir, String(++counter)), stationMarkers ? { stationMarkers } : {});
+  const automation = new FakeAutomation(f, { open });
+  const agent = new Agent({ driverFactory: diademDriverFactory({ automation }) });
+  const run = async (command, args = {}) => {
+    const result = await agent.execute(request(command, args));
+    assert.ok(validResult(result));
+    assert.equal(result.evidence, 'diadem');
+    return result;
+  };
+  const ok = async (command, args) => {
+    const result = await run(command, args);
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+    assert.equal(result.cause, 'done (DIAdem driver; acceptance is separate)');
+    return result.data;
+  };
+  const fails = async (command, args, code) => {
+    const result = await run(command, args);
+    assert.equal(result.exitCode, 1, JSON.stringify(result));
+    assert.equal(result.data.code, code, JSON.stringify(result));
+    return result;
+  };
+  return { f, automation, agent, run, ok, fails };
+}
+
+// The stub's answers for the same commands: the native driver must return the same state from DIAdem's cursor.
+async function stubOk(f, command, args = {}) {
+  const result = await f.agent.execute(request(command, args));
+  assert.equal(result.exitCode, 0, JSON.stringify(result));
+  return result.data;
+}
+
+test('T-023 E7 native: open reads the shown review, P6 opens at an instant or a marker, state matches run.tdms', async () => {
+  const { f, automation, ok } = await setup();
+  const runBefore = await treeDigest(f.run.runDir);
+  automation.x = 0.25;
+  const opened = await ok('open', f.args);
+  assert.equal(opened.state.instantS, 0.25, 'open without P6 keeps the cursor that DIAdem shows');
+  assert.deepEqual(opened.state, (await stubOk(f, 'open', { ...f.args, instantS: 0.25 })).state);
+  assert.deepEqual(automation.calls.map((call) => call.op), ['readout']);
+  assert.equal(automation.calls[0].tdms, join(f.converted.stationRunDir, 'run.tdms'));
+
+  const atInstant = await ok('open', { ...f.args, instantS: 0.2 });
+  assert.deepEqual(atInstant.state, (await stubOk(f, 'open', { ...f.args, instantS: 0.2 })).state);
+  assert.deepEqual(automation.calls.slice(1).map((call) => [call.op, call.x]), [['readout', null], ['set', 0.2]]);
+  const atMarker = await ok('open', { ...f.args, markerId: 'fixture-end' });
+  assert.equal(atMarker.state.instantS, 0.7);
+  assert.deepEqual(atMarker.state, (await stubOk(f, 'open', { ...f.args, markerId: 'fixture-end' })).state);
+  assert.deepEqual((await ok('state')).instantS, 0.7);
+  assert.deepEqual((await ok('cursor.set', { instantS: 0.1 })).state, (await stubOk(f, 'cursor.set', { instantS: 0.1 })).state);
+  assert.deepEqual((await ok('cursor.set', { markerId: 'fixture-middle' })).state.instantS, 0.2);
+  assert.deepEqual(await treeDigest(f.run.runDir), runBefore);
+});
+
+test('T-023 E7 native: open without a review runs tools/open-review.ps1 and maps its exit codes', async () => {
+  const { f, automation, ok, fails } = await setup({ open: false });
+  for (const [code, expected] of [[5, 'diadem-unavailable'], [6, 'diadem-unavailable'], [7, 'diadem-busy'], [1, 'diadem-failed'],
+    [8, 'diadem-failed'], [99, 'diadem-failed']]) {
+    automation.openCode = code;
+    await fails('open', f.args, expected);
+    assert.equal(OPEN_REVIEW_CODES[code] ?? 'diadem-failed', expected);
+  }
+  automation.openCode = 0;
+  automation.calls.length = 0;
+  const opened = await ok('open', { ...f.args, markerId: 'fixture-start' });
+  assert.equal(opened.state.instantS, 0.1);
+  assert.deepEqual(automation.calls.map((call) => call.op), ['readout', 'open-review', 'readout', 'set']);
+  assert.deepEqual({ runDir: automation.calls[1].runDir, stationRoot: automation.calls[1].stationRoot }, f.args);
+});
+
+test('T-023 E7 native: every step kind and direction runs the review step and returns its row, state and boundaries', async () => {
+  const { f, automation, agent, ok, fails } = await setup();
+  await ok('open', { ...f.args, instantS: 0 });
+  await stubOk(f, 'open', { ...f.args, instantS: 0 });
+  const steps = [
+    { by: 'frame', direction: 'first' }, { by: 'frame', direction: 'next' }, { by: 'frame', direction: 'next' },
+    { by: 'frame', direction: 'previous' }, { by: 'frame', direction: 'last' },
+    { by: 'marker', direction: 'previous' }, { by: 'marker', direction: 'previous' },
+    { by: 'dett', direction: 'previous', eventType: 26 }, { by: 'dett', direction: 'next', vi: 'Invented VI 1.vi' },
+    { by: 'dett', direction: 'next', vi: 'Invented VI 1.vi' }, { by: 'dett', direction: 'previous', eventType: 26, vi: 'Invented VI 1.vi' },
+    { by: 'visa', direction: 'previous', minimumDurationS: 0 }, { by: 'visa', direction: 'next', minimumDurationS: 0 },
+    { by: 'gap', direction: 'next' }, { by: 'gap', direction: 'previous' }, { by: 'marker', direction: 'next' },
+  ];
+  let boundaries = 0;
+  for (const step of steps) {
+    const result = await agent.execute(request('cursor.step', step));
+    const stub = await f.agent.execute(request('cursor.step', step));
+    if (stub.exitCode === 1) {
+      boundaries += 1;
+      assert.equal(stub.data.code, 'step-boundary');
+    }
+    assert.equal(result.exitCode, stub.exitCode, JSON.stringify([step, result, stub]));
+    if (result.exitCode === 0) assert.deepEqual(result.data, stub.data, JSON.stringify(step));
+  }
+  assert.ok(boundaries > 0 && boundaries < steps.length, 'covers moves and boundaries');
+  const ops = automation.calls.map((call) => call.op);
+  for (const by of ['frame', 'marker', 'dett', 'visa', 'gap']) assert.ok(ops.includes(`step-${by}`));
+  const dett = automation.calls.filter((call) => call.op === 'step-dett');
+  assert.deepEqual(dett.map((call) => [call.number, call.text]), [[26, null], [null, 'Invented VI 1.vi'], [null, 'Invented VI 1.vi'], [26, 'Invented VI 1.vi']]);
+  assert.deepEqual(automation.calls.filter((call) => call.op === 'step-visa').map((call) => call.number), [0, 0]);
+
+  // A VI selector that names no VI of the run is a boundary without calling DIAdem.
+  const before = automation.calls.length;
+  await fails('cursor.step', { by: 'dett', direction: 'next', vi: 'Invented VI 9.vi' }, 'step-boundary');
+  assert.equal(automation.calls.length, before);
+});
+
+test('T-023 E7 native: marker.add and marker.remove edit only the station sidecar through the review', async () => {
+  const { f, automation, ok, fails } = await setup();
+  const runBefore = await treeDigest(f.run.runDir);
+  await ok('open', { ...f.args, instantS: 0.25 });
+  assert.equal(await readStationMarkers(f.converted.stationRunDir), null);
+  const added = await ok('marker.add', { label: 'invented native note' });
+  assert.match(added.marker.id, /^s-invented-1$|^h:/);
+  assert.equal(added.marker.kind, 'station-marker');
+  assert.equal(added.marker.instantS, 0.25);
+  assert.equal(added.state.markers.length, 4);
+  const sidecar = await readStationMarkers(f.converted.stationRunDir);
+  assert.equal(sidecar.length, 1);
+  assert.equal(sidecar[0].instantMs, 250);
+  const addCall = automation.calls.find((call) => call.op === 'marker-add');
+  assert.equal(addCall.text, 'invented native note');
+
+  await fails('marker.remove', { id: 'fixture-start' }, 'station-marker-not-found');
+  await fails('marker.remove', { id: 's-invented-unknown' }, 'station-marker-not-found');
+  assert.equal(automation.calls.filter((call) => call.op === 'marker-remove').length, 0, 'refused before DIAdem');
+  await fails('marker.add', { label: '😀' }, 'label-unreadable');
+  assert.equal(automation.calls.filter((call) => call.op === 'marker-add').length, 1, 'refused before DIAdem');
+
+  const removed = await ok('marker.remove', { id: 's-invented-1' });
+  assert.equal(removed.marker.instantS, 0.25);
+  assert.equal(removed.state.markers.length, 3);
+  assert.deepEqual(automation.calls.filter((call) => call.op === 'marker-remove').map((call) => call.text), ['s-invented-1']);
+  assert.deepEqual(await readStationMarkers(f.converted.stationRunDir), []);
+  assert.deepEqual(await treeDigest(f.run.runDir), runBefore, 'the run folder is never written');
+});
+
+test('T-023 E7 native: a sidecar edited outside the open review is refused as stale', async () => {
+  const { f, ok, fails } = await setup({ stationMarkers: [{ id: 's-invented-old', instantMs: 600, label: 'invented old' }] });
+  await ok('open', f.args);
+  await addStationMarker({ runDir: f.args.runDir, stationRoot: f.args.stationRoot, instantMs: 300, label: 'invented outside', id: 's-x' });
+  for (const [command, args] of [['state', {}], ['cursor.set', { instantS: 0 }], ['marker.add', { label: 'invented' }],
+    ['marker.remove', { id: 's-invented-old' }]]) await fails(command, args, 'review-stale');
+  const sidecar = await readFile(join(f.converted.stationRunDir, STATION_MARKERS_FILE), 'utf8');
+  assert.equal(JSON.parse(sidecar).markers.length, 2, 'refusals write nothing');
+});
+
+test('T-023 E7 native: refusals for no DIAdem, automation failure, another layout or run, mismatch and reports', async () => {
+  const { f, automation, ok, fails } = await setup();
+  const runBefore = await treeDigest(f.run.runDir);
+  for (const code of ['diadem-unavailable', 'diadem-busy', 'diadem-failed']) {
+    automation.answer = () => { throw Object.assign(new Error('invented'), { code }); };
+    await fails('open', f.args, code);
+  }
+  automation.answer = null;
+  await ok('open', f.args);
+  automation.answer = () => ({ ok: true, status: 'absent' });
+  await fails('state', {}, 'not-review-layout');
+  automation.answer = () => ({ ok: true, status: 'run', out: 'none' });
+  await fails('cursor.set', { instantS: 0 }, 'not-review-layout');
+  automation.answer = () => ({ ok: true, status: 'run', out: `error\tdiadem-failed\t${hex('invented')}`, x: null, x0: null });
+  await fails('cursor.step', { by: 'frame', direction: 'next' }, 'diadem-failed');
+  automation.answer = () => ({ ok: true, status: 'run', out: 'ok\tgarbled', x: bits(0), x0: bits(0) });
+  await fails('state', {}, 'diadem-failed');
+  automation.answer = null;
+  automation.sheet = 'other';
+  await fails('state', {}, 'not-review-layout');
+  automation.sheet = 'review';
+  automation.otherRun = true;
+  await fails('state', {}, 'not-review-layout');
+  await fails('open', f.args, 'not-review-layout');
+  automation.otherRun = false;
+  await ok('open', f.args);
+
+  for (const tamper of [(fields) => { fields.shownRow += 1; }, (fields) => { fields.done = 0; }, (fields) => { fields.image = hex('x.png'); },
+    (fields) => { fields.DettCount += 1; }, (fields) => { fields.FirstMarkerRow += 1; }]) {
+    automation.tamper = tamper;
+    await fails('cursor.set', { instantS: 0.2 }, 'diadem-mismatch');
+  }
+  automation.tamper = (fields) => { fields.Markers += 1; };
+  await fails('state', {}, 'review-stale');
+  automation.tamper = null;
+  automation.moveX = (x) => x + 1e-9;
+  await fails('cursor.set', { instantS: 0.2 }, 'diadem-mismatch');
+  automation.moveX = null;
+  await fails('open', { ...f.args, markerId: 'invented-unknown' }, 'marker-not-found');
+
+  const calls = automation.calls.length;
+  await fails('report.cursor', {}, 'report-unavailable');
+  await fails('report.clip', { fromMarkerId: 'fixture-start', toMarkerId: 'fixture-end' }, 'report-unavailable');
+  assert.equal(automation.calls.length, calls, 'no report is attempted');
+  assert.deepEqual(await treeDigest(f.run.runDir), runBefore);
+});
+
+// The automation transport: one child for every call, ASCII JSON lines, no fallback.
+class FakeChild extends EventEmitter {
+  constructor(respond) {
+    super();
+    this.stdin = new PassThrough();
+    this.stdout = new PassThrough();
+    this.lines = [];
+    let buffer = '';
+    this.stdin.on('data', (chunk) => {
+      buffer += chunk;
+      for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        this.lines.push(JSON.parse(line));
+        respond(this, JSON.parse(line));
+      }
+    });
+  }
+}
+
+test('T-023 E7 native: DiademAutomation speaks to one tools/diadem-agent.ps1 child and refuses without DIAdem', async () => {
+  await assert.rejects(new DiademAutomation({ platform: 'linux' }).call({ op: 'readout' }), { code: 'diadem-unavailable' });
+  await assert.rejects(new DiademAutomation({ platform: 'darwin' }).openReview({ runDir: 'r', stationRoot: 's' }), { code: 'diadem-unavailable' });
+  const spawned = [];
+  const answers = [{ ok: true, status: 'absent' }, { ok: false, code: 'diadem-busy', detail: 'x' }, { ok: false, code: 'invented', detail: 'x' }];
+  const automation = new DiademAutomation({
+    platform: 'win32', powershell: 'ps.exe',
+    spawnProcess: (file, args, options) => {
+      spawned.push({ file, args, options });
+      return new FakeChild((child) => setImmediate(() => child.stdout.write(`${JSON.stringify(answers.shift())}\n`)));
+    },
+  });
+  assert.deepEqual(await automation.call({ op: 'readout', x: bits(0.5) }), { ok: true, status: 'absent' });
+  await assert.rejects(automation.call({ op: 'readout' }), { code: 'diadem-busy' });
+  await assert.rejects(automation.call({ op: 'readout' }), { code: 'diadem-failed' });
+  assert.equal(spawned.length, 1, 'one child serves every call');
+  assert.equal(spawned[0].file, 'ps.exe');
+  assert.deepEqual(spawned[0].args.slice(0, -1), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File']);
+  assert.match(spawned[0].args.at(-1), /tools[\\/]diadem-agent\.ps1$/);
+  assert.deepEqual(spawned[0].options.stdio, ['pipe', 'pipe', 'ignore']);
+  const child = automation.child;
+  child.emit('exit', 1);
+  assert.equal(automation.child, null);
+
+  const failing = new DiademAutomation({ platform: 'win32', spawnProcess: () => {
+    const lost = new FakeChild(() => setImmediate(() => lost.emit('error', Object.assign(new Error('x'), { code: 'ENOENT' }))));
+    return lost;
+  } });
+  await assert.rejects(failing.call({ op: 'readout' }), { code: 'diadem-unavailable' });
+
+  const opened = [];
+  const opener = new DiademAutomation({ platform: 'win32', powershell: 'ps.exe', spawnProcess: (file, args) => {
+    opened.push(args);
+    const child = new EventEmitter();
+    setImmediate(() => child.emit('exit', 7));
+    return child;
+  } });
+  assert.equal(await opener.openReview({ runDir: 'invented-run', stationRoot: 'invented-root' }), 7);
+  assert.match(opened[0][6], /tools[\\/]open-review\.ps1$/);
+  assert.deepEqual(opened[0].slice(7), ['-RunFolder', 'invented-run', '-StationRoot', 'invented-root']);
+  assert.equal(hex('é€'), '00E920AC');
+  assert.equal(unhex('00E920AC'), 'é€');
+  assert.equal(fromBits(bits(0.1 + 0.2)), 0.1 + 0.2);
+  assert.equal(fromBits('nope'), null);
+});
+
+test('T-023 E7 native: drs-agent selects the DIAdem driver only with --driver=diadem and never falls back', async () => {
+  const f = await agentFixture(join(work.dir, String(++counter)));
+  const runBefore = await treeDigest(f.run.runDir);
+  const drive = async (argv, lines) => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const error = new PassThrough();
+    let text = '';
+    output.on('data', (chunk) => { text += chunk; });
+    let closed = 0;
+    const diademFactory = () => {
+      const factory = diademDriverFactory({ automation: new DiademAutomation({ platform: 'linux' }) });
+      const close = factory.close;
+      factory.close = () => { closed += 1; close(); };
+      return factory;
+    };
+    input.end(lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+    const code = await main(argv, { input, output, error, diademFactory });
+    return { code, results: text.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)), closed };
+  };
+  const native = await drive(['--driver=diadem'], [request('open', f.args), request('state')]);
+  assert.equal(native.code, 1);
+  assert.equal(native.closed, 1);
+  assert.deepEqual(native.results.map((result) => [result.evidence, result.data.code]),
+    [['diadem', 'diadem-unavailable'], ['stub', 'not-open']]);
+  const stub = await drive(['--driver=stub'], [request('open', f.args)]);
+  assert.equal(stub.code, 0);
+  assert.equal(stub.results[0].evidence, 'stub');
+  assert.equal(stub.closed, 0);
+  const mcp = await drive(['--driver=diadem', '--mcp'], [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'invented', version: '1' }, capabilities: {} } },
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'open', arguments: f.args } },
+  ]);
+  assert.match(mcp.results[1].result.tools[0].description, /drives the open DIAdem DRS Review/);
+  assert.equal(mcp.results[2].result.structuredContent.data.code, 'diadem-unavailable');
+  for (const argv of [['--driver=diadem', '--driver=stub'], ['--driver=other'], ['--driver'], ['--mcp', '--mcp']]) {
+    assert.equal((await drive(argv, [])).code, 2);
+  }
+  assert.deepEqual(await treeDigest(f.run.runDir), runBefore);
+});
