@@ -141,29 +141,42 @@ The T-021 selector uses NI's documented [channel-table context menu](https://www
    failure, not a sample. Every sample counts toward the maximum, the first
    included, whatever it waits for: a list being made, the disk that holds the
    run waking up, or anything else. None is excluded. The review runs on the
-   run as it is stored, on the capture drive, with no power setting changed and
-   no cache warmed. A second run starts the script at least 35 s after the
-   review opened again, with no disk access meanwhile, so that its first sample
-   is the step after an idle wait. The native evidence names the drive type
-   and gives that idle-wake result. On the laptop, a USB disk that had spun
-   down after 30 s idle took about 3.3 to 3.5 s for its first read, against 23
-   to 45 ms awake (#81).
+   run as it is stored, on the capture drive, with no power setting changed,
+   and the timing itself warms no cache: nothing is read or listed before the
+   first sample. Reads outside the review, such as a hash check of the run's
+   files, are recorded with their time. A second run starts the script at least
+   35 s after the review opened again, with no disk access meanwhile, so that
+   its first sample is the step after an idle wait. The native evidence names
+   the drive type and gives that idle-wake result. On the laptop, a USB disk
+   that had spun down after 30 s idle took about 3.3 to 3.5 s for its first
+   read, against 23 to 45 ms awake (#81).
    E6 measured at
    7ec59629ca1cb62365894d58cddd96e8c6ecfd276f60c5c52b4396016d753b91
    on the laptop's real run, held on an external USB hard disk with a 30 s
    Windows idle timeout (#81); verdict pending FC-AT (operator). Each run made
    100 moves, 0 stationary steps and 23 boundary steps (max 2.8 ms).
    - Run 1, cold, with the script started right after the review opened: median
-     71.9 ms, max 100.8 ms, and a first sample of 100.8 ms.
+     71.9 ms, max 100.8 ms, and a first sample of 100.8 ms. The run's files had
+     been read 1 minute before run 1 started, for the hash check.
    - Run 2, started 45 s after the review opened again: median 71.0 ms, max
      1198.3 ms (one gap move; every other kind's max was at most 90.8 ms), and
-     an idle-wake first sample of 69.1 ms. The run's files had been read a few
-     minutes before, for the hash check, so whether that step read the disk is
-     not established.
+     a first sample after the idle wait of 69.1 ms. The run's files had been
+     read 2 minutes before run 2 started, for the hash check, so whether that
+     step read the disk is not established.
    - Every kind's first step took at most 100.8 ms; for the marker, gap, DETT
      and VISA kinds it includes making the list. Lists were made from 982
      frames, 300 DETT events, 1,000 VISA calls and 0 markers, with every
      channel that has rows, the VI included, read in one block.
+
+   | Kind | First step, run 1 / run 2 (ms) | Moves per run | Median over moves, run 1 / run 2 (ms) | Max over moves, run 1 / run 2 (ms) |
+   | --- | --- | --- | --- | --- |
+   | frame | 100.8 / 69.1 | 40 | 70.1 / 68.8 | 100.8 / 80.6 |
+   | marker | 0 markers: 20 boundary steps, first 1.2 / 1.3 ms, max 2.8 / 1.3 ms | 0 | none | none |
+   | gap (7 of 982 frames) | 78.9 / 67.2 | 20 | 71.7 / 70.0 | 78.9 / 1198.3 |
+   | DETT, type 25 and one VI (75 of 300 events) | 69.4 / 73.8 | 20 | 79.2 / 76.5 | 90.3 / 90.8 |
+   | VISA, slower than 11.5 ms (46 of 1,000 calls) | 75.4 / 75.7 | 20 | 75.1 / 72.6 | 85.7 / 76.6 |
+
+   The cause of the 1198.3 ms gap move is not established.
 4. Keep the finished-capture replay separate from the fresh Actor-to-picture
    trial (#50). With explicit recording approval and no customer data or
    secrets visible, start a genuine Benchmark Actor capture. Start the elapsed
