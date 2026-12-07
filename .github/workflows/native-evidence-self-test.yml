@@ -1,0 +1,32 @@
+# DRS-REQ-024 / ADR-0021 (#49): the end-to-end self-test of the native-evidence gate. It runs the same gate on a pull
+# request's head, but on the contexts drs/self-test/A5 and drs/self-test/A6, which are never release evidence, so a
+# maintainer can show the gate failing and passing without posting drs/A5 or drs/A6. It runs only when the label
+# native-evidence-self-test is added to a pull request.
+name: native-evidence-self-test
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  statuses: read
+
+jobs:
+  self-test:
+    name: native-evidence self-test (not release evidence)
+    if: github.event.label.name == 'native-evidence-self-test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+      - name: Require success self-test statuses on the pull request head
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node tools/native-evidence-gate.mjs --self-test --repo "$GITHUB_REPOSITORY" --sha "$PR_HEAD"

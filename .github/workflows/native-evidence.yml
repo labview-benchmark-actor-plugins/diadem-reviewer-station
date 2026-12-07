@@ -1,0 +1,43 @@
+# DRS-REQ-024 / ADR-0021 (#49): the release gate for the native evidence that only the DIAdem laptop can produce.
+# A5 (VIEW and REPORT state) and A6 (screenshots) never run here; the laptop posts their verdicts as the commit
+# statuses drs/A5 and drs/A6 with tools/native-evidence.mjs. This gate fails unless both are success on the exact
+# commit: the head of a release pull request into main, a push to main, or a v* release tag. Missing, failing,
+# pending or other-commit evidence fails the gate; it is never skipped. The poster re-runs a failed gate after it
+# posts; re-run it by hand otherwise.
+name: native-evidence
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    branches: [main]
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  statuses: read
+
+jobs:
+  native-evidence:
+    name: native-evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+      - name: Require success drs/A5 and drs/A6 statuses on the release commit (T-024)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        # A pull request checks out its merge with main; the evidence belongs to the head commit that was tested.
+        run: |
+          sha="${PR_HEAD:-$(git rev-parse HEAD)}"
+          node tools/native-evidence-gate.mjs --repo "$GITHUB_REPOSITORY" --sha "$sha"

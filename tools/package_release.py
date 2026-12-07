@@ -61,13 +61,33 @@ FILES = (
     "vendor/lba-dett/dett-events.mjs",
     "vendor/lba-dett/nrbf.mjs",
 )
+REPOSITORY = "labview-benchmark-actor-plugins/diadem-reviewer-station"
+GATE = Path(__file__).resolve().with_name("native-evidence-gate.mjs")
 
 
-def package_release(root: Path, commit: str, out: Path) -> Path:
+def require_native_evidence(commit: str) -> None:
+    """Refuse a commit unless drs/A5 and drs/A6 are success statuses on it (DRS-REQ-024, ADR-0021)."""
+    result = subprocess.run(
+        ["node", str(GATE), "--repo", REPOSITORY, "--sha", commit],
+        capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
+    )
+    if result.returncode:
+        lines = [line for line in result.stdout.splitlines() if line.startswith("FAIL ")]
+        detail = " ".join(lines) or result.stderr.strip() or f"the gate exited with {result.returncode}"
+        raise ValueError(f"The release commit lacks native A5 and A6 evidence: {detail}")
+
+
+def package_release(root: Path, commit: str, out: Path, *, native_evidence=require_native_evidence) -> Path:
+    """Build the release ZIP for commit into the new directory out.
+
+    native_evidence(commit) must raise unless the laptop's A5 and A6 statuses are success on the commit. Only tests
+    replace it, to work offline; the command line has no override.
+    """
     if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
         raise ValueError("Specify the full release commit hash, not a tag or branch.")
     if git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip() != commit:
         raise ValueError("Specify a commit object, not a tag object.")
+    native_evidence(commit)
 
     tree = {}
     for entry in git(root, "ls-tree", "-rz", "--full-tree", commit, "--", *FILES).split(b"\0"):

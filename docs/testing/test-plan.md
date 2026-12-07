@@ -36,7 +36,7 @@ open, and keep all real-derived state and images on the laptop.
 | T-021 | DRS-REQ-021 | Windows unit, and laptop | On the laptop, build the Ecosystem Review sheet from a converted actual ecosystem snapshot; check the table, including the `alw-judge` conclusion beside the level for a repository with a run and `none` for one without, if both occur. In **Repositories**, select a cell and choose **Show details for &lt;repository&gt;** from its context menu; choose a different row the same way, then return to the first. Check that the heading, requirements and API elements match only the named repository each time. Check the scope, build time and `heuristic` for every level below L4. Record verdicts and unavailable cases, never invented rows. The host-free Windows test exercises the menu handlers, not native event delivery. |
 | T-022 | DRS-REQ-022 | Unit, and laptop | With DIAdem stubbed, run `tools/open-requirements.ps1 -Snapshot -StationRoot` for each cause of criterion 2 and assert its exit code, its one line and an unchanged snapshot file (`test/open-requirements.test.mjs`); on the laptop, open a converted actual ecosystem snapshot and assert exit 0 after DIAdem reports the sheet built. |
 | T-023 | DRS-REQ-023 | Unit, and laptop | The Node test checks ADR-0019 decision 3's correlation channels on a synthetic run with known answers and on a run without traces. For a written frame 166.6669921875 ms after `startMs` and a marker at `instantMs` 166.666992 (both 166,666,992 ns after `T0`), assert their `Time_s` values are equal and the frame's `MarkerCount` counts the marker. At exactly another written frame's instant, assert a DETT event and an I/O Trace call are each counted in that frame's window. For two written frames at one instant with a DETT event, an I/O Trace call and a marker in their interval, assert only the later frame counts them, the earlier frame's three counts and three first rows are 0, and both frames have the same `NextWrittenRow`. For each of `DettEvents`, `VisaCalls` and `Markers`, assert the sum of counts over written rows equals the number of that group's rows at or after the first written instant. For every row of `DettEvents`, `VisaCalls` and `Markers`, assert the last `Frames` row with `Time_s` at most that row's `Time_s` has a `ShownRow` equal to the written row whose window contains it; before the first written frame, `ShownRow` is 0 (and if no packet precedes the row, no frame is shown). Across all groups, assert `Time_s` order equals instant order, ties included. Against the host-free stub, script each E7 command on synthetic inputs with a gap, an unwritten frame, two markers, DETT events of two types and NI I/O Trace calls; assert its known answer and that no unrevealed name appears in output or the local log (#35). Separately, on the laptop, check P1 to P7 and E1 to E5 using authorized real data, a genuine second capture for E4 and station-side marker actions; time E6 over 100 steps with E1 shown. For native E7, Copilot CLI answers this fixed task list using only E7: step to the slowest VISA call, read the frame and E1 list there, add a station marker, and make the E5 report; record the verdict and check transcript redaction (#35). Unavailable native cases stay outstanding, not passed. The Node part also compares the correlation channels of the synthetic run, read back as canonical JSON, with an approved baseline (approval check A3, harness #39). |
-
+| T-024 | DRS-REQ-024 | Unit, and repository | Feed the gate mocked status lists (`test/native-evidence-gate.test.mjs`): assert that `success` with a verdict on both `drs/A5` and `drs/A6` on the commit passes, and that each of these fails with one line per context naming the cause and the fix: both missing, only one, `failure`, `error`, `pending`, posted by a bot, `success` without a verdict, both only on the parent commit, only the self-test contexts, a newer failure over an older success, and a status API that cannot be read. Assert that the description guard refuses a path, a file name, a run id, a name, a link and free text, that a payload with another context, state or link is refused, and that only the latest failed gate run per event and branch is re-run. With a temporary git repository and tiny synthetic JSON files and PNG images (`test/native-evidence.test.mjs`), assert that the poster refuses a HEAD other than the claimed commit, an uncommitted or untracked file, evidence inside a working tree, received files older than the checkout, a real post from CI, and an A6 record that is missing, lists other images or names another SHA-256, and that it posts nothing then; assert the A5 and A6 verdicts and counts, that a dry run prints the statuses and posts nothing, and that a post sends only the statuses and re-runs the failed gate. Assert that `tools/package_release.py` refuses a commit that fails the gate before creating any output, and calls the gate on the exact commit (`tests/test_package_release.py`). On the pull request, the `native-evidence-self-test` label runs the gate on the head with `drs/self-test/A5` and `drs/self-test/A6`: record it failing without them, failing with one or with a `failure`, passing with both, and failing on a new head that has none. Assert that the `main` ruleset requires `native-evidence`. The real contexts are first posted by the laptop run of A5 and A6 (FC-LAYOUT, #55). |
 The T-021 selector uses NI's documented [channel-table context menu](https://www.ni.com/docs/en-US/bundle/diadem/page/contextmenu/objects/contextmenu_objects_imenupoint.htm) and [ActiveRow](https://www.ni.com/docs/en-US/bundle/diadem/page/scriptview/properties/view_property_activerow_itochanneltableint.htm). Highlighting a cell alone is not the activation gesture; no chart cursor needs to move.
 
 ### T-015 operator trial
@@ -122,7 +122,8 @@ These checks compare outputs with reviewed baselines under ADR-0020. A1 to A4
 and A7 use host-free synthetic fixtures; native A5 and A6 use authorized real data.
 They supplement, not replace, acceptance tests or change requirement status.
 A1, A2 and A4 are the Node harness (#39); A3 is FC-INDEX (#38); A5 and A6
-come from the laptop layout work. The latter checks are planned, not CI tests.
+come from the laptop layout work. The latter checks are planned and are not CI
+tests; CI reads only their verdicts (see [Native evidence statuses](#native-evidence-statuses)).
 
 | ID and baseline name | Output | Requirements guarded | Where it runs |
 | --- | --- | --- | --- |
@@ -137,6 +138,87 @@ come from the laptop layout work. The latter checks are planned, not CI tests.
 Host-free JSON and text baselines are under `test/approvals/`; both A5 and A6
 stay on the laptop outside the repository. A5 may export only its verdict and
 tested code commit; A6 may additionally report size and pixel difference.
-No real-derived baseline is committed (DRS-REQ-016, ADR-0015). Release CI must
-reject missing, failing or wrong-commit native evidence (#49); a passing Node
-test is not a substitute.
+No real-derived baseline is committed (DRS-REQ-016, ADR-0015). Release CI
+rejects missing, failing or wrong-commit native evidence through the statuses
+below (DRS-REQ-024, ADR-0021, #49); a passing Node test is not a substitute.
+
+### Native evidence statuses
+
+The laptop reports A5 and A6 as commit statuses on the commit it tested. Each
+holds a verdict and aggregate numbers, never a path, name, file name, run id or
+log, and links here or nowhere.
+
+| Context | Check | Description when it passes | Description when it fails |
+| --- | --- | --- | --- |
+| `drs/A5` | A5 | `pass: N of N state files equal` | `fail: E of T state files equal; X differ, Y missing, Z unapproved, W unreadable` |
+| `drs/A6` | A6 | `pass: N of N images match; same size; P px differ, max R%` | `fail: E of T images match; a size mismatch, b over limit, c missing, d unapproved, e unreadable; P px differ, max R%` |
+
+A failure lists only its non-zero causes. `P` is the sum of differing pixels
+over the images of the same size, and `R` the largest share of differing
+pixels in one image, to four decimals. `drs/self-test/A5` and
+`drs/self-test/A6` test the gate only and never count as evidence.
+
+**On the laptop.**
+
+1. Check out the exact commit under test in a clean working tree (no changes,
+   no untracked files), then run the layout work that writes the received
+   files. Files written before that checkout are refused as stale.
+2. Keep four directories outside every git working tree: A5 approved,
+   A5 received, A6 approved and A6 received. A5 files are
+   `<name>.approved.json` and `<name>.received.json`; A6 files are
+   `<name>.approved.png` and `<name>.received.png`. A name is letters, digits,
+   `_` and `-`, starting with a letter or digit.
+3. To approve an A5 state, review the received file and copy it to the
+   approved directory as `<name>.approved.json`. To approve A6 images, review
+   them, copy each to `<name>.approved.png`, and write `a6-approval.json` in
+   the A6 approved directory yourself; the tool reads it and never writes it:
+
+   ```json
+   {
+     "schema": "diadem-reviewer-station/a6-approval@1",
+     "approvedBy": "<operator>",
+     "approvedAt": "2026-12-07T09:00:00+01:00",
+     "channelTolerance": 0,
+     "images": {
+       "view": { "sha256": "<64 hex>", "maxDifferentPixels": 0 },
+       "report-e5": { "sha256": "<64 hex>", "maxDifferentPixels": 0 }
+     }
+   }
+   ```
+
+   `(Get-FileHash -Algorithm SHA256 view.approved.png).Hash` gives the
+   SHA-256. A pixel differs when any of its red, green, blue or alpha values
+   differs by more than `channelTolerance`; an image passes with its approved
+   size and at most `maxDifferentPixels` differing pixels. Changing an
+   approved image without recording it again is refused.
+4. From the checkout, with `gh auth login` done or `GH_TOKEN` set to the
+   operator's token, print the statuses first, then post them:
+
+   ```powershell
+   $sha = git rev-parse HEAD
+   node tools/native-evidence.mjs --commit $sha --a5-approved <dir> --a5-received <dir> --a6-approved <dir> --a6-received <dir> --dry-run
+   node tools/native-evidence.mjs --commit $sha --a5-approved <dir> --a5-received <dir> --a6-approved <dir> --a6-received <dir>
+   ```
+
+   Exit code 0 means every check passed and was posted, 3 that a check failed
+   and its `failure` was posted, 1 that it refused and posted nothing (or a
+   post failed), and 2 a usage error. Per-file results are printed as
+   `local (stays on this laptop)` lines; keep them there. After posting, the
+   tool re-runs the commit's failed gate runs. A gate run still in progress
+   read the statuses before they existed: re-run it once it ends.
+
+**In CI.** The `native-evidence` workflow runs
+`node tools/native-evidence-gate.mjs --sha <commit>` on the head of each pull
+request into `main`, on each push to `main` and on each `v*` tag. It fails
+unless the newest `drs/A5` and `drs/A6` on that commit are `success` with a
+verdict and were not posted by a bot, printing one line per context with the
+cause and the fix. `tools/package_release.py` runs the same gate and builds no
+archive for a commit that fails it. The `native-evidence-self-test` label on a
+pull request runs the gate on its head with `--self-test`, to show it failing
+and passing without the real contexts.
+
+**For a release.** Post A5 and A6 on the release pull request's head, so that
+its `native-evidence` check passes. Merge it, then run and post them again on
+the merge commit on `main`, whose push re-runs the gate. Build the archive with
+`tools/package_release.py` from that commit, and tag it `v*`; the tag's gate
+reads the same commit's statuses.
