@@ -488,6 +488,11 @@ export const DETT_USER_EVENT_KIND = 'dett-user-event';
 export const STATION_MARKERS_FILE = 'markers.station.json';
 export const STATION_MARKERS_SCHEMA = 'diadem-reviewer-station/markers@1';
 export const MARKER_LABEL_MAX = 80;
+/**
+ * Why a new station marker's label is refused with code label-unreadable: DIAdem 2026 does not read back a text value
+ * with a character outside the Basic Multilingual Plane (#55). Every route that adds a station marker gives this reason.
+ */
+export const UNREADABLE_LABEL = 'a station marker label must be plain text that DIAdem 2026 can read, without a character such as an emoji';
 /** DETT's name for the event of Generate User-Defined Trace Event, as its Event column shows it. */
 export const DETT_USER_DEFINED_EVENT = 'User Defined';
 const ISO_8601 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
@@ -929,7 +934,8 @@ async function removeIfOurs(path, identity, remove, check) {
  * Add one station marker (ADR-0008, decision 3) to `<stationRoot>/<run folder name>/markers.station.json`, the
  * station's run folder, never the LBA run folder (DRS-REQ-014), which is not read. The marker has kind
  * station-marker, `instantMs` in ms after the run's first frame (LBA's axis), a label of at most 80 characters
- * and `createdAt`; an `id`, when given, is kept. Earlier entries are kept in their order; a sidecar that is not
+ * and `createdAt`; an `id`, when given, is kept. A label with a character outside the Basic Multilingual Plane is
+ * refused with code label-unreadable (UNREADABLE_LABEL); a sidecar that already holds one is still read. Earlier entries are kept in their order; a sidecar that is not
  * valid is refused, not replaced. Returns { path, marker, markers }.
  *
  * The read, append and write run under an exclusive lock, `markers.station.json.lock` beside the sidecar, created
@@ -948,6 +954,7 @@ async function removeIfOurs(path, identity, remove, check) {
  * @param {object} [options.fs] replaces node:fs/promises' open (for the lock and the staging file) and rename in tests
  */
 export async function addStationMarker({ runDir, stationRoot, instantMs, label = '', createdAt = new Date().toISOString(), id, lockTimeoutMs = STATION_MARKERS_LOCK_TIMEOUT_MS, fs = { writeFile, rename } }) {
+  if (typeof label === 'string' && /[\uD800-\uDFFF]/.test(label)) refuse('label-unreadable', UNREADABLE_LABEL);
   const marker = { ...(id !== undefined ? { id } : {}), kind: STATION_MARKER_KIND, instantMs, label, createdAt };
   checkStationMarker(marker, 'the new station marker');
   return editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs }, (markers) => ({

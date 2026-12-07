@@ -64,7 +64,7 @@ selectors are refused; labels are never selectors.
 | `cursor.set` | Exactly one of `instantS` or `markerId` | `{state}` |
 | `cursor.step` | `by`, `direction`, filters as below | `{selection: {by,row,instantS}, state}` |
 | `state` | `{}` | Cursor state below |
-| `marker.add` | `label` (at most 80 Unicode code points, empty allowed) | `{marker,state}`; generated station id at the cursor |
+| `marker.add` | `label` (at most 80 Unicode code points, empty allowed; plain text that DIAdem 2026 can read, so a character such as an emoji is refused with `label-unreadable`, exit 1, and the sidecar is unchanged) | `{marker,state}`; generated station id at the cursor |
 | `marker.remove` | `id` | `{marker,state}`; exactly one **station** marker, never a capture/DETT marker |
 | `report.cursor` | `{}` | `{path,kind,pageCount,rendered,acceptance}` |
 | `report.clip` | `fromMarkerId`, `toMarkerId` | Same report metadata; closed, ordered interval; no frames is an error |
@@ -163,7 +163,8 @@ removals or sidecar deletion are visible without reopening. Changed content re-c
 the merged markers at the preserved cursor and invalidates the cached marker step index
 and tied-marker selection. Unchanged content does not rerun whole-trace correlation.
 The stub **does not rewrite** the converted fixture or pretend to have reloaded DIAdem.
-The real driver must reconvert/reload as ADR-0019 decision 4 requires.
+The real driver must reconvert/reload as ADR-0019 decision 4 requires, and add station markers
+through `addStationMarker`, so it refuses a label DIAdem 2026 cannot read with the same `label-unreadable`.
 Clip evidence contains one page record per written frame (including earlier written ties);
 each page's causal state still identifies the last written tie. Neither report type changes
 the cursor. Every document carries `evidence: "stub"`, `rendered: false`, `acceptance: false`.

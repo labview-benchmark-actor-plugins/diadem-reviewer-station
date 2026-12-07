@@ -922,7 +922,8 @@ Function DrsHex(text)
   Next
 End Function
 
-' DIAdem 2026 does not read back a text value with a character outside the Basic Multilingual Plane (#55).
+' DIAdem 2026 does not read back a text value with a character outside the Basic Multilingual Plane (#55). The label
+' check in DrsAddStationMarker gives the reason of UNREADABLE_LABEL in src/convert.mjs before the review closes.
 Function DrsReadableText(text)
   Dim i
   DrsReadableText = True

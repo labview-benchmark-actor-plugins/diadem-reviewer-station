@@ -88,8 +88,10 @@ later, as CI runs.
   the run folder: `{ "schema": "diadem-reviewer-station/markers@1", "markers": [...] }`, each entry with `kind`
   `station-marker`, `instantMs` on LBA's axis, a `label` of at most 80 characters, `createdAt` (a valid ISO 8601
   date and time; a day its month lacks is refused) and an optional `id`. `addStationMarker` in `src/convert.mjs`
-  adds one with the station root checks and a staged write; every conversion merges the file without changing it,
-  and refuses one that breaks these rules.
+  adds one with the station root checks and a staged write, and refuses with `label-unreadable` a label that DIAdem
+  2026 cannot read (a character outside the Basic Multilingual Plane, such as an emoji), the one reason that the
+  review, `tools/station-marker.mjs` and the agent's `marker.add` give; every conversion merges the file without
+  changing it, and refuses one that breaks these rules.
 - Station markers are written under an exclusive lock, `markers.station.json.lock` in the same folder, which holds
   the writer's pid, the time it was taken and a token. A writer that finds it waits about 2 s, then is refused with
   `busy`. The lock is removed when the write ends, also on failure, but a writer that was killed leaves it behind,

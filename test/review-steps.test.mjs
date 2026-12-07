@@ -6,7 +6,7 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { StubDriver } from '../src/agent-stub.mjs';
-import { readStationMarkers, RUN_FILE, STATION_MARKERS_FILE } from '../src/convert.mjs';
+import { readStationMarkers, RUN_FILE, STATION_MARKERS_FILE, UNREADABLE_LABEL } from '../src/convert.mjs';
 import { placeholderPng } from '../src/synthetic-run.mjs';
 import { readTdms } from '../src/tdms-reader.mjs';
 import { agentFixture, treeDigest } from './helpers/agent-fixture.mjs';
@@ -15,7 +15,10 @@ const TOOL = fileURLToPath(new URL('../tools/station-marker.mjs', import.meta.ur
 const TOOLS = dirname(TOOL);
 const SCRIPT = fileURLToPath(new URL('./review-steps.wsf', import.meta.url));
 const EMOJI = '\u{1F600}';
-const UNREADABLE = 'must be plain text that DIAdem 2026 can read, without a character such as an emoji';
+const exactly = (text) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+// The converter's reason for refusing a label DIAdem 2026 cannot read, as the tool and the review give it.
+const TOOL_UNREADABLE = exactly(`The station marker was refused: ${UNREADABLE_LABEL}. Nothing was saved.`);
+const REVIEW_UNREADABLE = `${UNREADABLE_LABEL[0].toUpperCase()}${UNREADABLE_LABEL.slice(1)}; nothing was saved.`;
 const hex = (text) => Array.from({ length: text.length },
   (_, i) => text.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0')).join('');
 const unhex = (text) => String.fromCharCode(...(text.match(/.{4}/g) ?? []).map((unit) => Number.parseInt(unit, 16)));
@@ -63,8 +66,8 @@ test('T-023 P4: tools/station-marker.mjs saves a station marker beside the run a
   const sidecar = await readFile(join(stationRunDir, STATION_MARKERS_FILE));
   for (const [argv, pattern] of [
     [['add', '--instant-ns=0', `--label-hex=${hex(`x${label}`)}`], /at most 80 characters.*Nothing was saved\.$/],
-    [['add', '--instant-ns=0', `--label-hex=${hex(`a${EMOJI}`)}`], new RegExp(`^The station marker was refused: the label ${UNREADABLE}\\. Nothing was saved\\.$`)],
-    [['add', '--instant-ns=0', '--label-hex=D83D'], new RegExp(`^The station marker was refused: the label ${UNREADABLE}\\. Nothing was saved\\.$`)],
+    [['add', '--instant-ns=0', `--label-hex=${hex(`a${EMOJI}`)}`], TOOL_UNREADABLE],
+    [['add', '--instant-ns=0', '--label-hex=D83D'], TOOL_UNREADABLE],
     [['add', '--instant-ns=0', '--label-hex=00e'], /--label-hex must be UTF-16 code units of four hex digits each\. Nothing was saved\.$/],
     [['add', '--instant-ns=86400000000001'], /within a day of the run's first frame\. Nothing was saved\.$/],
     [['add', '--instant-ns=1.5'], /give --instant-ns as whole nanoseconds\. Nothing was saved\.$/],
@@ -279,7 +282,7 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   p4(select('marker-add', [hex(addedLabel)]), { log: `defaults:;${reopened}`, note: ['Station marker added at the cursor.'] });
   p4(['add', hex('\u2713'.repeat(80))], { value: /^s-[0-9a-f-]{36}$/, log: reopened, note: ['Station marker added at the cursor.'] });
   p4(['add', hex(`x${'\u2713'.repeat(80)}`)], { error: /^A station marker label has at most 80 characters; nothing was saved\.$/ });
-  p4(['add', hex(`a${EMOJI}`)], { error: new RegExp(`^A station marker label ${UNREADABLE}; nothing was saved\\.$`) });
+  p4(['add', hex(`a${EMOJI}`)], { error: exactly(REVIEW_UNREADABLE) });
   p4(['group', 'add'], {});
   p4(['add', hex('late')], { error: /^The Data Portal changed since the review opened.*Nothing was saved\.$/ });
   p4(['group', 'remove'], {});
@@ -296,6 +299,14 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     error: /^The review could not be closed to save the station marker; nothing was saved\..*Callback restoration refused \(test\)\.$/,
     log: 'undo' });
   p4(['add', hex('unsaved')], { error: /^This review was not opened by DRS\./ });
+
+  // The review refuses a label DIAdem 2026 cannot read before it closes: Node.js never runs and the sidecar is byte-identical.
+  const sidecarPath = join(stationRunDir, STATION_MARKERS_FILE);
+  const sidecar = await readFile(sidecarPath);
+  const refused = runScript([...lines, ['X', 'add', hex(`a${EMOJI}`)], ['X', 'add', hex('\uD83D')]], env).slice(1);
+  assert.deepEqual(refused.map(([kind, sequence, status, value, , , log]) => [kind, sequence, status, unhex(value), unhex(log)]),
+    ['1', '2'].map((sequence) => ['R', sequence, 'error', REVIEW_UNREADABLE, '']));
+  assert.deepEqual(await readFile(sidecarPath), sidecar, 'a refused label leaves the sidecar byte-identical');
 
   const output = runScript([...lines, ...ops.map((op) => op.line)], env);
 
