@@ -1024,20 +1024,19 @@ Sub DrsShowNote(sheet, note)
   Call DrsMoveCursor(sheet, Empty, note, False)
 End Sub
 
-' E6: one step updates the review once. VIEW does not redraw while the cursor, picture and caption change, then one
-' Refresh redraws it (DIAdem help, "Property: AutoRefresh for View": Refresh has no effect while AutoRefresh is FALSE,
-' so it is restored first). The cursor callback runs once: from the move, or here when the cursor did not move or VIEW
-' did not call it. x Empty leaves the cursor where it is; stepped keeps the step's place at the cursor's new instant.
+' E6: one step updates the review once, and VIEW redraws only what changes: the cursor, the picture and the caption,
+' as they change. A step calls no View.Refresh and leaves AutoRefresh as it is: on the laptop's real run, a Refresh of
+' the review layout, or turning AutoRefresh back on, redrew all of it in about 0.8 s, against under 0.1 s for a step
+' (#77). The cursor callback runs once: from the move, or here when the cursor did not move or VIEW did not call it.
+' x Empty leaves the cursor where it is; stepped keeps the step's place at the cursor's new instant.
 Sub DrsMoveCursor(sheet, x, note, stepped)
-  Dim auto, calls, failure, source, description
+  Dim calls, failure, source, description
   calls = DrsCursorCalls
   DrsReviewNote = note
   If IsEmpty(x) Then DrsReviewNoteX = sheet.Cursor.X1 Else DrsReviewNoteX = x
-  auto = View.AutoRefresh
   On Error Resume Next
-  View.AutoRefresh = False
   DrsStepMoving = True
-  If Err.Number = 0 And Not IsEmpty(x) Then sheet.Cursor.X1 = x
+  If Not IsEmpty(x) Then sheet.Cursor.X1 = x
   If Err.Number = 0 And DrsCursorCalls = calls Then Call DrsCursorChanged(sheet.Cursor)
   DrsStepMoving = False
   If Err.Number = 0 Then
@@ -1047,20 +1046,6 @@ Sub DrsMoveCursor(sheet, x, note, stepped)
   failure = Err.Number
   source = Err.Source
   description = Err.Description
-  Err.Clear
-  View.AutoRefresh = auto
-  If failure = 0 Then
-    failure = Err.Number
-    source = Err.Source
-    description = Err.Description
-    Err.Clear
-  End If
-  If failure = 0 Then Call View.Refresh()
-  If failure = 0 Then
-    failure = Err.Number
-    source = Err.Source
-    description = Err.Description
-  End If
   On Error GoTo 0
   If failure <> 0 Then
     ' A step that did not finish leaves no place to continue from and no note.
@@ -1523,8 +1508,8 @@ End Sub
 ' step kind that has at least two places to go, the rest by written frame. Each kind starts at the first written frame
 ' and steps next, turning at the end; a step that finds nothing there is timed apart. The lists of matching rows are made
 ' again first, so a kind's first step includes making its list. Each sample runs from the step's start through its one
-' cursor callback and VIEW refresh (DIAdem stopwatch 49). The result, also written to the DIAdem logfile, holds only times
-' and counts.
+' cursor callback, with VIEW redrawing the cursor, picture and caption as they change (DIAdem stopwatch 49). The result,
+' also written to the DIAdem logfile, holds only times and counts.
 Function DrsTimeSteps()
   Dim sheet, cols, first, startX, firstX, kinds, groups, counts(4), a, b, k, available, want, done, i, row, direction
   Dim samples(99), kindSamples(99), kindCount, boundary(), boundaryCount, sample, attempts, report, marker, x, events

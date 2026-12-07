@@ -306,14 +306,23 @@ Class TEvents
 End Class
 
 ' Refresh has no effect while AutoRefresh is FALSE (DIAdem help, "Method: Refresh for View"), so such a Refresh is counted apart.
+' Turning AutoRefresh back on redraws the whole layout as a Refresh does (#77, on the laptop), so it counts as one.
 Class TView
-  Public Sheets, Events, ActiveSheet, AutoRefresh
+  Public Sheets, Events, ActiveSheet
+  Private auto
   Private Sub Class_Initialize()
-    AutoRefresh = True
+    auto = True
   End Sub
+  Public Property Get AutoRefresh()
+    AutoRefresh = auto
+  End Property
+  Public Property Let AutoRefresh(value)
+    If value And Not auto Then refreshes = refreshes + 1
+    auto = CBool(value)
+  End Property
   Public Sub Refresh()
     refreshes = refreshes + 1
-    If Not AutoRefresh Then deadRefreshes = deadRefreshes + 1
+    If Not auto Then deadRefreshes = deadRefreshes + 1
   End Sub
 End Class
 

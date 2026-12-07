@@ -830,7 +830,7 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
 
 // E6 (#77): a run long enough that a scan would show. Frames 10 ms apart, all written, with gaps at rows 5001 and 15001; a
 // DETT event 1 ms into each frame, rows 3 and 4 tied and one VI DIAdem cannot read; 1000 VISA calls; 10 markers.
-test('E6: a cursor step updates the review once and reads only a few rows of each channel', {
+test('E6: a cursor step updates the review once, without redrawing all of VIEW, and reads only a few rows of each channel', {
   skip: process.platform !== 'win32',
 }, async (t) => {
   const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
@@ -951,9 +951,10 @@ test('E6: a cursor step updates the review once and reads only a few rows of eac
       assert.ok(shown.includes(part), `${where}: ${JSON.stringify(shown)}`);
     }
     const [callbacks, refreshes, deadRefreshes, captions, liveCaptions, pictures, reads, blocks, autoRefresh] = unhex(counts).split(',');
+    // A View.Refresh, or turning AutoRefresh off and on, redraws the whole layout; VIEW redraws what a step changes.
     assert.deepEqual({ callbacks, refreshes, deadRefreshes, captions, liveCaptions, autoRefresh },
-      { callbacks: '1', refreshes: '1', deadRefreshes: '0', captions: '1', liveCaptions: '0', autoRefresh: 'True' },
-      `${where}: one callback, one caption written while VIEW waits, then one effective refresh`);
+      { callbacks: '1', refreshes: '0', deadRefreshes: '0', captions: '1', liveCaptions: '1', autoRefresh: 'True' },
+      `${where}: one callback and one caption, which VIEW redraws as it changes, and no View.Refresh`);
     assert.ok(Number(pictures) <= 1, `${where}: ${pictures} picture writes`);
     // The first step of a filter lists its rows from blocks; the VI block that DIAdem cannot read is read row by row.
     const listed = op.first && op.line[0] === 'dett' && op.line[2] === '*' ? n : 0;

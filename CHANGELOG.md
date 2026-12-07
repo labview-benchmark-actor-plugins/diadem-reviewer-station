@@ -64,9 +64,9 @@ All notable changes to this repository are recorded here. The format follows
   result file, and the review said nothing was saved; it now says the change may have been saved.
 - A step of the review's context menu stays within the E6 budget (#77): each step builds the list of rows it can stop
   at once per review open and finds its place by binary search, instead of reading a channel from the cursor (a gap
-  step read every frame); the cursor callback reads each channel once; and VIEW redraws once per step, with its
-  `AutoRefresh` off while the cursor, picture and text box change, instead of once for each. `DrsTimeSteps` times the
-  100 steps of E6 with E1 shown.
+  step read every frame); the cursor callback reads each channel once; and a step calls no `View.Refresh`, so VIEW,
+  with its `AutoRefresh` on, redraws only the cursor, picture and text box as they change, where a refresh redrew the
+  whole layout in about 0.8 s on a real run. `DrsTimeSteps` times the 100 steps of E6 with E1 shown.
 
 ## [0.1.0] - 2026-12-06
 

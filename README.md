@@ -241,8 +241,8 @@ even away and back to the same instant, the next step starts strictly after (or 
 station marker's note in the text box goes once the cursor leaves its instant, and does not come back with the
 cursor. A step finds its place in a list of the rows it can stop at, which it builds on its first use after the
 review opens (for a DETT or VISA step, the first use with that type, VI or duration); it follows a change in a channel's
-length, but a value edited by hand in the review's channels only after the review is opened again. Each step redraws
-VIEW once (E6, #77). Besides the frame,
+length, but a value edited by hand in the review's channels only after the review is opened again. A step lets VIEW
+redraw only the cursor, picture and text box, never the whole layout (E6, #77). Besides the frame,
 the text box shows
 the written frame nearest the cursor and its distance (P5), and the shown frame's interval and whether it is a gap,
 with the DETT events and NI I/O Trace calls from it up to the next written frame: their counts, the first VI and

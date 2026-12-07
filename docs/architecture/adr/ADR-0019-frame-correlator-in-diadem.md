@@ -111,9 +111,13 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    review opens, the list of rows it can stop at, with their `Time_s`, and then
    finds its place by binary search, so it scans no channel from the cursor;
    a change in a channel's length rebuilds the list (#77). The step sets the
-   cursor, picture and text box with VIEW's `AutoRefresh` off, then redraws
-   VIEW once: DIAdem's help documents that `View.Refresh` does nothing while
-   `AutoRefresh` is off, so it is restored first. `UIAutoRefreshSet` is not
+   cursor, picture and text box and leaves VIEW's `AutoRefresh` on, so VIEW
+   redraws only what changes; it calls no `View.Refresh`. DIAdem's help
+   advises turning `AutoRefresh` off only for a script that changes many
+   properties or channel contents. On the laptop's real run, a `View.Refresh`
+   of the review layout, or turning `AutoRefresh` back on, redrew all of it in
+   about 0.8 s, against under 0.1 s for a step that let VIEW redraw what
+   changed (#77). `UIAutoRefreshSet` is not
    used: it governs updates for changes to channel data and properties, which
    a step does not make.
    The live layout refuses a missing `ShownRow` channel or a different row
