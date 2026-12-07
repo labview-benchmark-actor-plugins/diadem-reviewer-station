@@ -643,11 +643,21 @@ test('T-023 E7 native: tools/diadem-agent.ps1 answers one JSON line per request,
   } finally {
     await release();
   }
-  // A child stopped at its deadline abandons the mutex; the next child takes it.
+  // A child stopped at its deadline abandons the mutex; the next call is refused once so DIAdem is inspected, then
+  // the following call proceeds.
   const anchor = await holdMutex(stub.mutexName, 'abandoned');
   try {
-    const [answer] = answersOf(await runAgentChild(join(folder, 'one'), [requests[0]]), 1);
-    assert.equal(answer.status, 'run');
+    await writeStub(join(folder, 'abandoned'), { instances: 'one', scenario: 'agent', mutexName: stub.mutexName });
+    const [refused, next] = answersOf(await runAgentChild(join(folder, 'abandoned'), [requests[0], requests[1]]), 2);
+    assert.deepEqual([refused.ok, refused.code], [false, 'diadem-busy']);
+    assert.match(refused.detail, /stopped unexpectedly\. Inspect DIAdem before retrying; no command was sent\./);
+    assert.equal(next.status, 'run');
+    const contacts = async (name) => (await readCalls(join(folder, name))).filter((call) => /^(create|command|instances)/.test(call));
+    await writeStub(join(folder, 'single'), { instances: 'one', scenario: 'agent' });
+    answersOf(await runAgentChild(join(folder, 'single'), [requests[1]]), 1);
+    assert.ok((await contacts('single')).length > 0);
+    assert.deepEqual((await contacts('abandoned')).map((call) => call.replace(/ held /, ' ')),
+      (await contacts('single')).map((call) => call.replace(/ held /, ' ')), 'the refused call contacts nothing');
   } finally {
     await anchor();
   }

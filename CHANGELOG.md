@@ -16,7 +16,7 @@ All notable changes to this repository are recorded here. The format follows
   `DrsSetCursor` added to `diadem/review.vbs`), and every result is checked against `run.tdms` at DIAdem's own
   cursor. As in the stub, `open` without P6 sets the cursor to 0, clearing the review's step selection. New error
   codes `diadem-unavailable`, `diadem-busy`, `diadem-failed`, `diadem-timeout` (a call past its deadline: 120 s for
-  `open`, 60 s otherwise; the automation child is stopped and replaced), `not-review-layout`, `diadem-mismatch` and
+  `open`, 60 s otherwise; the automation child is stopped and replaced, and the next call is refused once as `diadem-busy` so DIAdem is inspected first), `not-review-layout`, `diadem-mismatch` and
   `review-stale` (a station marker's id or exact nanosecond time differs from the shown `run.tdms`, checked before
   any cursor call); `report.cursor` and `report.clip` fail with `report-unavailable` until the
   REPORT slice is wired. Without DIAdem the driver fails explicitly and never falls back to the stub; the child runs
