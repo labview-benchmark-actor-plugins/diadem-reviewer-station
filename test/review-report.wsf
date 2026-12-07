@@ -219,9 +219,10 @@ Class TRepSheet
       End If
     Next
     stream.Close
-    If exported = swapAt Then
+    lastExport = file
+    If exported = swapAt And swapFail Then
       Call SwapReports(file)
-      If swapFail Then Err.Raise 1515, "Test", "Export failed (test)."
+      Err.Raise 1515, "Test", "Export failed (test)."
     End If
   End Sub
 End Class
@@ -249,6 +250,11 @@ Class TRepSheets
     If Not List.Exists(name) Then Err.Raise 9, "Test", "No REPORT sheet " & name
     If List.Count = 1 Then Err.Raise 1515, "Test", "The last REPORT sheet cannot be removed."
     List.Remove name
+    ' The sheet of the export swapAt names is removed after DRS has checked that export's file, before the next page.
+    If name = "DRS Report" And exported = swapAt And swapAt > 0 And Not swapFail And Not swapDone Then
+      swapDone = True
+      Call SwapReports(lastExport)
+    End If
     If Report.ActiveSheet.Name = name Then Set Report.ActiveSheet = List.Items()(0)
   End Sub
 End Class
@@ -257,7 +263,7 @@ Class TReport
   Public Sheets, ActiveSheet
 End Class
 
-Dim Data, View, Report, fso, source, testLog, answers, answerIndex, sequence, exported, exportFail, swapAt, swapMode, swapTarget, swapFail
+Dim Data, View, Report, fso, source, testLog, answers, answerIndex, sequence, exported, exportFail, swapAt, swapMode, swapTarget, swapFail, swapDone, lastExport, errorNumber
 Dim eReportObjectText, eReportObjectImage, eRelativePositionRightTop, ePageOrientationLandscape
 eReportObjectText = 5
 eReportObjectImage = 7
@@ -395,8 +401,12 @@ Sub Run(fields)
       swapMode = fields(3)
       swapTarget = Unhex(fields(4))
       swapFail = (fields(5) = "fail")
+      swapDone = False
     Case "layout"
       value = LayoutText(DrsReportLayout(Split(Unhex(fields(3)), vbLf), Decode(fields(2))))
+    Case "errnum"
+      ' The last failed operation's Err.Number, less vbObjectError (1516 for a DRS refusal).
+      value = CStr(errorNumber - vbObjectError)
     Case "em"
       value = DrsReportEm(ChrW(CLng("&H" & fields(2))))
     Case "othersheet"
@@ -412,9 +422,8 @@ Class TPoint
   Public Tag
 End Class
 
-' A layout as size, then x, y and text of each placed line, separated by vbLf and tabs.
-' Test only: after the export that swapAt names, the reports folder is renamed to reports-away and replaced, as another
-' process could, by a junction to swapTarget ("junction") or by a new folder ("folder"). "decoy" modes also put a file
+' Test only: after the export that swapAt names (with "fail", inside that export, which then fails; otherwise once
+' DRS removes that page's sheet), the reports folder is renamed to reports-away and replaced, as another process could, by a junction to swapTarget ("junction") or by a new folder ("folder"). "decoy" modes also put a file
 ' named as the export's file in the new reports folder, which DRS must not remove.
 Sub SwapReports(file)
   Dim reports, decoy, stream
@@ -432,6 +441,8 @@ Sub SwapReports(file)
     stream.Close
   End If
 End Sub
+
+' A layout as size, then x, y and text of each placed line, separated by vbLf and tabs.
 Function LayoutText(layout)
   Dim item
   If IsEmpty(layout(1)) Then
@@ -500,6 +511,7 @@ Do Until WScript.StdIn.AtEndOfStream
         Call Run(fields)
         If Err.Number <> 0 Then
           failure = Err.Description
+          errorNumber = Err.Number
           On Error GoTo 0
           Call Result("error", failure)
         End If

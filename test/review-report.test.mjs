@@ -667,7 +667,7 @@ test('T-023 E5, P7: the reports folder is checked again before each export, the 
   };
   // The partial file the message names, left in the folder renamed away, holding the pages exported before the swap.
   const leftIn = async (label, made, reports, away, pages) => {
-    const named = made.value.match(/ The unfinished report (.+) was left in place\.$/);
+    const named = made.value.match(/^.* The unfinished report (.+) was left in place\.$/);
     assert.ok(named, `${label}: ${made.value}`);
     assert.equal(join(named[1], '..'), reports);
     const name = basename(named[1]);
@@ -692,7 +692,29 @@ test('T-023 E5, P7: the reports folder is checked again before each export, the 
     assert.match(made.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under .*reports: it is a link or junction/, '(ii)');
     await leftIn('(ii)', made, reports, away, 3);
   }
+  // (v) After page 1, reports becomes an ordinary empty folder, which passes the folder's check: the partial file is
+  // no longer there, so page 2 is not exported into a new file and pages 2 to 3 are never published.
+  {
+    const { made, reports, away } = await clipWith(['1', 'folder', hex(lbaRun), 'ok']);
+    assert.equal(made.status, 'error', `(v): ${made.value}`);
+    assert.match(made.value, /^\[DRS-REPORT:report-target\] The unfinished report .*reports\\~partial-[^ ]+ changed or disappeared before page 2; nothing was saved\./, '(v)');
+    await leftIn('(v)', made, reports, away, 1);
+    assert.deepEqual(await readdir(reports), [], '(v): the new folder gets no file');
+    assert.ok(!(await readdir(away)).includes(clipName), '(v): nothing published');
+  }
   assert.deepEqual(await treeDigest(lbaRun), lbaBefore, 'nothing written in the LBA run folder');
+  // (vi) A file named reports where the folder would be made: refused as a DRS refusal, not a raw error.
+  {
+    const stationRunDir = join(parent, 'station-file', runName);
+    await mkdir(stationRunDir, { recursive: true });
+    await writeFile(join(stationRunDir, 'reports'), 'not a folder');
+    const results = runScript([...load, ['REVIEW', hex(join(stationRunDir, RUN_FILE))], ['X', 'set', token(0.1)], ['X', 'cursor'], ['X', 'errnum']]);
+    assert.equal(results[1].status, 'error');
+    assert.match(results[1].value, /^\[DRS-REPORT:report-target\] The reports folder .*reports could not be created \(.+\)\. Nothing was saved\.$/, '(vi)');
+    assert.equal(results[2].value, '1516', '(vi): Err.Number is vbObjectError + 1516');
+    assert.equal(await readFile(join(stationRunDir, 'reports'), 'utf8'), 'not a folder');
+    assert.deepEqual(await readdir(stationRunDir), ['reports'], '(vi): nothing else is created');
+  }
   // (iii) Page 2's export fails just after the swap, so the removal follows: a file of the partial's name behind the
   // junction, or in a plain folder put in place of reports, is not this report's and stays.
   for (const [mode, where] of [['junction-decoy', decoyRun], ['folder-decoy', null]]) {

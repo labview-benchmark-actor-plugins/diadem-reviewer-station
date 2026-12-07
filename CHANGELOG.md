@@ -50,7 +50,7 @@ All notable changes to this repository are recorded here. The format follows
   `[DRS-REPORT:<code>]` before any page is made. Every line is on the page: a dense page uses smaller text and columns,
   down to 1 % of the page height, and is refused (`report-too-dense`) if it still does not fit. Lines are in Courier
   New on a landscape sheet, wrapped and cut by bounded character widths (0.6 em, 1.2 em for every UTF-16 code unit
-  from U+1100 up) so none passes its column, in work bounded by the column's rows whatever the text's length. The clip prompt takes a row as `#<row>` and anything else as an id. A report never replaces a file and never writes in the LBA run folder (the reports folder is checked again before each page's export, the publish and the removal of its unfinished file, which is removed only while it is still the file this report wrote)
+  from U+1100 up) so none passes its column, in work bounded by the column's rows whatever the text's length. The clip prompt takes a row as `#<row>` and anything else as an id. A report never replaces a file and never writes in the LBA run folder (the reports folder is checked again before each page's export, the publish and the removal of its unfinished file, which is appended to, published or removed only while it is still the file this report wrote, by its size and last-written time; a reports folder that cannot be created is refused as `report-target`)
   or `run.tdms`. `DrsReportCursor`, `DrsReportClip` and `DrsReportClipByIds` return the path, pages and elapsed ms
   for the E7 DIAdem driver. Host-free regressions run `diadem/report.vbs` against REPORT stand-ins
   (`test/review-report.test.mjs`); native acceptance remains #35's.

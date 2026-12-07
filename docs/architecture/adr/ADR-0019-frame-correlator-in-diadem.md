@@ -235,11 +235,20 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
      checked again, creating nothing, against the same run folder before
      every page's export, before the publish and before the removal of the
      unfinished file (as T-014.1 asks of the converter): a refusal there is
-     `report-target` and names the unfinished file it left. That file is
-     removed only while its size and last-written time are still those this
-     report recorded after its last export; otherwise it is left and named.
-     The window between a check and DIAdem's own write cannot be closed from
-     VBScript. The reports folder must be in
+     `report-target` and names the unfinished file it left. After every
+     export the unfinished file must exist (else `report-failed`, naming the
+     page), and its size and last-written time are recorded. One test decides
+     ownership: the file exists with the recorded size and last-written time.
+     Before every export after the first and before the publish, after the
+     folder's check, the file must still be owned, else `report-target`: it
+     changed or disappeared, and nothing is exported or published (an empty
+     folder put in place of `reports` passes the folder's check, but would
+     otherwise get the later pages alone). The file is removed only while the
+     folder passes its check and the file is owned; otherwise it is left and
+     named. The window between a check and DIAdem's own write cannot be closed
+     from VBScript. A reports folder that cannot be created (a file of that
+     name, or a run folder that denies it) is `report-target`. The reports
+     folder must be in
      the station's folder for the run (`report-target`): never in a
      `captures\run-*` folder, in the LBA run folder, in any folder holding an
      LBA run file, or through a link or junction (DRS-REQ-014). The report
