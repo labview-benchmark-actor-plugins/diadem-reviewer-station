@@ -377,6 +377,7 @@ The [wiki](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-st
 [`docs/`](docs/) and is the place to read it:
 - [Architecture description](docs/architecture/overview.md) and its [decisions](docs/architecture/adr/README.md);
 - [Software requirements](docs/requirements/srs.md), traced in the [RTM](docs/requirements/rtm.csv);
+- [API surface](docs/requirements/api-surface.csv), one row per public element;
 - [Test plan](docs/testing/test-plan.md).
 
 Edit `docs/`, not the wiki: the `wiki` workflow validates the generated wiki on every pull request
