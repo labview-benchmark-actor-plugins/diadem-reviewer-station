@@ -327,6 +327,26 @@ test('T-023 E7 native: a station marker moved by 500 ns outside the review is st
   await fails('state', {}, 'review-stale');
 });
 
+test('T-023 E7 native: two station markers at one instant swapped in the sidecar are stale; restored, fresh again', async () => {
+  const tied = [{ id: 's-invented-a', instantMs: 300, label: 'invented a' }, { id: 's-invented-b', instantMs: 300, label: 'invented b' }];
+  const { f, automation, ok, fails } = await setup({ stationMarkers: tied });
+  await ok('open', f.args);
+  const file = join(f.converted.stationRunDir, STATION_MARKERS_FILE);
+  const tdms = join(f.converted.stationRunDir, 'run.tdms');
+  const original = await readFile(file, 'utf8');
+  const sidecar = JSON.parse(original);
+  sidecar.markers.reverse();
+  const swapped = JSON.stringify(sidecar);
+  await writeFile(file, swapped);
+  const before = { calls: automation.calls.length, tdms: await readFile(tdms) };
+  await fails('cursor.set', { instantS: 0.3 }, 'review-stale');
+  assert.equal(automation.calls.length, before.calls, 'no automation call');
+  assert.equal(await readFile(file, 'utf8'), swapped, 'the sidecar is not written');
+  assert.deepEqual(await readFile(tdms), before.tdms, 'run.tdms is not written');
+  await writeFile(file, original);
+  await ok('cursor.set', { instantS: 0.3 });
+});
+
 test('T-023 E7 native: a stale sidecar stops cursor.set and cursor.step before DIAdem, keeping cursor and tie place', async () => {
   const tied = [{ id: 's-invented-a', instantMs: 0, label: 'invented a' }, { id: 's-invented-b', instantMs: 0, label: 'invented b' }];
   const { f, automation, ok, fails } = await setup({ stationMarkers: tied });

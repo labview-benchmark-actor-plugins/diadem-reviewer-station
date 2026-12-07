@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readStationMarkers, RUN_FILE, STATION_MARKER_KIND } from './convert.mjs';
+import { readStationMarkers, RUN_FILE, stableByTime, STATION_MARKER_KIND } from './convert.mjs';
 import { AgentError } from './agent-contract.mjs';
 import { StubDriver } from './agent-stub.mjs';
 import { tdmsTimeToUnixNs } from './tdms-reader.mjs';
@@ -259,14 +259,14 @@ export class DiademDriver {
   async checkFresh() {
     const sidecar = (await readStationMarkers(this.context.stationRunDir)) ?? [];
     const key = (id, label) => JSON.stringify([id, label]);
-    const want = sidecar.map((marker) => ({ key: key(marker.id ?? '', marker.label),
-      timeNs: this.run.t0Ns + BigInt(Math.round(marker.instantMs * 1e6)) }));
+    // The station markers of run.tdms, in row order, must be the sidecar's as the converter orders them: by time,
+    // ties in sidecar order (stableByTime). Tie order is part of freshness, because conversion keeps source order and
+    // marker steps visit ties in row order. Converter and check share one time formula, and a TDMS timestamp
+    // round-trips its nanoseconds exactly.
+    const want = stableByTime(sidecar.map((marker) => ({ key: key(marker.id ?? '', marker.label),
+      timeNs: this.run.t0Ns + BigInt(Math.round(marker.instantMs * 1e6)) })), (marker) => marker.timeNs);
     const have = this.run.markers.filter((marker) => marker.kind === STATION_MARKER_KIND)
       .map((marker) => ({ key: key(marker.id, marker.label), timeNs: marker.timeNs }));
-    const order = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.timeNs < b.timeNs ? -1 : a.timeNs > b.timeNs ? 1 : 0);
-    want.sort(order);
-    have.sort(order);
-    // Converter and check share one formula, and a TDMS timestamp round-trips its nanoseconds exactly.
     if (want.length !== have.length || want.some((marker, i) => marker.key !== have[i].key || marker.timeNs !== have[i].timeNs)) {
       throw new AgentError('review-stale');
     }

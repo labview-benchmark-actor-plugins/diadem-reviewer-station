@@ -261,7 +261,8 @@ Run it from the station's checkout, on the Windows station with the licensed DIA
   (`station-marker-not-found`) before DIAdem is called. Every command first checks that the sidecar's station
   markers are the ones of the `run.tdms` that DIAdem shows: the same ids, and each time to the nanosecond (the
   converter and the check share `t0 + round(instantMs × 10⁶)` ns, and a TDMS timestamp round-trips its nanoseconds
-  exactly). A sidecar changed outside the review, even a marker moved by 500 ns, is `review-stale`; `cursor.set`
+  exactly), in the same row order: by time, ties in sidecar order, as the converter orders them. A sidecar changed
+  outside the review, even a marker moved by 500 ns or two markers at one instant swapped, is `review-stale`; `cursor.set`
   and `cursor.step` refuse it before resolving a selector or calling DIAdem, so the cursor and the step selection
   stay as they were. Capture and DETT markers are read-only. The run folder is never written.
 - **REPORT.** `report.cursor` and `report.clip` fail with `report-unavailable` (exit 1) and write nothing until the
