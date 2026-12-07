@@ -180,6 +180,8 @@ export function selectReruns(runs, { sha, workflow }) {
   const latest = new Map();
   for (const run of runs ?? []) {
     if (run?.head_sha !== sha || run.path !== workflow || !['push', 'pull_request'].includes(run.event)) continue;
+    // Another label on the pull request starts the self-test workflow only to skip its job; that run read nothing.
+    if (run.conclusion === 'skipped') continue;
     const key = `${run.event} ${run.head_branch ?? ''}`;
     const current = latest.get(key);
     if (!current || run.run_number > current.run_number) latest.set(key, run);

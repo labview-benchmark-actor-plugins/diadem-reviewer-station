@@ -107,7 +107,7 @@ test('a status payload must use a known context, a verdict state and no link but
   assert.throws(() => validateStatus({ ...good, run: 'x' }), /exactly context/);
 });
 
-test('the gate re-runs only the latest failed gate run per event and branch', () => {
+test('the gate re-runs only the latest failed gate run per event and branch, past a skipped one', () => {
   const run = (id, extra) => ({
     id, run_number: id, head_sha: SHA, path: GATE_WORKFLOWS.release, event: 'pull_request', head_branch: 'release',
     status: 'completed', conclusion: 'failure', ...extra,
@@ -120,6 +120,7 @@ test('the gate re-runs only the latest failed gate run per event and branch', ()
     run(6, { head_sha: PARENT }),
     run(7, { event: 'workflow_dispatch' }),
     run(8, { event: 'push', head_branch: 'develop', status: 'in_progress', conclusion: null }),
+    run(9, { path: GATE_WORKFLOWS.selfTest, conclusion: 'skipped' }),
   ];
   assert.deepEqual(selectReruns(runs, { sha: SHA, workflow: GATE_WORKFLOWS.release }), [2, 4]);
   assert.deepEqual(selectReruns(runs, { sha: SHA, workflow: GATE_WORKFLOWS.selfTest }), [5]);
