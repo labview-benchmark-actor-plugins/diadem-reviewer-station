@@ -55,6 +55,7 @@ FILES = (
     "tools/open-requirements.ps1",
     "tools/open-review.ps1",
     "tools/prepare-review.mjs",
+    "tools/station-marker.mjs",
     "vendor/ecosystem-requirements/VENDORED.md",
     "vendor/ecosystem-requirements/ecosystem-requirements.schema.json",
     "vendor/lba-dett/VENDORED.md",

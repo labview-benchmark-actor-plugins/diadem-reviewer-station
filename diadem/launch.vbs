@@ -21,6 +21,8 @@ Sub DrsLaunchOpen()
   If Not ScriptCmdIsLoaded(library) Then Call ScriptCmdAdd(library, "temporary")
   ' A DIAdem that the launcher started can load example data at startup; no user data is in it yet.
   If Err.Number = 0 And CStr(DrsLaunchFresh) = "1" Then Call Data.Root.Clear()
+  ' Station markers (P4) run tools/station-marker.mjs beside this folder.
+  If Err.Number = 0 Then Call DrsReviewSetTools(fso.BuildPath(fso.GetParentFolderName(folder), "tools"))
   If Err.Number = 0 Then Call DrsOpenReview(DrsLaunchTdms)
   If Err.Number = 0 Then
     DrsLaunchResult = "opened"

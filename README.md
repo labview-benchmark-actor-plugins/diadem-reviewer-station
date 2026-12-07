@@ -109,6 +109,12 @@ later, as CI runs.
   Handle-relative creation through a native helper (`NtCreateFile` relative to a verified directory handle, or
   `openat` with `O_NOFOLLOW`) fixes both;
   [DRS#22](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/22) tracks it.
+- `tools/station-marker.mjs` is the review's station marker step (P4): `add --instant-ns=<ns> --label-hex=<hex>` or
+  `remove --id-hex=<hex>`, with `--run-folder`, `--station-root` and `--result <file>`. Text arrives as UTF-16 code
+  units in hex, so no quoting or code page applies. It adds or removes one station marker with `addStationMarker` or
+  `removeStationMarker` and converts the run again. Its result file, outside the run folder, holds the status (`ok`,
+  `refused`, `in-use`, `not-converted` or `failed`), the marker id and a message; only `ok` exits 0. `refused` and
+  `failed` saved nothing; `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`.
 - `src/uniform.mjs`: the `Uniform` group
   ([ADR-0010](docs/architecture/adr/ADR-0010-sv-analyses-that-fit.md)): each CPU, RAM, disk and GPU curve on a
   0.1 s grid by linear interpolation, NaN before the first sample, after the last and in a gap of more than 0.5 s;
@@ -193,6 +199,35 @@ The live cursor uses `Frames/ShownRow` from the current converter, with no
 backward scan through unwritten packets. An older or incomplete index is
 refused and rolled back. Reconvert the original capture to a **new station
 output** rather than modifying the capture or overwriting previous evidence.
+
+The review sheet's context menu (right-click in any of its areas) moves the one crosshair cursor, and the picture,
+its text box and every chart follow (DRS-REQ-023, [ADR-0019](docs/architecture/adr/ADR-0019-frame-correlator-in-diadem.md)):
+
+- **First**, **Previous**, **Next** and **Last written frame** (P2); a tie of written packets is one frame.
+- **Previous** and **Next marker**, over the `Markers` group: LBA's markers, DETT User Defined events and station
+  markers (P4).
+- **Previous** and **Next gap**: an unwritten packet, or a written frame whose interval is above twice the run's
+  median written interval (E3).
+- **Previous** and **Next DETT event of a type or VI...**, and **Previous** and **Next VISA call slower than...** (E2).
+  DIAdem asks for the type number and the VI (empty matches any; it offers those of the first DETT event at the
+  shown frame), or for the duration in seconds. Repeating a step visits events at one instant in row order.
+- **Add station marker at cursor...**, with a label of at most 80 characters, and **Remove station marker
+  '&lt;label&gt;'** for a station marker at the cursor (P4).
+
+At a boundary, or with no match, the cursor stays and the text box says so. Besides the frame, the text box shows
+the written frame nearest the cursor and its distance (P5), and the shown frame's interval and whether it is a gap,
+with the DETT events and NI I/O Trace calls from it up to the next written frame: their counts, the first VI and
+the first call (E1). A trace that the run does not hold is named as absent, not counted as 0. The **DRS Frame timing**
+sheet holds the histogram of the written frames' `Interval_s` in 40 classes of a tenth of the median, with the gap
+threshold drawn as a tall line, and counts the gaps (E3).
+
+A station marker is written only to the station's `markers.station.json`, never to the run folder (DRS-REQ-014,
+[ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)). DIAdem holds the loaded
+`run.tdms` open, so adding or removing one closes the review, runs `node tools\station-marker.mjs` (Node.js 24 or
+later must be on DIAdem's `PATH`), which saves the sidecar and converts the run again, and opens the review again at
+the same cursor. It does so only while the Data Portal holds just the review; otherwise nothing is saved. A refused
+change, such as a longer label or an unknown id, leaves the sidecar as it was and the review open, and DIAdem shows
+the reason.
 
 See the [T-015 operator trial](docs/testing/test-plan.md#t-015-operator-trial)
 for the real-data checks and what to report. Host-free tests may still use

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { convertRun, injectedDettSource, injectedVisaSource } from '../../src/convert.mjs';
+import { addStationMarker, convertRun, injectedDettSource, injectedVisaSource } from '../../src/convert.mjs';
 import { syntheticDettTrace, syntheticVisaCalls, writeSyntheticRun } from '../../src/synthetic-run.mjs';
 import { Agent } from '../../src/agent.mjs';
 import { StubDriver } from '../../src/agent-stub.mjs';
@@ -10,7 +10,7 @@ import { SALT_FILE } from '../../src/agent-store.mjs';
 export const TEST_SALT = Buffer.alloc(32, 0x42);
 export const LABELS = ['invented clip start', 'invented middle marker', 'invented clip end'];
 
-export async function agentFixture(parent) {
+export async function agentFixture(parent, { stationMarkers = [] } = {}) {
   const run = await writeSyntheticRun(parent, {
     frames: false, gpu: false, resources: { atMs: [0, 200, 600], disks: [], counters: [] },
     markers: [100, 200, 700].map((instantMs, i) => ({
@@ -27,6 +27,7 @@ export async function agentFixture(parent) {
   Object.assign(dett.events[4], { eventType: 26, vi: dett.events[3].vi });
   const visa = syntheticVisaCalls(run.t0Us, { offsetsUs: [-50000, 100000, 200000, 600000, 700000] });
   const stationRoot = join(parent, 'station');
+  for (const marker of stationMarkers) await addStationMarker({ runDir: run.runDir, stationRoot, ...marker });
   const converted = await convertRun({
     runDir: run.runDir, stationRoot, dett: injectedDettSource(dett), visa: injectedVisaSource(visa),
   });

@@ -6,6 +6,18 @@ All notable changes to this repository are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Frame correlator commands in the DIAdem review (DRS-REQ-023, ADR-0019, #55), all on the one crosshair cursor: the
+  review sheet's context menu steps to the first, previous, next and last written frame (P2), the previous or next
+  marker, gap (E3), DETT event of a type or VI, or VISA call slower than a duration (E2), and adds or removes a station
+  marker at the cursor (P4). The frame's text box adds the nearest written frame and its distance (P5), and the
+  frame's interval with the DETT event and NI I/O Trace call counts, first VI and first call up to the next written
+  frame (E1). A **DRS Frame timing** sheet shows the histogram of `Interval_s` and counts the gaps (E3). A station
+  marker is saved only to the station sidecar by the new `tools/station-marker.mjs`, which converts the run again;
+  the review closes and reopens at the same cursor, and the run folder stays unchanged. Host-free regressions run
+  `diadem/review.vbs` against DIAdem stand-ins and the agent stub's known answers; native acceptance remains #35's.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

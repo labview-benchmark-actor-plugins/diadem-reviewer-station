@@ -100,6 +100,7 @@ End Class
 
 Class TestEvents
   Private callbacks
+  Public OnShowingContextMenu, OnContextMenuPointSelected
   Public Property Get OnCursorChanged()
     OnCursorChanged = callbacks
   End Property
@@ -147,14 +148,26 @@ Sub BuildReviewForTest(tdms)
     Exit Sub
   End If
   Call DataFileLoad(tdms, "TDMS", "Load")
+  Call Data.Root.ChannelGroups.Put("DRS Frame timing", Empty, 4)
+  Call View.Sheets.Add("DRS Frame timing")
   Call View.Sheets.Add("DRS Review")
   Call AddUserCommandToEvent("View.Events.OnCursorChanged", "DrsCursorChanged")
+  Call AddUserCommandToEvent("View.Events.OnShowingContextMenu", "DrsReviewMenuShowing")
+  Call AddUserCommandToEvent("View.Events.OnContextMenuPointSelected", "DrsReviewMenuSelected")
   Call View.Refresh()
 End Sub
 
 Sub AddUserCommandToEvent(eventName, command)
-  Call Expect("Event registration target", eventName, "View.Events.OnCursorChanged")
-  View.Events.OnCursorChanged = View.Events.OnCursorChanged & "; " & command
+  Select Case eventName
+    Case "View.Events.OnCursorChanged"
+      View.Events.OnCursorChanged = View.Events.OnCursorChanged & "; " & command
+    Case "View.Events.OnShowingContextMenu"
+      View.Events.OnShowingContextMenu = View.Events.OnShowingContextMenu & "; " & command
+    Case "View.Events.OnContextMenuPointSelected"
+      View.Events.OnContextMenuPointSelected = View.Events.OnContextMenuPointSelected & "; " & command
+    Case Else
+      Call Expect("Event registration target", eventName, "a VIEW cursor or context-menu event")
+  End Select
 End Sub
 
 Function CreateDataFileHeaderAccess()
@@ -198,6 +211,8 @@ Set View = New TestView
 Set View.Sheets = New TestSheets
 Set View.Events = New TestEvents
 View.Events.OnCursorChanged = "OperatorCursorChanged; OtherCursorChanged"
+View.Events.OnShowingContextMenu = "OperatorMenuShowing"
+View.Events.OnContextMenuPointSelected = "OperatorMenuSelected"
 Set header = New NamedList
 loads = 0
 indexed = True
@@ -210,6 +225,12 @@ rejectCallbacks = False
 Call View.Sheets.Add("DRS Review")
 Call Expect("Existing review", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] DRS Review already exists. Use its sheet or start a separate review session.")
 Call View.Sheets.Remove("DRS Review")
+Call View.Sheets.Add("DRS Frame timing")
+Call Expect("Existing timing sheet", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] DRS Frame timing already exists. Use its review or start a separate review session.")
+Call View.Sheets.Remove("DRS Frame timing")
+Call Data.Root.ChannelGroups.Put("DRS Frame timing", Empty, 0)
+Call Expect("Portal with the timing group", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] Data Portal already contains a station group. Use an empty review session.")
+Call Data.Root.ChannelGroups.Remove("DRS Frame timing")
 Call Data.Root.ChannelGroups("Group").Channels.Put("Operator channel", 0, 0)
 Call Expect("Portal with data", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] Data Portal is not empty. Use an empty review session; DRS will not clear your data.")
 Call Data.Root.ChannelGroups("Group").Channels.Remove("Operator channel")
@@ -258,15 +279,20 @@ For Each originalCallbacks In Array("", "OperatorCursorChanged; OtherCursorChang
   View.Events.OnCursorChanged = originalCallbacks
   Call Expect("Failure after event registration", Attempt(), "1519 VIEW refresh failed (test).")
   Call Expect("Restored cursor callbacks", View.Events.OnCursorChanged, originalCallbacks)
+  Call Expect("Restored menu-showing callbacks", View.Events.OnShowingContextMenu, "OperatorMenuShowing")
+  Call Expect("Restored menu-selected callbacks", View.Events.OnContextMenuPointSelected, "OperatorMenuSelected")
   Call Expect("Groups after late rollback", Data.Root.ChannelGroups.Count, 1)
   Call Expect("Root after late rollback", Data.Root.Properties("name").Value, "Operator portal")
   Call Expect("Sheet after late rollback", View.Sheets.Exists("DRS Review"), False)
+  Call Expect("Timing sheet after late rollback", View.Sheets.Exists("DRS Frame timing"), False)
 Next
 rejectCallbacks = True
 Call Expect("Callback rollback error preserves original cause", Attempt(), "1519 VIEW refresh failed (test). Rollback incomplete: [1520] Callback restoration refused (test).")
 Call Expect("Callback rollback error still removes groups", Data.Root.ChannelGroups.Count, 1)
 Call Expect("Callback rollback error still restores properties", Data.Root.Properties("name").Value, "Operator portal")
 Call Expect("Callback rollback error still removes sheet", View.Sheets.Exists("DRS Review"), False)
+Call Expect("Callback rollback error still restores the menu callbacks", View.Events.OnShowingContextMenu & "|" & View.Events.OnContextMenuPointSelected, "OperatorMenuShowing|OperatorMenuSelected")
+Call Expect("Callback rollback error still removes the timing sheet", View.Sheets.Exists("DRS Frame timing"), False)
 Dim callbackCase
 For Each callbackCase In Array( _
     Array("DrsCursorChangedLogger", False), _
@@ -276,6 +302,6 @@ For Each callbackCase In Array( _
     Array("drscursorchanged,OtherCursorChanged", True))
   Call Expect("Exact cursor callback in '" & callbackCase(0) & "'", DrsHasUserCommand(callbackCase(0), "DrsCursorChanged"), callbackCase(1))
 Next
-WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were; session refusals carry their marker; legacy input, callback rollback and restoration failures are explicit; only the exact callback name counts as registered (no DIAdem)."
+WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were; session refusals carry their marker; legacy input, callback rollback (cursor and context menu) and restoration failures are explicit; only the exact callback name counts as registered (no DIAdem)."
   ]]></script>
 </job>

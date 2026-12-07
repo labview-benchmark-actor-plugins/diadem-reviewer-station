@@ -310,3 +310,5 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
 - Verification: Test (T-023), and Demonstration (the operator's acceptance run).
   The Node-only E7 contract/stub and A7 regression are described in
   [the agent API](../agent-api.md); they do not replace the DIAdem driver or real laptop acceptance.
+  The review layout's context menu commands, text box and frame timing sheet for P2, P4, P5 and E1 to E3 have
+  host-free regressions against DIAdem stand-ins (T-023); like the stub, they are not native acceptance.
