@@ -94,8 +94,8 @@ test('T-023 P4: tools/station-marker.mjs saves a station marker beside the run a
 
   const inRun = join(run.runDir, 'result.txt');
   for (const [argv, message, code] of [
-    [['--result', inRun], /Give --result outside the LBA run folder; nothing was saved\./, 3],
-    [[], /Give --result; nothing was saved\./, 2],
+    [['--result', inRun], /Give --result outside the LBA run folder; nothing was saved\./, RESULT_EXIT['run-folder']],
+    [[], /Give --result; nothing was saved\./, RESULT_EXIT.missing],
   ]) {
     child = tool(['add', '--instant-ns=0', '--run-folder', run.runDir, '--station-root', args.stationRoot, ...argv]);
     assert.equal(child.status, code);
@@ -126,9 +126,9 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result that is a link or le
   // A folder link (a junction on Windows) to the run folder: outside it as given, inside it once resolved.
   const runLink = join(parent, 'run-link');
   await symlink(run.runDir, runLink, 'junction');
-  await refused(join(runLink, 'capture.json'), /^Give --result outside the LBA run folder; nothing was saved\.$/m, 'through a folder link', 3);
-  await refused(runLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a folder link', 7);
-  await refused(join(parent, 'missing', 'result.txt'), /^Give --result in a folder that exists; nothing was saved\.$/m, 'a missing folder', 6);
+  await refused(join(runLink, 'capture.json'), /^Give --result outside the LBA run folder; nothing was saved\.$/m, 'through a folder link', RESULT_EXIT['run-folder']);
+  await refused(runLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a folder link', RESULT_EXIT['not-file']);
+  await refused(join(parent, 'missing', 'result.txt'), /^Give --result in a folder that exists; nothing was saved\.$/m, 'a missing folder', RESULT_EXIT['no-folder']);
 
   await t.test('a file link to capture.json', async (st) => {
     const fileLink = join(parent, 'result-link.txt');
@@ -141,7 +141,7 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result that is a link or le
       }
       throw error;
     }
-    await refused(fileLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a file link', 7);
+    await refused(fileLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a file link', RESULT_EXIT['not-file']);
   });
 
   // A hard link is a regular file: the result replaces the name, so capture.json keeps its bytes.
@@ -174,13 +174,13 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result in any other LBA run
   const before = await treeDigest(parent);
   const inCaptures = /^Give --result outside any LBA run folder \(.* is in a captures\\run-\* folder\); nothing was saved\.$/m;
   for (const [label, result, message, where, code] of [
-    ['kept out', siblingCapture, inCaptures, "a sibling run's capture.json", 4],
-    ['kept out', join(sibling.runDir, 'sub', 'result.txt'), inCaptures, "a sibling run's sub-folder", 4],
+    ['kept out', siblingCapture, inCaptures, "a sibling run's capture.json", RESULT_EXIT['lba-run']],
+    ['kept out', join(sibling.runDir, 'sub', 'result.txt'), inCaptures, "a sibling run's sub-folder", RESULT_EXIT['lba-run']],
     ['kept out', join(copied, 'sub', 'result.txt'),
-      /^Give --result outside any LBA run folder \(.*copied run holds capture\.json\); nothing was saved\.$/m, "a copied run's sub-folder", 4],
+      /^Give --result outside any LBA run folder \(.*copied run holds capture\.json\); nothing was saved\.$/m, "a copied run's sub-folder", RESULT_EXIT['lba-run']],
     ['kept out', join(args.stationRoot, 'result.txt'),
-      /^Give --result outside the station root, which holds the station markers of each run; nothing was saved\.$/m, 'the station root', 5],
-    [`a${EMOJI}`, siblingCapture, inCaptures, 'a refused marker with a result in a sibling run', 4],
+      /^Give --result outside the station root, which holds the station markers of each run; nothing was saved\.$/m, 'the station root', RESULT_EXIT['station-root']],
+    [`a${EMOJI}`, siblingCapture, inCaptures, 'a refused marker with a result in a sibling run', RESULT_EXIT['lba-run']],
   ]) {
     const child = add(label, result);
     assert.equal(child.status, code, where);
@@ -567,10 +567,13 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     error: /^The station marker step refused its result file .*\\drs-station-marker-[^\\]+, which is in a folder that does not exist; nothing was saved, and the run was opened again as it was\.$/,
     log: reopened });
   p4(['hidefolder', 'off'], {});
-  // A step that wrote no result after it ran may have saved the change, so the review says to check.
+  // A step that wrote no result after it ran may have saved the change, so the review says to check: Node.js's own
+  // failures, such as 5 for a fatal V8 error, are never taken for a refused result file (#78).
   for (const [code, error] of [
     [RESULT_EXIT.changed, /^The station marker step ran, but its result file .*\\drs-station-marker-[^\\]+ changed meanwhile, so it wrote none\. /],
     [1, /^The station marker step gave no result \(exit code 1\)\. /],
+    [5, /^The station marker step gave no result \(exit code 5\)\. /],
+    [9, /^The station marker step gave no result \(exit code 9\)\. /],
   ]) {
     p4(['stepcode', String(code)], {});
     p4(['add', hex('unsaved')], {
@@ -811,9 +814,315 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   const left = await readdir(temp);
   assert.equal(left.length, 1, 'the undeleted result file');
   await rm(join(temp, left[0]));
-  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label).slice(-3), ['fallback', 'unread', 'undeleted'],
+
+  // Node.js fails with one of its own exit codes, 5 for a fatal V8 error, after the step saved its edit (#78): the review
+  // says the change may have been saved, as it was, and never that nothing was saved.
+  const crashed = outcome(runScript([...lines, ['X', 'set', token(0.25)], ['X', 'stepcode', '5', 'after-edit'], ['X', 'add', hex('crashed')]],
+    env).slice(1)[2]);
+  assert.deepEqual([crashed.status, crashed.log, crashed.x], ['error', reopened, 0.25e9], crashed.value);
+  assert.equal(crashed.value, 'The station marker step gave no result (exit code 5). '
+    + 'The change may have been saved: check the station markers at the cursor before you try again.');
+  assert.deepEqual(await readdir(temp), [], 'no result file is left');
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label).slice(-4), ['fallback', 'unread', 'undeleted', 'crashed'],
     'each change was saved');
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
+});
+
+// E6 (#77): a run long enough that a scan would show. Frames 10 ms apart, all written, with gaps at rows 5001 and 15001; a
+// DETT event 1 ms into each frame, rows 3 and 4 tied and one VI DIAdem cannot read; 1000 VISA calls; 10 markers. Each
+// override [group, channel, rows, value] replaces values before the review opens, undefined with an empty value; times
+// are the run's without them.
+async function e6Run(parent, overrides = []) {
+  for (const image of ['big-0.png', 'big-1.png']) await writeFile(join(parent, image), placeholderPng(4, 4));
+  const n = 20000;
+  const lin = (a, b, count) => Array.from({ length: count }, (_, i) => a + i * b);
+  const times = { Frames: lin(0, 0.01, n), DettEvents: lin(0.001, 0.01, n), VisaCalls: lin(0.005, 0.2, 1000), Markers: lin(10.005, 20, 10) };
+  times.DettEvents[3] = times.DettEvents[2];
+  const lines = [['P', hex('lba_run_dir'), token(parent)], ['P', hex('absent_inputs'), token('')]];
+  const fill = (group, name, kind, count, ...values) => lines.push(['F', group, name, kind, String(count), ...values.map(token)]);
+  const put = (group, name, rows, value) => rows.forEach((row) => lines.push(['O', group, name, String(row), value === undefined ? 'E' : token(value)]));
+  fill('Frames', 'Time_s', 'lin', n, 0, 0.01);
+  fill('Frames', 'FrameIndex', 'lin', n, 0, 1);
+  fill('Frames', 'Image', 'cycle', n, 'big-0.png', 'big-1.png');
+  for (const name of ['Written', 'ArrivalTimed', 'DettCount']) fill('Frames', name, 'const', n, 1);
+  for (const name of ['VisaCount', 'MarkerCount', 'FirstVisaRow']) fill('Frames', name, 'const', n, 0);
+  fill('Frames', 'ShownRow', 'lin', n, 1, 1);
+  fill('Frames', 'FirstDettRow', 'lin', n, 1, 1);
+  fill('Frames', 'NextWrittenRow', 'lin', n, 2, 1);
+  put('Frames', 'NextWrittenRow', [n], 0);
+  fill('Frames', 'PrevWrittenRow', 'lin', n, 0, 1);
+  fill('Frames', 'Interval_s', 'const', n, 0.01);
+  put('Frames', 'Interval_s', [1], null);
+  fill('Frames', 'Gap', 'const', n, 0);
+  put('Frames', 'Gap', [5001, 15001], 1);
+  fill('DettEvents', 'Time_s', 'lin', n, 0.001, 0.01);
+  put('DettEvents', 'Time_s', [4], times.DettEvents[3]);
+  fill('DettEvents', 'EventType', 'const', n, 26);
+  put('DettEvents', 'EventType', [777, 7777, 9999], 27);
+  fill('DettEvents', 'VI', 'const', n, 'Main.vi');
+  put('DettEvents', 'VI', [777, 7777], 'Rare.vi');
+  put('DettEvents', 'VI', [12345], `Emoji ${EMOJI}.vi`);
+  fill('DettEvents', 'Event', 'const', n, 'Value Change');
+  fill('VisaCalls', 'Time_s', 'lin', 1000, 0.005, 0.2);
+  fill('VisaCalls', 'Duration_s', 'const', 1000, 0.001);
+  put('VisaCalls', 'Duration_s', [100, 500, 900], 0.5);
+  fill('VisaCalls', 'Call', 'const', 1000, 'viRead');
+  fill('Markers', 'Time_s', 'lin', 10, 10.005, 20);
+  for (const name of ['Kind', 'Id', 'Label']) fill('Markers', name, 'const', 10, name === 'Kind' ? 'user-marker' : 'x');
+  for (const [group, name, rows, value] of overrides) put(group, name, rows, value);
+  lines.push(['REVIEW', hex(join(parent, RUN_FILE)), hex(TOOLS)]);
+  return { n, times, lines };
+}
+
+// Runs the operations on the E6 run and gives each one's status, result and cursor in ns.
+function e6Ops(lines, ops) {
+  const output = runScript([...lines, ...ops.map((op) => ['X', ...op])], process.env);
+  assert.equal(output.length, ops.length);
+  return output.map(([, , status, value, cursor]) => ({ status, value: unhex(value), cursor: Number(cursor) }));
+}
+
+test('E6: a cursor step updates the review once, without redrawing all of VIEW, and reads only a few rows of each channel', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { n, times, lines } = await e6Run(parent);
+
+  // The rows each step goes to, as in E2: strictly after or before the cursor, or the next matching row from where the
+  // same step left the cursor.
+  const rows = (count, keep = () => true) => Array.from({ length: count }, (_, i) => i + 1).filter(keep);
+  const lists = {
+    marker: ['Markers', rows(10)],
+    gap: ['Frames', [5001, 15001]],
+    rare: ['DettEvents', [777, 7777]],
+    type26: ['DettEvents', rows(n, (row) => ![777, 7777, 9999].includes(row))],
+    main: ['DettEvents', rows(n, (row) => ![777, 7777, 12345].includes(row))],
+    visa: ['VisaCalls', [100, 500, 900]],
+  };
+  let x = 0;
+  let place = null;
+  const expectStep = (key, direction) => {
+    const [group, list] = lists[key];
+    const at = (row) => times[group][row - 1];
+    let index;
+    if (place?.key === key && place.x === x) index = place.index + (direction === 'next' ? 1 : -1);
+    else index = direction === 'next' ? list.filter((row) => at(row) <= x).length : list.filter((row) => at(row) < x).length - 1;
+    if (index < 0 || index >= list.length) return 0;
+    x = at(list[index]);
+    place = { key, index, x };
+    return list[index];
+  };
+  const expectFrame = (direction) => {
+    const packet = times.Frames.filter((time) => time <= x).length;
+    const row = { first: 1, last: n, next: packet + 1, previous: packet - 1 }[direction];
+    x = times.Frames[row - 1];
+    place = { key: 'frame' };
+    return row;
+  };
+  const script = [];
+  const set = (to) => {
+    x = to;
+    place = null;
+    script.push({ line: ['set', token(to)] });
+  };
+  const step = (line, row, first = false) => script.push({ line, row, x, direction: line[1], first });
+  const frame = (direction) => step(['frame', direction], expectFrame(direction));
+  const event = (line, key, first) => step(line, expectStep(key, line[1]), first);
+
+  set(100.004);
+  ['next', 'next', 'previous', 'first', 'last'].forEach(frame);
+  set(100.004);
+  ['next', 'next', 'previous'].forEach((direction, i) => event(['marker', direction], 'marker', i === 0));
+  set(100.004);
+  ['next', 'next', 'previous'].forEach((direction, i) => event(['gap', direction], 'gap', i === 0));
+  set(100.004);
+  ['next', 'previous', 'previous', 'previous'].forEach((direction, i) => event(['dett', direction, token(27), token('Rare.vi')], 'rare', i === 0));
+  // VIEW may not call the callback for a cursor set to where it is, as for the tied rows 3 and 4: the step calls it.
+  script.push({ line: ['cursorevents', 'change'] });
+  set(0.0205);
+  ['next', 'next', 'next'].forEach((direction, i) => event(['dett', direction, token(26), '*'], 'type26', i === 0));
+  script.push({ line: ['cursorevents', 'always'] });
+  // A block with a VI DIAdem cannot read is read row by row once; that VI matches none.
+  set(123.44);
+  ['next', 'next'].forEach((direction, i) => event(['dett', direction, '*', token('Main.vi')], 'main', i === 0));
+  set(100.004);
+  ['next', 'next', 'previous', 'previous'].forEach((direction, i) => event(['visa', direction, token(0.1)], 'visa', i === 0));
+  assert.deepEqual(script.filter((op) => op.row !== undefined).map((op) => op.row),
+    [10002, 10003, 10002, 1, n, 6, 7, 6, 15001, 0, 5001, 0, 7777, 777, 0, 3, 4, 5, 12346, 12347, 900, 0, 500, 100], 'the model');
+
+  const output = runScript([...lines, ...script.flatMap((op) => [['X', ...op.line], ['X', 'counts']])], process.env);
+  assert.equal(output.length, 2 * script.length);
+  // A binary search over the run's frames reads about log2(n) times; a step reads at most three such searches' worth.
+  const limit = 32 + 3 * Math.ceil(Math.log2(n + 1));
+  for (const [i, op] of script.entries()) {
+    const [[, , status, value, cursor, caption], [, , , counts]] = [output[2 * i], output[2 * i + 1]];
+    const where = `step ${i + 1}: ${op.line.join(' ')}`;
+    assert.equal(status, 'ok', `${where}: ${unhex(value)}`);
+    if (op.row === undefined) continue;
+    assert.equal(unhex(value), String(op.row), where);
+    assert.ok(Math.abs(Number(cursor) - op.x * 1e9) <= 1, `${where}: cursor at ${cursor} ns, expected ${op.x} s`);
+    const shown = unhex(caption);
+    for (const part of op.row ? [`Stepped to the ${op.direction} `, `, row ${op.row}.`] : [`No ${op.direction} `, '; the cursor stays.']) {
+      assert.ok(shown.includes(part), `${where}: ${JSON.stringify(shown)}`);
+    }
+    const [callbacks, refreshes, deadRefreshes, captions, liveCaptions, pictures, reads, blocks, autoRefresh] = unhex(counts).split(',');
+    // A View.Refresh, or turning AutoRefresh off and on, redraws the whole layout; VIEW redraws what a step changes.
+    assert.deepEqual({ callbacks, refreshes, deadRefreshes, captions, liveCaptions, autoRefresh },
+      { callbacks: '1', refreshes: '0', deadRefreshes: '0', captions: '1', liveCaptions: '1', autoRefresh: 'True' },
+      `${where}: one callback and one caption, which VIEW redraws as it changes, and no View.Refresh`);
+    assert.ok(Number(pictures) <= 1, `${where}: ${pictures} picture writes`);
+    // The first step of a filter lists its rows from blocks; the VI block that DIAdem cannot read is read row by row.
+    const listed = op.first && op.line[0] === 'dett' && op.line[2] === '*' ? n : 0;
+    assert.ok(Number(reads) <= limit + listed, `${where}: ${reads} values read, at most ${limit + listed}`);
+    assert.ok(Number(blocks) <= (op.first ? 3 : 0), `${where}: ${blocks} blocks read`);
+  }
+});
+
+// Copilot on #81: a warm step copied its filter's cached row and time arrays, O(m) work per step. A filter's list is one
+// object that each of its steps gets again (Is) and searches in place; a step that goes on from its own place does not
+// search it at all.
+test('E6: each step of a filter gets the same list object and searches it in place', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { lines } = await e6Run(parent);
+  const ops = [['set', token(100.004)], ['counts'],
+    ['marker', 'next'], ['lists'], ['counts'],
+    ['marker', 'next'], ['lists'], ['counts'],
+    ['set', token(50)], ['marker', 'next'], ['lists'], ['counts'],
+    ['gap', 'next'], ['lists'], ['counts'],
+    ['marker', 'next'], ['lists'], ['counts']];
+  const results = e6Ops(lines, ops);
+  for (const [i, result] of results.entries()) assert.equal(result.status, 'ok', `${ops[i].join(' ')}: ${result.value}`);
+  const of = (name) => results.filter((_, i) => ops[i][0] === name);
+  assert.deepEqual(results.filter((_, i) => ['marker', 'gap'].includes(ops[i][0])).map((result) => result.value), ['6', '7', '3', '15001', '8']);
+  // Since the last lists: steps that got another list object than the step before, steps that got the same one, and the
+  // searches the last list has made. The marker list made at the first step is the one the last step searches, again.
+  assert.deepEqual(of('lists').map((result) => result.value), ['1,0,1', '0,1,1', '0,1,2', '1,0,1', '1,0,3']);
+  // Only a filter's first step reads blocks: the marker times, then the frame times and gap flags.
+  assert.deepEqual(of('counts').slice(1).map((result) => result.value.split(',')[7]), ['1', '0', '0', '2', '0']);
+});
+
+// The cursor steps timed by diadem/time-steps.vbs, read from its report: the first step after the review opened, then per
+// kind its filter's label, first step, places and tied rows, and its moves, the moves that showed another frame,
+// stationary steps and boundary steps; the cursor's own callback without a redraw last. Here time passes only when VIEW
+// draws, 1 ms for a step's changes and 50 ms for a whole redraw after a Refresh, and when a block is read, 1 ms.
+const stats = (count, median, max) => (count ? `n=${count} median_ms=${median}; max_ms=${max}` : 'n=0 median_ms=none; max_ms=none');
+function e6Kind(name, first, { label, places, moves, pictures = moves, stationary = [0], boundary = [0] }) {
+  const parts = [`${name}${label ? ` (${label})` : ''}: first step ${first}`];
+  if (places) parts.push(`places ${places[0]}, tied rows ${places[1]}`);
+  if (!moves[0]) parts.push('fewer than two places, no E6 samples');
+  parts.push(`moves ${stats(...moves)}`, `new picture ${stats(...pictures)}`, `stationary ${stats(...stationary)}`, `boundary ${stats(...boundary)}`);
+  return parts.join('; ');
+}
+
+// Copilot on #81 and the independent review's M1, L1 and L2: a step to a row tied with the cursor's time does not move
+// it, so it is no E6 sample; only a step that finds no row turns the direction; a kind with fewer than two places to go
+// times its boundary steps instead; DETT steps through the rarest type and VI at two or more times and VISA through calls
+// slower than the 95th percentile. Sample 1 is the review's first step after it opened, and each kind's first step,
+// which makes its list, is reported apart. A kind's start redraws VIEW whole, untimed: in a sample it would show as 50 ms.
+test('E6: the timing starts cold, counts only moves as samples, and times tied rows and boundaries apart', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  // VISA calls 2 to 4 tied at 0.105 s and call 5 at 0.107 s, all in frame 11 and slower than the rest; a third event of
+  // the rare DETT type and VI, tied with event 777.
+  const { lines } = await e6Run(parent, [
+    ['VisaCalls', 'Time_s', [2, 3, 4], 0.105], ['VisaCalls', 'Time_s', [5], 0.107], ['VisaCalls', 'Duration_s', [2, 3, 4, 5], 0.5],
+    ['DettEvents', 'EventType', [778], 27], ['DettEvents', 'VI', [778], 'Rare.vi'], ['DettEvents', 'Time_s', [778], 0.001 + 776 * 0.01],
+  ]);
+  const [timed, after] = e6Ops(lines, [['timesteps'], ['counts']]);
+  assert.equal(timed.status, 'ok', timed.value);
+  assert.equal(timed.cursor, 0, 'the cursor is back where the review opened it');
+  assert.deepEqual(timed.value.split(' | '), [
+    'E6: first step after the review opened 1 ms, move',
+    `E6 moves ${stats(100, 1, 4)}; new picture ${stats(95, 1, 4)}; stationary ${stats(29, 1, 1)}; boundary ${stats(42, 1, 1)}`,
+    e6Kind('frame', '1 ms, move', { moves: [20, 1, 1] }),
+    e6Kind('marker', '2 ms, move', { places: [10, 0], moves: [20, 1, 2], boundary: [2, 1, 1] }),
+    e6Kind('gap', '3 ms, move', { places: [2, 0], moves: [20, 1, 3], boundary: [18, 1, 1] }),
+    e6Kind('dett', '4 ms, move', { label: 'the rarest type and VI: type 27, 3 events; reading the run for it 3 ms', places: [2, 1],
+      moves: [20, 1, 4], stationary: [19, 1, 1], boundary: [18, 1, 1] }),
+    // Moves between 0.105 s and 0.107 s stay in frame 11.
+    e6Kind('visa', '3 ms, move', { label: 'slower than the 95th percentile, 1 ms; reading the run for it 1 ms', places: [5, 2],
+      moves: [20, 1, 3], pictures: [15, 1, 3], stationary: [10, 1, 1], boundary: [4, 1, 1] }),
+    `callback without redraw ${stats(20, 0, 0)}`,
+  ]);
+  // The filters' reads and each kind's list: DETT's VI block, with a VI DIAdem cannot read, fails and is read row by row.
+  assert.deepEqual(after.value.split(',').slice(-2), ['12', 'True'], 'blocks read, and VIEW refreshes itself again afterwards');
+});
+
+test('E6: a kind with fewer than two places to go times its boundary steps, and the frame steps fill the 100 moves', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  // No gaps, and all ten markers at one time.
+  const { lines } = await e6Run(parent, [['Frames', 'Gap', [5001, 15001], 0], ['Markers', 'Time_s', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 10.005]]);
+  const [timed] = e6Ops(lines, [['timesteps']]);
+  assert.equal(timed.status, 'ok', timed.value);
+  assert.deepEqual(timed.value.split(' | '), [
+    'E6: first step after the review opened 1 ms, move',
+    `E6 moves ${stats(100, 1, 4)}; new picture ${stats(100, 1, 4)}; stationary ${stats(180, 1, 1)}; boundary ${stats(67, 1, 3)}`,
+    e6Kind('frame', '1 ms, move', { moves: [60, 1, 1] }),
+    e6Kind('marker', '2 ms, move, not an E6 sample', { places: [1, 9], moves: [0], stationary: [180, 1, 1], boundary: [20, 1, 1] }),
+    e6Kind('gap', '3 ms, boundary', { places: [0, 0], moves: [0], boundary: [20, 1, 3] }),
+    e6Kind('dett', '4 ms, move', { label: 'the rarest type and VI: type 27, 2 events; reading the run for it 3 ms', places: [2, 0],
+      moves: [20, 1, 4], boundary: [18, 1, 1] }),
+    e6Kind('visa', '3 ms, move', { label: 'slower than the 95th percentile, 1 ms; reading the run for it 1 ms', places: [3, 0],
+      moves: [20, 1, 3], boundary: [9, 1, 1] }),
+    `callback without redraw ${stats(20, 0, 0)}`,
+  ]);
+});
+
+test('E6: the timing refuses a review already stepped or moved, and the first step after the review opened costs what a later one does', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { lines } = await e6Run(parent);
+  const refusal = 'Timing starts with the review\'s first step. Open the review again and time it before any step or cursor move.';
+  for (const ops of [[['frame', 'next'], ['timesteps']], [['set', token(100.004)], ['timesteps']], [['set', token(100.004)], ['set', token(0)], ['timesteps']]]) {
+    const results = e6Ops(lines, ops);
+    assert.deepEqual(results.at(-1).status === 'error' && results.at(-1).value, refusal, ops.map((op) => op.join(' ')).join(', '));
+  }
+  // The first frame step after the review opened makes no list, scan or refresh of its own: the same calls and blocks as
+  // the next one, and as many values read within a binary search's step. The counts start once the review is open.
+  const [, , first, , warm] = e6Ops(lines, [['counts'], ['frame', 'next'], ['counts'], ['frame', 'next'], ['counts']]);
+  const [a, b] = [first, warm].map((result) => result.value.split(','));
+  assert.deepEqual(a.filter((_, i) => i !== 6), b.filter((_, i) => i !== 6), `${first.value} against ${warm.value}`);
+  assert.ok(Math.abs(Number(a[6]) - Number(b[6])) <= 2, `${first.value} against ${warm.value}`);
+});
+
+// The independent review's L3: a VI read in a block was compared as it came, NoValue or an empty value included, while a
+// VI read row by row is text, so the empty VI matched those rows only row by row. Either way they match it now.
+test('E6: a DETT step treats a VI of NoValue or an empty value as the empty VI, from a block as row by row', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  for (const readable of [true, false]) {
+    const overrides = [['DettEvents', 'VI', [100], null], ['DettEvents', 'VI', [200], undefined]];
+    // With every VI readable the VI channel is read in one block; with the emoji, row by row.
+    if (readable) overrides.push(['DettEvents', 'VI', [12345], 'Main.vi']);
+    const { lines } = await e6Run(parent, overrides);
+    const steps = e6Ops(lines, [['dett', 'next', '*', token('')], ['dett', 'next', '*', token('')], ['dett', 'next', '*', token('')], ['counts']]);
+    assert.deepEqual(steps.slice(0, 3).map((step) => `${step.status} ${step.value}`), ['ok 100', 'ok 200', 'ok 0'], `readable ${readable}`);
+    assert.equal(steps[3].value.split(',')[7], '2', `readable ${readable}: the times and VI blocks, read once`);
+  }
+});
+
+// The independent review's nit: a list's key held a threshold to about 15 digits, so two thresholds that differ beyond
+// them shared one list. VISA call 50 lasts one double more than 0.1 s.
+test('E6: thresholds that differ beyond 15 digits get lists of their own', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { lines } = await e6Run(parent, [['VisaCalls', 'Duration_s', [50], 0.1 + 2 ** -56]]);
+  const steps = e6Ops(lines, [['visa', 'next', token(0.1)], ['set', token(0)], ['visa', 'next', token(0.1 + 2 ** -56)]]);
+  assert.deepEqual([steps[0].value, steps[2].value], ['50', '100']);
 });
 
 test('E3: a run without a median written interval gets the timing sheet without a histogram', {

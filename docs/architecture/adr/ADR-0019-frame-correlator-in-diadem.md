@@ -42,7 +42,7 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
 | E3 | **Frame timing.** Shows a histogram of `Interval_s`. Every gap is an event that the cursor can step to; a gap is an unwritten frame, or an interval above twice the run's median written interval. | ADR-0010 (histogram, peak detection) |
 | E4 | **Compare runs.** Aligns two runs on an anchor and shows each run's frame at the aligned cursor, side by side. | ADR-0009, decision 2 |
 | E5 | **Report at the cursor.** Makes one REPORT page with the picture, every curve's value and the E1 list at the cursor's instant, saved under `<stationRoot>\run-<uuid>\reports\`. | ADR-0009, decision 3 |
-| E6 | **Speed.** Records the median and maximum delay from a cursor step to the new picture over 100 steps, with E1 shown. The operator sets the limit after the first real measurement. | DRS-REQ-015, criterion 3 |
+| E6 | **Speed.** Records the median and maximum delay from a cursor step to the new picture over 100 steps, with E1 shown. The limit, set by the operator after the first real measurement (#48): median at most 1000 ms and maximum at most 2000 ms. | DRS-REQ-015, criterion 3 |
 | E7 | **Local agent control.** A local agent drives the correlator from the same machine, without the GUI. One command surface (a CLI, plus the same commands as a local stdio MCP server, no network listener) opens a run at an instant or marker (P6); sets and steps the cursor by frame, marker, trace event, slow VISA call and gap (P2, E2, E3); reads the cursor state as JSON (instant, `ShownRow`, curve values, the E1 list); adds and removes a station marker (P4); and makes the P7 and E5 reports. Each command returns an exit code and one line of cause. By default, names that can carry customer content (VI names, VISA resources, marker labels, paths) are replaced by stable salted hashes; only the operator reveals them, per run. Every command is logged locally with its latency. | DRS-REQ-018 (DIAdem automation route), ADR-0008, ADR-0019 decisions 3-4, DRS-REQ-016 (#35) |
 
 3. **Correlation channels.** The converter adds these channels to `Frames`.
@@ -107,6 +107,22 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    When `ShownRow` is 0, there is no picture and no E1 list. It does no
    backward scan and no scan of the trace groups, so a cursor step costs
    O(log n) plus one PNG load.
+   A context menu step (P2, P4, E2, E3) builds, on its first use after the
+   review opens, the list of rows it can stop at, with their `Time_s`, and then
+   finds its place by binary search, so it scans no channel from the cursor;
+   a change in a channel's length rebuilds the list (#77). The list is one
+   object that each later step with the same filter searches in place, so a
+   step copies no list, and a filter's key holds a numeric threshold exactly
+   (#81). The step sets the
+   cursor, picture and text box and leaves VIEW's `AutoRefresh` on, so VIEW
+   redraws only what changes; it calls no `View.Refresh`. DIAdem's help
+   advises turning `AutoRefresh` off only for a script that changes many
+   properties or channel contents. On the laptop's real run, a `View.Refresh`
+   of the review layout, or turning `AutoRefresh` back on, redrew all of it in
+   about 0.8 s, against under 0.1 s for a step that let VIEW redraw what
+   changed (#77). `UIAutoRefreshSet` is not
+   used: it governs updates for changes to channel data and properties, which
+   a step does not make.
    The live layout refuses a missing `ShownRow` channel or a different row
    count from `Time_s` and rolls back the open. Older converted files must be
    regenerated with the current converter into a new station output; there

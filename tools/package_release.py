@@ -26,6 +26,7 @@ FILES = (
     "diadem/launch.vbs",
     "diadem/requirements.vbs",
     "diadem/review.vbs",
+    "diadem/time-steps.vbs",
     "docs/agent-api.md",
     "package.json",
     "src/agent-command.schema.json",

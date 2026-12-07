@@ -56,9 +56,11 @@ const REOPEN = 'Close DIAdem without saving and open the run again with tools\\o
 // A second step on the same run waits this long for the first, which keeps the lock while it converts the run.
 export const TOOL_LOCK_TIMEOUT_MS = 30000;
 // The exit code of each refused --result, which diadem/review.vbs names (DrsResultReason); changed is a result that the
-// step, having run, did not write because --result changed meanwhile, so the step's change may be saved.
+// step, having run, did not write because --result changed meanwhile, so the step's change may be saved. They are 64
+// to 71, outside the codes Node.js itself exits with (1 to 14, and 128 plus a signal), so a Node.js failure after an
+// edit, such as 5 for a fatal V8 error, is never taken for a refusal that saved nothing (#78).
 export const RESULT_EXIT = Object.freeze({
-  missing: 2, 'run-folder': 3, 'lba-run': 4, 'station-root': 5, 'no-folder': 6, 'not-file': 7, 'not-writable': 8, changed: 9,
+  missing: 64, 'run-folder': 65, 'lba-run': 66, 'station-root': 67, 'no-folder': 68, 'not-file': 69, 'not-writable': 70, changed: 71,
 });
 
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();

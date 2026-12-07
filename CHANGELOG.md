@@ -57,6 +57,28 @@ All notable changes to this repository are recorded here. The format follows
   on that exact commit, and `tools/package_release.py` builds no archive for such a commit. The real statuses are first
   posted by the laptop layout run (#55).
 
+### Fixed
+
+- The station marker step's result-file refusal codes are now 64 to 71, outside the exit codes Node.js uses itself
+  (#78). Before, a Node.js failure after the step saved its edit, such as 5 for a fatal V8 error, read as a refused
+  result file, and the review said nothing was saved; it now says the change may have been saved.
+- A step of the review's context menu was made cheaper toward the E6 budget (#77). E6 measured at
+  7ec59629ca1cb62365894d58cddd96e8c6ecfd276f60c5c52b4396016d753b91, 100 moves per run: run 1 (cold) median 71.9 ms,
+  max 100.8 ms; run 2 (after a 45 s idle wait) median 71.0 ms, max 1198.3 ms; verdict pending FC-AT (operator). Each
+  step's list of the rows it can stop at is built once per review open and filter and kept as one
+  object, which later steps search in place by binary search without copying it, instead of reading a channel from
+  the cursor (a gap step read every frame); the cursor callback reads each channel once; and a step calls no
+  `View.Refresh`, so VIEW, with its `AutoRefresh` on, redraws only the cursor, picture and text box as they change,
+  where a refresh redrew the whole layout in about 0.8 s on a real run. A list's key holds a threshold exactly, and a
+  VI read in one block is matched as text, as it is row by row. The new `diadem/time-steps.vbs` times the 100 steps
+  of E6 with E1 shown, each as its own call into the review, as the context menu makes it, until VIEW has drawn it.
+  It starts with the review's first step after it opens and reports each kind's first step apart; only steps that
+  move the cursor are E6 samples, while steps to a tied row and steps that find no row are reported apart; and DETT
+  and VISA steps use the run's rarest event type and VI and its 95th percentile call duration.
+- A review opened again forgets every step's state. Before, a step's move cut short, such as by a script stopped
+  inside the cursor callback, left the review treating every later manual cursor move as a step's, so a step's note
+  never cleared.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added
