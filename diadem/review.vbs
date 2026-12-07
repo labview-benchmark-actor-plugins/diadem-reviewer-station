@@ -3,10 +3,11 @@ Option Explicit
 ' The open review, kept while review.vbs stays registered as user commands (DIAdem help, "Using User Commands"):
 ' what reopening it needs (P4), the last step (E2 visits tied rows in order) and a note shown while the cursor stays.
 ' A step's matching rows are listed once per review and filter (E6); DrsCursorCalls counts the cursor callbacks, so a
-' step can tell whether its move ran one.
+' step can tell whether its move ran one. For the E6 timing (diadem/time-steps.vbs): the steps made since the review
+' opened, where the open left the cursor until the cursor leaves it, and the frame row the caption shows.
 Dim DrsReviewTools, DrsReviewTdms, DrsReviewGroupCount, DrsReviewRootValues, DrsReviewCallbacks, DrsReviewShape
-Dim DrsStepKey, DrsStepRow, DrsStepIndex, DrsStepX, DrsReviewNote, DrsReviewNoteX
-Dim DrsStepLists, DrsStepMoving, DrsCursorCalls, DrsFileSystem
+Dim DrsStepKey, DrsStepIndex, DrsStepX, DrsReviewNote, DrsReviewNoteX
+Dim DrsStepLists, DrsStepMoving, DrsCursorCalls, DrsFileSystem, DrsStepsMade, DrsReviewOpenX, DrsShownRow
 
 Sub DrsRequire(condition, message)
   If Not condition Then Err.Raise vbObjectError + 1515, "DRS Review", message
@@ -91,9 +92,7 @@ Sub DrsOpenReview(tdms)
   Next
   callbacks = DrsEventLists()
   DrsReviewTdms = Empty
-  DrsStepKey = Empty
-  DrsStepLists = Empty
-  DrsReviewNoteX = Empty
+  Call DrsForgetSteps()
   On Error Resume Next
   Call DrsBuildReview(tdms)
   If Err.Number = 0 Then
@@ -118,6 +117,22 @@ Sub DrsReviewOpened(tdms, groupCount, rootValues, callbacks)
   Set DrsReviewRootValues = rootValues
   DrsReviewCallbacks = callbacks
   DrsReviewShape = DrsPortalShape()
+End Sub
+
+' A review opened again starts with no step's place, note, list or count, and no step moving the cursor: a step's move
+' cut short, such as a script stopped inside the cursor callback, would leave DrsStepMoving set, and manual cursor moves
+' would then never clear a step's note.
+Sub DrsForgetSteps()
+  DrsStepKey = Empty
+  DrsStepIndex = Empty
+  DrsStepX = Empty
+  DrsStepLists = Empty
+  DrsReviewNote = Empty
+  DrsReviewNoteX = Empty
+  DrsShownRow = Empty
+  DrsReviewOpenX = Empty
+  DrsStepMoving = False
+  DrsStepsMade = 0
 End Sub
 
 ' diadem/launch.vbs names the station's tools folder, which holds tools/station-marker.mjs.
@@ -427,6 +442,8 @@ Sub DrsBuildReview(tdms)
   End If
   sheet.Cursor.X1 = xMin
   Call DrsCursorChanged(sheet.Cursor)
+  ' The E6 timing starts here, before any step (diadem/time-steps.vbs).
+  DrsReviewOpenX = sheet.Cursor.X1
   Call View.Refresh()
 End Sub
 
@@ -603,6 +620,10 @@ Sub DrsCursorChanged(cursor)
   Set sheet = cursor.Sheet
   If Not DrsIsReviewSheet(sheet) Then Exit Sub
   x = cursor.X1
+  ' The E6 timing starts only from where the open left the cursor, never from a cursor moved away and back.
+  If Not IsEmpty(DrsReviewOpenX) Then
+    If x <> DrsReviewOpenX Then DrsReviewOpenX = Empty
+  End If
   ' A step's own move (DrsMoveCursor) keeps its place and note; DrsMoveCursor records where the cursor came to rest.
   If Not DrsStepMoving Then
     ' A step's place holds only while the cursor stays where the step left it: once it moves away, even back to the
@@ -671,6 +692,7 @@ Sub DrsCursorChanged(cursor)
   If Not IsEmpty(DrsReviewNoteX) Then info = info & vbCrLf & DrsReviewNote
   If picture.FileName <> image Then picture.FileName = image
   caption.Text = info
+  DrsShownRow = row
   sheet.Areas("Frame details").TagTemporary = x
 End Sub
 
@@ -826,16 +848,16 @@ End Function
 
 ' Steps to the next row after the cursor, or the previous row before it, that matches. Repeating the same step from
 ' where it left the cursor moves one matching row on, so rows at one instant are visited in row order; a cursor moved
-' away since (DrsCursorChanged) starts it from the cursor again. The matching rows come from the step's list (E6), so a
-' step reads no row that does not match.
+' away since (DrsCursorChanged) starts it from the cursor again. The matching rows come from the step's list (E6), which
+' the step searches in place: a step reads no row that does not match and copies no list.
 Function DrsStepEvent(direction, kind, groupName, what, a, b)
   Dim sheet, cols, times, x, key, list, index, row
   Set sheet = DrsActiveReview()
   Call DrsRequire(direction = "previous" Or direction = "next", "Step to the previous or next " & kind & ".")
   Set cols = Data.Root.ChannelGroups(groupName).Channels
   Set times = cols("Time_s")
-  key = kind & vbTab & DrsKeyPart(a) & vbTab & DrsKeyPart(b)
-  list = DrsStepList(key, kind, cols, times, a, b)
+  key = DrsStepKeyOf(kind, a, b)
+  Set list = DrsStepListFor(key, kind, cols, times, a, b)
   x = sheet.Cursor.X1
   index = Empty
   If DrsStepKey = key And Not IsEmpty(DrsStepX) Then
@@ -844,102 +866,182 @@ Function DrsStepEvent(direction, kind, groupName, what, a, b)
     End If
   End If
   If IsEmpty(index) Then
-    If direction = "next" Then index = DrsListBound(list(3), list(4), x, True) + 1 Else index = DrsListBound(list(3), list(4), x, False)
+    If direction = "next" Then index = list.Bound(x, True) + 1 Else index = list.Bound(x, False)
   End If
   row = 0
   x = Empty
-  If index >= 1 And index <= list(4) Then
-    row = list(2)(index)
-    x = list(3)(index)
+  If index >= 1 And index <= list.Count Then
+    row = list.RowAt(index)
+    x = list.TimeAt(index)
   End If
   DrsStepEvent = DrsStepTo(sheet, key, row, index, x, direction & " " & what)
 End Function
 
-Function DrsKeyPart(value)
-  If IsEmpty(value) Then DrsKeyPart = "*" Else DrsKeyPart = "=" & value
+Function DrsStepKeyOf(kind, a, b)
+  DrsStepKeyOf = kind & vbTab & DrsKeyPart(a) & vbTab & DrsKeyPart(b)
 End Function
 
-' E6: the rows of a group that match a step, in row order, with their times: Array(key, size, rows, times, count), both
-' 1-based. A list is made once per review and step, reading each channel in one block where DIAdem allows; a review
+' A filter's part of a list's key: Empty is any, text is itself, and a number is its double exactly, as
+' (high * 2^26 + low) * 2^exponent, so thresholds that differ beyond the 15 digits VBScript shows never share a list.
+Function DrsKeyPart(value)
+  Dim m, e, sign, high, d
+  If IsEmpty(value) Then
+    DrsKeyPart = "*"
+  ElseIf VarType(value) = vbString Then
+    DrsKeyPart = "=" & value
+  Else
+    m = CDbl(value)
+    d = m - m
+    If Not (d = d) Then
+      ' An infinity has no finer form.
+      DrsKeyPart = "#" & m
+    ElseIf m = 0 Then
+      DrsKeyPart = "#0"
+    Else
+      sign = "+"
+      If m < 0 Then
+        sign = "-"
+        m = -m
+      End If
+      e = 0
+      Do While m >= 2 ^ 53
+        m = m / 2
+        e = e + 1
+      Loop
+      Do While m <> Int(m)
+        m = m * 2
+        e = e - 1
+      Loop
+      high = Int(m / 67108864)
+      DrsKeyPart = "#" & sign & high & "_" & (m - high * 67108864) & "_" & e
+    End If
+  End If
+End Function
+
+' E6: the rows of a group that match a step, in row order, with their times, both 1-based, and Stops, how many distinct
+' times they hold. A step holds its list as this one object, so a warm step searches the list in place (Bound): VBScript
+' copies an array on every assignment, never an object.
+Class DrsStepList
+  Public Key, Size, Count, Stops, Searches
+  Private rowList, timeList
+  Public Sub Init(listKey, channelSize, rows, stamps, matched)
+    Dim i
+    Key = listKey
+    Size = channelSize
+    Count = matched
+    rowList = rows
+    timeList = stamps
+    Searches = 0
+    Stops = 0
+    For i = 1 To matched
+      If i = 1 Then
+        Stops = 1
+      ElseIf timeList(i) <> timeList(i - 1) Then
+        Stops = Stops + 1
+      End If
+    Next
+  End Sub
+  Public Function RowAt(index)
+    RowAt = rowList(index)
+  End Function
+  Public Function TimeAt(index)
+    TimeAt = timeList(index)
+  End Function
+  ' The number of the list's times that are before x, or at or before it with includeEqual.
+  Public Function Bound(x, includeEqual)
+    Dim lo, hi, middle, t
+    Searches = Searches + 1
+    lo = 1
+    hi = Count + 1
+    Do While lo < hi
+      middle = lo + (hi - lo) \ 2
+      t = timeList(middle)
+      If t < x Or (includeEqual And t = x) Then lo = middle + 1 Else hi = middle
+    Loop
+    Bound = lo - 1
+  End Function
+End Class
+
+' E6: the step's list, made once per review and filter, reading each channel in one block where DIAdem allows; a review
 ' channel whose length changed gets a new one. Values edited by hand in an open review are not followed until it is
 ' opened again.
-Function DrsStepList(key, kind, cols, times, a, b)
-  Dim i, size, limit, found, entry, rows, stamps, count, timeBlock, firstBlock, viBlock, c1, c2, row, v, matched
+Function DrsStepListFor(key, kind, cols, times, a, b)
+  Dim i, size, limit, found, list, rows, stamps, count, timeBlock, firstBlock, viBlock, c1, c2, row, v, matched
   size = times.Size
   found = -1
   If IsArray(DrsStepLists) Then
     For i = 0 To UBound(DrsStepLists)
-      If DrsStepLists(i)(0) = key Then found = i
+      If DrsStepLists(i).Key = key Then found = i
     Next
   End If
   If found >= 0 Then
-    entry = DrsStepLists(found)
-    If entry(1) = size Then
-      DrsStepList = entry
-      Exit Function
+    If DrsStepLists(found).Size = size Then Set list = DrsStepLists(found)
+  End If
+  If IsEmpty(list) Then
+    ' The place of a step in an older list of this key means nothing in the new one.
+    If DrsStepKey = key Then
+      DrsStepKey = Empty
+      DrsStepX = Empty
     End If
-  End If
-  ' The place of a step in an older list of this key means nothing in the new one.
-  If DrsStepKey = key Then
-    DrsStepKey = Empty
-    DrsStepX = Empty
-  End If
-  Select Case kind
-    Case "gap"
-      Set c1 = cols("Gap")
-    Case "visa"
-      Set c1 = cols("Duration_s")
-    Case "dett"
-      Set c1 = cols("EventType")
-      Set c2 = cols("VI")
-  End Select
-  ReDim rows(size)
-  ReDim stamps(size)
-  count = 0
-  ' A VI holding a character DIAdem cannot read is read as no VI (DrsText), so such a VI matches no row.
-  limit = size
-  If kind = "dett" And Not IsEmpty(b) Then
-    If DrsHasSurrogate(b) Then limit = 0
-  End If
-  timeBlock = DrsBlock(times, limit)
-  If kind = "gap" Or kind = "visa" Or (kind = "dett" And Not IsEmpty(a)) Then firstBlock = DrsBlock(c1, limit)
-  If kind = "dett" And Not IsEmpty(b) Then viBlock = DrsBlock(c2, limit)
-  For row = 1 To limit
-    matched = True
-    If kind = "gap" Or kind = "visa" Or (kind = "dett" And Not IsEmpty(a)) Then
-      If IsArray(firstBlock) Then v = firstBlock(LBound(firstBlock) + row - 1) Else v = c1.Values(row)
-      matched = DrsFirstMatches(kind, v, a)
+    Select Case kind
+      Case "gap"
+        Set c1 = cols("Gap")
+      Case "visa"
+        Set c1 = cols("Duration_s")
+      Case "dett"
+        Set c1 = cols("EventType")
+        Set c2 = cols("VI")
+    End Select
+    ReDim rows(size)
+    ReDim stamps(size)
+    count = 0
+    ' A VI holding a character DIAdem cannot read is read as no VI (DrsText), so such a VI matches no row. A VI read in
+    ' a block is text as DrsText reads it row by row, so NoValue or an empty value is the empty VI either way.
+    limit = size
+    If kind = "dett" And Not IsEmpty(b) Then
+      If DrsHasSurrogate(b) Then limit = 0
     End If
-    If matched And kind = "dett" Then
-      If Not IsEmpty(b) Then
-        If IsArray(viBlock) Then v = viBlock(LBound(viBlock) + row - 1) Else v = DrsText(c2, row, Null)
-        matched = DrsViMatches(v, b)
+    timeBlock = DrsBlock(times, limit)
+    If kind = "gap" Or kind = "visa" Or (kind = "dett" And Not IsEmpty(a)) Then firstBlock = DrsBlock(c1, limit)
+    If kind = "dett" And Not IsEmpty(b) Then viBlock = DrsBlock(c2, limit)
+    For row = 1 To limit
+      matched = True
+      If kind = "gap" Or kind = "visa" Or (kind = "dett" And Not IsEmpty(a)) Then
+        If IsArray(firstBlock) Then v = firstBlock(LBound(firstBlock) + row - 1) Else v = c1.Values(row)
+        matched = DrsFirstMatches(kind, v, a)
       End If
-    End If
-    If matched Then
-      count = count + 1
-      rows(count) = row
-      If IsArray(timeBlock) Then stamps(count) = timeBlock(LBound(timeBlock) + row - 1) Else stamps(count) = times.Values(row)
-    End If
-  Next
-  ReDim Preserve rows(count)
-  ReDim Preserve stamps(count)
-  entry = Array(key, size, rows, stamps, count)
-  ' A few lists are kept; a review rarely steps through more filters than that, and one dropped is made again if needed.
-  If found >= 0 Then
-    DrsStepLists(found) = entry
-  ElseIf Not IsArray(DrsStepLists) Then
-    DrsStepLists = Array(entry)
-  ElseIf UBound(DrsStepLists) >= 15 Then
-    For i = 0 To UBound(DrsStepLists) - 1
-      DrsStepLists(i) = DrsStepLists(i + 1)
+      If matched And kind = "dett" Then
+        If Not IsEmpty(b) Then
+          If IsArray(viBlock) Then v = "" & viBlock(LBound(viBlock) + row - 1) Else v = DrsText(c2, row, Null)
+          matched = DrsViMatches(v, b)
+        End If
+      End If
+      If matched Then
+        count = count + 1
+        rows(count) = row
+        If IsArray(timeBlock) Then stamps(count) = timeBlock(LBound(timeBlock) + row - 1) Else stamps(count) = times.Values(row)
+      End If
     Next
-    DrsStepLists(UBound(DrsStepLists)) = entry
-  Else
-    ReDim Preserve DrsStepLists(UBound(DrsStepLists) + 1)
-    DrsStepLists(UBound(DrsStepLists)) = entry
+    ReDim Preserve rows(count)
+    ReDim Preserve stamps(count)
+    Set list = New DrsStepList
+    Call list.Init(key, size, rows, stamps, count)
+    ' A few lists are kept; a review rarely steps through more filters than that, and one dropped is made again if needed.
+    If found >= 0 Then
+      Set DrsStepLists(found) = list
+    ElseIf Not IsArray(DrsStepLists) Then
+      DrsStepLists = Array(list)
+    ElseIf UBound(DrsStepLists) >= 15 Then
+      For i = 0 To UBound(DrsStepLists) - 1
+        Set DrsStepLists(i) = DrsStepLists(i + 1)
+      Next
+      Set DrsStepLists(UBound(DrsStepLists)) = list
+    Else
+      ReDim Preserve DrsStepLists(UBound(DrsStepLists) + 1)
+      Set DrsStepLists(UBound(DrsStepLists)) = list
+    End If
   End If
-  DrsStepList = entry
+  Set DrsStepListFor = list
 End Function
 
 ' E6: count values of a channel from its first row in one call (DIAdem help, "Method: GetValuesBlock"), or Empty when
@@ -957,18 +1059,6 @@ Function DrsBlock(channel, count)
   If Not IsArray(block) Then Exit Function
   If UBound(block) - LBound(block) + 1 <> count Then Exit Function
   DrsBlock = block
-End Function
-
-' The number of the first count times that are before x, or at or before it with includeEqual.
-Function DrsListBound(stamps, count, x, includeEqual)
-  Dim lo, hi, mid, t
-  lo = 1 : hi = count + 1
-  Do While lo < hi
-    mid = lo + (hi - lo) \ 2
-    t = stamps(mid)
-    If t < x Or (includeEqual And t = x) Then lo = mid + 1 Else hi = mid
-  Loop
-  DrsListBound = lo - 1
 End Function
 
 Function DrsHasSurrogate(text)
@@ -1007,13 +1097,13 @@ End Function
 ' Moves the one crosshair cursor to x, so the picture, caption and every chart follow; at a boundary (row 0) it stays.
 ' index is the row's place in the step's list.
 Function DrsStepTo(sheet, key, row, index, x, what)
+  DrsStepsMade = DrsStepsMade + 1
   If row = 0 Then
     Call DrsShowNote(sheet, "No " & what & "; the cursor stays.")
     DrsStepTo = 0
     Exit Function
   End If
   DrsStepKey = key
-  DrsStepRow = row
   DrsStepIndex = index
   Call DrsMoveCursor(sheet, x, "Stepped to the " & what & ", row " & row & ".", True)
   DrsStepTo = row

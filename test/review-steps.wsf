@@ -45,10 +45,11 @@ Class TChannel
     GetReference = Name
   End Function
   ' As DIAdem's GetValuesBlock with its default array mode: count values from row index, in one call. A text value DIAdem
-  ' cannot read fails the block, as Values does.
+  ' cannot read fails the block, as Values does. Each block read, even one that fails, takes 1 ms of the test's clock.
   Public Function GetValuesBlock(index, n)
     Dim block, i, j
     blockReads = blockReads + 1
+    clockMs = clockMs + 1
     If index < 1 Or n < 1 Or index + n - 1 > count Then Err.Raise 9, "Test", "Rows " & index & " to " & (index + n - 1) & " of " & Name & " are out of range."
     ReDim block(n - 1)
     For i = 0 To n - 1
@@ -312,7 +313,9 @@ Class TEvents
 End Class
 
 ' Refresh has no effect while AutoRefresh is FALSE (DIAdem help, "Method: Refresh for View"), so such a Refresh is counted apart.
-' Turning AutoRefresh back on redraws the whole layout as a Refresh does (#77, on the laptop), so it counts as one.
+' Turning AutoRefresh back on redraws the whole layout as a Refresh does (#77, on the laptop), so it counts as one. A
+' Refresh's whole redraw may still be under way when the script goes on (L1 in #81's review), so here it is drawn when
+' the message queue is next processed.
 Class TView
   Public Sheets, Events, ActiveSheet
   Private auto
@@ -325,13 +328,14 @@ Class TView
   Public Property Let AutoRefresh(value)
     If value And Not auto Then
       refreshes = refreshes + 1
+      fullRedraw = True
       Call Draw()
     End If
     auto = CBool(value)
   End Property
   Public Sub Refresh()
     refreshes = refreshes + 1
-    If auto Then Call Draw() Else deadRefreshes = deadRefreshes + 1
+    If auto Then fullRedraw = True Else deadRefreshes = deadRefreshes + 1
   End Sub
 End Class
 
@@ -367,9 +371,10 @@ Dim added, displaced, originalValue, checkCode, stepCode, stepRuns, hideFolder, 
 ' What a step costs (E6): cursor callbacks, VIEW refreshes, caption and picture writes, channel values read one by one and
 ' blocks read; changeOnly runs the cursor callback only for a cursor that moves.
 Dim cursorCalls, refreshes, deadRefreshes, captionWrites, liveCaptions, pictureWrites, valueReads, blockReads, changeOnly
-' The test's clock in ms, which moves only when VIEW draws, stopwatch 49's start, a change VIEW has still to draw, and the
-' global variables declared with GlobalDim (E6).
-Dim clockMs, watchStart, viewDirty, globalNames
+' The test's clock in ms, which moves only when VIEW draws or a block is read, stopwatch 49's start, a change and a whole
+' redraw VIEW has still to draw, and the global variables declared with GlobalDim (E6). For the step lists (E6): the list
+' the last step got, and how many steps got the same list object as the step before or another one.
+Dim clockMs, watchStart, viewDirty, fullRedraw, globalNames, lastList, sameLists, otherLists
 eRefTypeNameName = 3
 DataTypeChnFloat64 = 8
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -382,7 +387,8 @@ libraryFile.Close
 Dim seam
 For Each seam In Array("Sub DrsCursorChanged(cursor)", "Sub DrsOpenReview(tdms)", "Function DrsCloseReview(groupCount, rootValues, callbacks)", "Function DrsRunNode(command)", _
                        "  DrsRunNode = CreateObject(", "Function DrsReadResult(fso, file)", "  DrsReadResult = Empty", _
-                       "Then DrsReadResult = Array(", "Sub DrsDeleteResult(fso, file)")
+                       "Then DrsReadResult = Array(", "Sub DrsDeleteResult(fso, file)", "Function DrsStepListFor(key, kind, cols, times, a, b)", _
+                       "  Set DrsStepListFor = list")
   If UBound(Split(librarySource, seam)) <> 1 Then Err.Raise 1515, "Test", "Expected one " & seam & " in review.vbs."
 Next
 librarySource = Replace(librarySource, "Sub DrsCursorChanged(cursor)", "Sub DrsCursorChangedUnderTest(cursor)")
@@ -394,6 +400,8 @@ librarySource = Replace(librarySource, "Function DrsReadResult(fso, file)", "Fun
 librarySource = Replace(librarySource, "  DrsReadResult = Empty", "  DrsReadResultUnderTest = Empty")
 librarySource = Replace(librarySource, "Then DrsReadResult = Array(", "Then DrsReadResultUnderTest = Array(")
 librarySource = Replace(librarySource, "Sub DrsDeleteResult(fso, file)", "Sub DrsDeleteResultUnderTest(fso, file)")
+librarySource = Replace(librarySource, "Function DrsStepListFor(key, kind, cols, times, a, b)", "Function DrsStepListForUnderTest(key, kind, cols, times, a, b)")
+librarySource = Replace(librarySource, "  Set DrsStepListFor = list", "  Set DrsStepListForUnderTest = list")
 ExecuteGlobal librarySource
 Set libraryFile = fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\time-steps.vbs"), 1)
 ExecuteGlobal libraryFile.ReadAll
@@ -408,6 +416,19 @@ Sub DrsCursorChanged(cursor)
   cursorCalls = cursorCalls + 1
   Call DrsCursorChangedUnderTest(cursor)
 End Sub
+
+' E6: whether a step got the same list object as the step before (Is), not a copy of it.
+Function DrsStepListFor(key, kind, cols, times, a, b)
+  Dim list
+  Set list = DrsStepListForUnderTest(key, kind, cols, times, a, b)
+  If IsObject(lastList) Then
+    If list Is lastList Then sameLists = sameLists + 1 Else otherLists = otherLists + 1
+  Else
+    otherLists = otherLists + 1
+  End If
+  Set lastList = list
+  Set DrsStepListFor = list
+End Function
 
 Function DrsCloseReview(groupCount, rootValues, callbacks)
   Call Note("close")
@@ -463,15 +484,15 @@ End Sub
 Sub DrsOpenReview(tdms)
   Call Note("open")
   If tdms <> reviewTdms Then Err.Raise 1515, "Test", "Reopened another run.tdms."
-  DrsStepKey = Empty
-  DrsReviewNoteX = Empty
+  Call DrsForgetSteps()
   Set View.ActiveSheet = reviewSheet
   Call DrsReviewOpened(tdms, reviewGroupCount, reviewRoot, reviewCallbacks)
 End Sub
 
-' DIAdem's window, stopwatch, message queue and global variables for time-steps.vbs. Time passes only when VIEW draws:
-' 1 ms for a refresh, or for the changes it has still to draw when the message queue is processed. A sample that ends
-' before VIEW draws the step is 0 ms.
+' DIAdem's window, stopwatch, message queue and global variables for time-steps.vbs. Time passes when VIEW draws, when
+' the message queue is processed or AutoRefresh is turned back on: 50 ms for a whole redraw after a Refresh, else 1 ms
+' for the changes it has still to draw; and 1 ms for each block read. A sample that ends before VIEW draws the step is
+' 0 ms.
 Sub WndShow(window, mode)
 End Sub
 
@@ -484,12 +505,13 @@ Function StopWatch(watch)
 End Function
 
 Sub Draw()
-  clockMs = clockMs + 1
+  If fullRedraw Then clockMs = clockMs + 50 Else clockMs = clockMs + 1
+  fullRedraw = False
   viewDirty = False
 End Sub
 
 Sub ProcessMessages()
-  If viewDirty Then Call Draw()
+  If viewDirty Or fullRedraw Then Call Draw()
 End Sub
 
 Function ItemInfoGet(name)
@@ -536,13 +558,15 @@ Function Unhex(text)
   Next
 End Function
 
-' N is NoValue, M is NaN, S<hex> text, T<ns> an instant in seconds, D<sign><high>_<low>_<exponent> the double
-' (high * 2^26 + low) * 2^exponent exactly.
+' N is NoValue, E an empty value, M is NaN, S<hex> text, T<ns> an instant in seconds, D<sign><high>_<low>_<exponent> the
+' double (high * 2^26 + low) * 2^exponent exactly.
 Function Decode(token)
   Dim parts, value, i
   Select Case Left(token, 1)
     Case "N"
       Decode = Null
+    Case "E"
+      Decode = Empty
     Case "M"
       Decode = JsNaN()
     Case "S"
@@ -600,6 +624,11 @@ Sub UnitChecks()
   Call Check("Empty VI is a VI, not any", DrsViMatches("x.vi", ""), False)
   Call Check("VI matches exactly", DrsViMatches("x.vi", "X.vi"), False)
   Call Check("Distinct keys for any and empty", DrsKeyPart(Empty) <> DrsKeyPart(""), True)
+  Call Check("Distinct keys beyond 15 digits", DrsKeyPart(0.1) <> DrsKeyPart(0.1 + 2 ^ -56), True)
+  Call Check("One key for one number", DrsKeyPart(26) = DrsKeyPart(CLng(26)), True)
+  Call Check("Distinct keys for a number and its text", DrsKeyPart(26) <> DrsKeyPart("26"), True)
+  Call Check("Exact key", DrsKeyPart(0.5), "#+0_1_-1")
+  Call Check("Exact negative key", DrsKeyPart(-3 * 2 ^ 60), "#-100663296_0_9")
   Call Check("Readable text", DrsText(ChannelOf(Array("Estaci" & ChrW(&HF3) & "n " & ChrW(&H2713))), 1, Null), "Estaci" & ChrW(&HF3) & "n " & ChrW(&H2713))
   Call Check("Text DIAdem cannot read", DrsText(ChannelOf(Array("a" & ChrW(&HD83D) & ChrW(&HDE00))), 1, "fallback"), "fallback")
   Call Check("No error left after unreadable text", Err.Number, 0)
@@ -639,6 +668,7 @@ End Function
 
 Sub OpenTestReview(fields)
   Dim area
+  Call DrsForgetSteps()
   reviewTdms = Unhex(fields(1))
   Call DrsReviewSetTools(Unhex(fields(2)))
   Set reviewSheet = View.Sheets.Add("DRS Review")
@@ -661,6 +691,8 @@ Sub OpenTestReview(fields)
   hideFolder = False
   resultFails = "off"
   reviewSheet.Cursor.X1 = 0
+  ' As DrsBuildReview leaves it: the E6 timing starts here.
+  DrsReviewOpenX = reviewSheet.Cursor.X1
   Call DrsReviewOpened(reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks)
   reviewSheet.Cursor.Events = True
 End Sub
@@ -780,6 +812,12 @@ Sub Run(fields)
       Call ResetCounts()
     Case "cursorevents"
       changeOnly = (fields(2) = "change")
+    Case "lists"
+      ' E6, since the last lists: how many steps got another list object than the step before, how many the same one,
+      ' and how many searches the last list has made.
+      result = otherLists & "," & sameLists & "," & lastList.Searches
+      otherLists = 0
+      sameLists = 0
     Case "timesteps"
       Call DrsTimeMenuSteps()
       result = Eval("DrsTimeStepsReport")
@@ -884,6 +922,9 @@ answers = Array()
 sequence = 0
 clockMs = 0
 viewDirty = False
+fullRedraw = False
+sameLists = 0
+otherLists = 0
 Set globalNames = CreateObject("Scripting.Dictionary")
 Call ResetCounts()
 Call UnitChecks()

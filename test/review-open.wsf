@@ -375,7 +375,15 @@ Call Expect("Close allowed", DrsCallbackRefusal(DrsReviewCallbacks), "")
 Call Expect("Close", DrsCloseReview(DrsReviewGroupCount, DrsReviewRootValues, DrsReviewCallbacks), "")
 Call ExpectEvents("Closed", "OperatorCursorChanged; LateCursorChanged", "OperatorMenuShowing", "OperatorMenuSelected; LateMenuSelected")
 Call ExpectClosed("Closed")
+' L4 in #81's review: a step's move cut short, as by a script stopped inside the cursor callback, left DrsStepMoving set,
+' and manual cursor moves then never cleared a step's note. The review opened again starts with no step's state.
+DrsStepMoving = True
+DrsStepsMade = 3
+DrsReviewNote = "Stale note"
+DrsReviewNoteX = 1
 Call Expect("Reopen", Attempt(), "0 ")
+Call Expect("Reopen forgets the steps", DrsStepMoving & " " & DrsStepsMade & " " & IsEmpty(DrsReviewNoteX) & " " & IsEmpty(DrsReviewNote), _
+  "False 0 True True")
 Call ExpectEvents("Reopened", "OperatorCursorChanged; LateCursorChanged; DrsCursorChanged", "OperatorMenuShowing; DrsReviewMenuShowing", _
   "OperatorMenuSelected; LateMenuSelected; DrsReviewMenuSelected")
 

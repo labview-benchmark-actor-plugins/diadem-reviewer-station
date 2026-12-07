@@ -829,12 +829,10 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
 });
 
 // E6 (#77): a run long enough that a scan would show. Frames 10 ms apart, all written, with gaps at rows 5001 and 15001; a
-// DETT event 1 ms into each frame, rows 3 and 4 tied and one VI DIAdem cannot read; 1000 VISA calls; 10 markers.
-test('E6: a cursor step updates the review once, without redrawing all of VIEW, and reads only a few rows of each channel', {
-  skip: process.platform !== 'win32',
-}, async (t) => {
-  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
-  t.after(() => rm(parent, { recursive: true, force: true }));
+// DETT event 1 ms into each frame, rows 3 and 4 tied and one VI DIAdem cannot read; 1000 VISA calls; 10 markers. Each
+// override [group, channel, rows, value] replaces values before the review opens, undefined with an empty value; times
+// are the run's without them.
+async function e6Run(parent, overrides = []) {
   for (const image of ['big-0.png', 'big-1.png']) await writeFile(join(parent, image), placeholderPng(4, 4));
   const n = 20000;
   const lin = (a, b, count) => Array.from({ length: count }, (_, i) => a + i * b);
@@ -842,7 +840,7 @@ test('E6: a cursor step updates the review once, without redrawing all of VIEW, 
   times.DettEvents[3] = times.DettEvents[2];
   const lines = [['P', hex('lba_run_dir'), token(parent)], ['P', hex('absent_inputs'), token('')]];
   const fill = (group, name, kind, count, ...values) => lines.push(['F', group, name, kind, String(count), ...values.map(token)]);
-  const put = (group, name, rows, value) => rows.forEach((row) => lines.push(['O', group, name, String(row), token(value)]));
+  const put = (group, name, rows, value) => rows.forEach((row) => lines.push(['O', group, name, String(row), value === undefined ? 'E' : token(value)]));
   fill('Frames', 'Time_s', 'lin', n, 0, 0.01);
   fill('Frames', 'FrameIndex', 'lin', n, 0, 1);
   fill('Frames', 'Image', 'cycle', n, 'big-0.png', 'big-1.png');
@@ -871,7 +869,24 @@ test('E6: a cursor step updates the review once, without redrawing all of VIEW, 
   fill('VisaCalls', 'Call', 'const', 1000, 'viRead');
   fill('Markers', 'Time_s', 'lin', 10, 10.005, 20);
   for (const name of ['Kind', 'Id', 'Label']) fill('Markers', name, 'const', 10, name === 'Kind' ? 'user-marker' : 'x');
+  for (const [group, name, rows, value] of overrides) put(group, name, rows, value);
   lines.push(['REVIEW', hex(join(parent, RUN_FILE)), hex(TOOLS)]);
+  return { n, times, lines };
+}
+
+// Runs the operations on the E6 run and gives each one's status, result and cursor in ns.
+function e6Ops(lines, ops) {
+  const output = runScript([...lines, ...ops.map((op) => ['X', ...op])], process.env);
+  assert.equal(output.length, ops.length);
+  return output.map(([, , status, value, cursor]) => ({ status, value: unhex(value), cursor: Number(cursor) }));
+}
+
+test('E6: a cursor step updates the review once, without redrawing all of VIEW, and reads only a few rows of each channel', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { n, times, lines } = await e6Run(parent);
 
   // The rows each step goes to, as in E2: strictly after or before the cursor, or the next matching row from where the
   // same step left the cursor.
@@ -961,16 +976,153 @@ test('E6: a cursor step updates the review once, without redrawing all of VIEW, 
     assert.ok(Number(reads) <= limit + listed, `${where}: ${reads} values read, at most ${limit + listed}`);
     assert.ok(Number(blocks) <= (op.first ? 3 : 0), `${where}: ${blocks} blocks read`);
   }
+});
 
-  // The native E6 timing (diadem/time-steps.vbs): 20 steps of each kind that moved the cursor, the cursor back where it
-  // was, and only times and counts in its report. Here time passes only when VIEW draws, 1 ms for a step's changes: each
-  // step's sample must include VIEW drawing it, while the callback without a redraw takes none.
-  const [timed, after] = runScript([...lines, ['X', 'set', token(100.004)], ['X', 'timesteps'], ['X', 'counts']], process.env).slice(1);
-  assert.deepEqual([timed[2], Number(timed[4]), unhex(timed[6])], ['ok', 100.004e9, 'logfile'], unhex(timed[3]));
-  const kinds = ['frame', 'marker', 'gap', 'dett', 'visa'].map((kind) => `; ${kind} n=20 median_ms=1; max_ms=1`).join('');
-  assert.match(unhex(timed[3]), new RegExp(`^E6: 100 cursor steps with E1 shown; median_ms=1; max_ms=1; boundary steps \\d+ median_ms=1; max_ms=1${kinds}; `
-    + 'callback without redraw n=20 median_ms=0; max_ms=0$'));
-  assert.equal(unhex(after[3]).split(',').at(-1), 'True', 'VIEW refreshes itself again afterwards');
+// Copilot on #81: a warm step copied its filter's cached row and time arrays, O(m) work per step. A filter's list is one
+// object that each of its steps gets again (Is) and searches in place; a step that goes on from its own place does not
+// search it at all.
+test('E6: each step of a filter gets the same list object and searches it in place', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { lines } = await e6Run(parent);
+  const ops = [['set', token(100.004)], ['counts'],
+    ['marker', 'next'], ['lists'], ['counts'],
+    ['marker', 'next'], ['lists'], ['counts'],
+    ['set', token(50)], ['marker', 'next'], ['lists'], ['counts'],
+    ['gap', 'next'], ['lists'], ['counts'],
+    ['marker', 'next'], ['lists'], ['counts']];
+  const results = e6Ops(lines, ops);
+  for (const [i, result] of results.entries()) assert.equal(result.status, 'ok', `${ops[i].join(' ')}: ${result.value}`);
+  const of = (name) => results.filter((_, i) => ops[i][0] === name);
+  assert.deepEqual(results.filter((_, i) => ['marker', 'gap'].includes(ops[i][0])).map((result) => result.value), ['6', '7', '3', '15001', '8']);
+  // Since the last lists: steps that got another list object than the step before, steps that got the same one, and the
+  // searches the last list has made. The marker list made at the first step is the one the last step searches, again.
+  assert.deepEqual(of('lists').map((result) => result.value), ['1,0,1', '0,1,1', '0,1,2', '1,0,1', '1,0,3']);
+  // Only a filter's first step reads blocks: the marker times, then the frame times and gap flags.
+  assert.deepEqual(of('counts').slice(1).map((result) => result.value.split(',')[7]), ['1', '0', '0', '2', '0']);
+});
+
+// The cursor steps timed by diadem/time-steps.vbs, read from its report: the first step after the review opened, then per
+// kind its filter's label, first step, places and tied rows, and its moves, the moves that showed another frame,
+// stationary steps and boundary steps; the cursor's own callback without a redraw last. Here time passes only when VIEW
+// draws, 1 ms for a step's changes and 50 ms for a whole redraw after a Refresh, and when a block is read, 1 ms.
+const stats = (count, median, max) => (count ? `n=${count} median_ms=${median}; max_ms=${max}` : 'n=0 median_ms=none; max_ms=none');
+function e6Kind(name, first, { label, places, moves, pictures = moves, stationary = [0], boundary = [0] }) {
+  const parts = [`${name}${label ? ` (${label})` : ''}: first step ${first}`];
+  if (places) parts.push(`places ${places[0]}, tied rows ${places[1]}`);
+  if (!moves[0]) parts.push('fewer than two places, no E6 samples');
+  parts.push(`moves ${stats(...moves)}`, `new picture ${stats(...pictures)}`, `stationary ${stats(...stationary)}`, `boundary ${stats(...boundary)}`);
+  return parts.join('; ');
+}
+
+// Copilot on #81 and the independent review's M1, L1 and L2: a step to a row tied with the cursor's time does not move
+// it, so it is no E6 sample; only a step that finds no row turns the direction; a kind with fewer than two places to go
+// times its boundary steps instead; DETT steps through the rarest type and VI at two or more times and VISA through calls
+// slower than the 95th percentile. Sample 1 is the review's first step after it opened, and each kind's first step,
+// which makes its list, is reported apart. A kind's start redraws VIEW whole, untimed: in a sample it would show as 50 ms.
+test('E6: the timing starts cold, counts only moves as samples, and times tied rows and boundaries apart', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  // VISA calls 2 to 4 tied at 0.105 s and call 5 at 0.107 s, all in frame 11 and slower than the rest; a third event of
+  // the rare DETT type and VI, tied with event 777.
+  const { lines } = await e6Run(parent, [
+    ['VisaCalls', 'Time_s', [2, 3, 4], 0.105], ['VisaCalls', 'Time_s', [5], 0.107], ['VisaCalls', 'Duration_s', [2, 3, 4, 5], 0.5],
+    ['DettEvents', 'EventType', [778], 27], ['DettEvents', 'VI', [778], 'Rare.vi'], ['DettEvents', 'Time_s', [778], 0.001 + 776 * 0.01],
+  ]);
+  const [timed, after] = e6Ops(lines, [['timesteps'], ['counts']]);
+  assert.equal(timed.status, 'ok', timed.value);
+  assert.equal(timed.cursor, 0, 'the cursor is back where the review opened it');
+  assert.deepEqual(timed.value.split(' | '), [
+    'E6: first step after the review opened 1 ms, move',
+    `E6 moves ${stats(100, 1, 4)}; new picture ${stats(95, 1, 4)}; stationary ${stats(29, 1, 1)}; boundary ${stats(42, 1, 1)}`,
+    e6Kind('frame', '1 ms, move', { moves: [20, 1, 1] }),
+    e6Kind('marker', '2 ms, move', { places: [10, 0], moves: [20, 1, 2], boundary: [2, 1, 1] }),
+    e6Kind('gap', '3 ms, move', { places: [2, 0], moves: [20, 1, 3], boundary: [18, 1, 1] }),
+    e6Kind('dett', '4 ms, move', { label: 'the rarest type and VI: type 27, 3 events; reading the run for it 3 ms', places: [2, 1],
+      moves: [20, 1, 4], stationary: [19, 1, 1], boundary: [18, 1, 1] }),
+    // Moves between 0.105 s and 0.107 s stay in frame 11.
+    e6Kind('visa', '3 ms, move', { label: 'slower than the 95th percentile, 1 ms; reading the run for it 1 ms', places: [5, 2],
+      moves: [20, 1, 3], pictures: [15, 1, 3], stationary: [10, 1, 1], boundary: [4, 1, 1] }),
+    `callback without redraw ${stats(20, 0, 0)}`,
+  ]);
+  // The filters' reads and each kind's list: DETT's VI block, with a VI DIAdem cannot read, fails and is read row by row.
+  assert.deepEqual(after.value.split(',').slice(-2), ['12', 'True'], 'blocks read, and VIEW refreshes itself again afterwards');
+});
+
+test('E6: a kind with fewer than two places to go times its boundary steps, and the frame steps fill the 100 moves', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  // No gaps, and all ten markers at one time.
+  const { lines } = await e6Run(parent, [['Frames', 'Gap', [5001, 15001], 0], ['Markers', 'Time_s', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 10.005]]);
+  const [timed] = e6Ops(lines, [['timesteps']]);
+  assert.equal(timed.status, 'ok', timed.value);
+  assert.deepEqual(timed.value.split(' | '), [
+    'E6: first step after the review opened 1 ms, move',
+    `E6 moves ${stats(100, 1, 4)}; new picture ${stats(100, 1, 4)}; stationary ${stats(180, 1, 1)}; boundary ${stats(67, 1, 3)}`,
+    e6Kind('frame', '1 ms, move', { moves: [60, 1, 1] }),
+    e6Kind('marker', '2 ms, move, not an E6 sample', { places: [1, 9], moves: [0], stationary: [180, 1, 1], boundary: [20, 1, 1] }),
+    e6Kind('gap', '3 ms, boundary', { places: [0, 0], moves: [0], boundary: [20, 1, 3] }),
+    e6Kind('dett', '4 ms, move', { label: 'the rarest type and VI: type 27, 2 events; reading the run for it 3 ms', places: [2, 0],
+      moves: [20, 1, 4], boundary: [18, 1, 1] }),
+    e6Kind('visa', '3 ms, move', { label: 'slower than the 95th percentile, 1 ms; reading the run for it 1 ms', places: [3, 0],
+      moves: [20, 1, 3], boundary: [9, 1, 1] }),
+    `callback without redraw ${stats(20, 0, 0)}`,
+  ]);
+});
+
+test('E6: the timing refuses a review already stepped or moved, and the first step after the review opened costs what a later one does', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { lines } = await e6Run(parent);
+  const refusal = 'Timing starts with the review\'s first step. Open the review again and time it before any step or cursor move.';
+  for (const ops of [[['frame', 'next'], ['timesteps']], [['set', token(100.004)], ['timesteps']], [['set', token(100.004)], ['set', token(0)], ['timesteps']]]) {
+    const results = e6Ops(lines, ops);
+    assert.deepEqual(results.at(-1).status === 'error' && results.at(-1).value, refusal, ops.map((op) => op.join(' ')).join(', '));
+  }
+  // The first frame step after the review opened makes no list, scan or refresh of its own: the same calls and blocks as
+  // the next one, and as many values read within a binary search's step. The counts start once the review is open.
+  const [, , first, , warm] = e6Ops(lines, [['counts'], ['frame', 'next'], ['counts'], ['frame', 'next'], ['counts']]);
+  const [a, b] = [first, warm].map((result) => result.value.split(','));
+  assert.deepEqual(a.filter((_, i) => i !== 6), b.filter((_, i) => i !== 6), `${first.value} against ${warm.value}`);
+  assert.ok(Math.abs(Number(a[6]) - Number(b[6])) <= 2, `${first.value} against ${warm.value}`);
+});
+
+// The independent review's L3: a VI read in a block was compared as it came, NoValue or an empty value included, while a
+// VI read row by row is text, so the empty VI matched those rows only row by row. Either way they match it now.
+test('E6: a DETT step treats a VI of NoValue or an empty value as the empty VI, from a block as row by row', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  for (const readable of [true, false]) {
+    const overrides = [['DettEvents', 'VI', [100], null], ['DettEvents', 'VI', [200], undefined]];
+    // With every VI readable the VI channel is read in one block; with the emoji, row by row.
+    if (readable) overrides.push(['DettEvents', 'VI', [12345], 'Main.vi']);
+    const { lines } = await e6Run(parent, overrides);
+    const steps = e6Ops(lines, [['dett', 'next', '*', token('')], ['dett', 'next', '*', token('')], ['dett', 'next', '*', token('')], ['counts']]);
+    assert.deepEqual(steps.slice(0, 3).map((step) => `${step.status} ${step.value}`), ['ok 100', 'ok 200', 'ok 0'], `readable ${readable}`);
+    assert.equal(steps[3].value.split(',')[7], '2', `readable ${readable}: the times and VI blocks, read once`);
+  }
+});
+
+// The independent review's nit: a list's key held a threshold to about 15 digits, so two thresholds that differ beyond
+// them shared one list. VISA call 50 lasts one double more than 0.1 s.
+test('E6: thresholds that differ beyond 15 digits get lists of their own', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { lines } = await e6Run(parent, [['VisaCalls', 'Duration_s', [50], 0.1 + 2 ** -56]]);
+  const steps = e6Ops(lines, [['visa', 'next', token(0.1)], ['set', token(0)], ['visa', 'next', token(0.1 + 2 ** -56)]]);
+  assert.deepEqual([steps[0].value, steps[2].value], ['50', '100']);
 });
 
 test('E3: a run without a median written interval gets the timing sheet without a histogram', {

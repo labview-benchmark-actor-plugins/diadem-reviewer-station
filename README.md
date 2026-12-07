@@ -204,12 +204,13 @@ close DIAdem. A DIAdem started from its icon may already show NI's `EXAMPLE` dat
 that counts as loaded channels, so the launcher refuses until the portal is empty.
 If there is other work open, leave it alone and defer the trial.
 No Python or PyWin32 is needed for this VBScript route. Once the review is open,
-move the VIEW crosshair; in SCRIPT, `Call DrsTimeCursorSteps()` runs the 100-step
-measurement of T-015, and
-`Call ScriptStart("<station>\diadem\time-steps.vbs", "DrsTimeMenuSteps")` the 100
-context menu steps of E6 with E1 shown, each timed until VIEW has drawn it (limit:
-median at most 1000 ms, maximum at most 2000 ms, #48). Both write the median and
-maximum to the DIAdem logfile.
+and before any step or cursor move, in SCRIPT
+`Call ScriptStart("<station>\diadem\time-steps.vbs", "DrsTimeMenuSteps")` times
+100 context menu steps of E6 that move the cursor, with E1 shown, from the
+review's first step, each until VIEW has drawn it (limit: median at most 1000 ms,
+maximum at most 2000 ms, #48); it refuses a review already stepped or moved.
+Then move the VIEW crosshair; `Call DrsTimeCursorSteps()` runs the 100-step
+measurement of T-015. Both write the median and maximum to the DIAdem logfile.
 
 The entire launch is serialized by a Windows-session mutex, including the
 input variables and the result read. A concurrent launch is refused before

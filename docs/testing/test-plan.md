@@ -28,7 +28,7 @@ open, and keep all real-derived state and images on the laptop.
 | T-012 | DRS-REQ-012 | Unit | Generate DETT events and NI I/O Trace calls at known instants, including some on bin starts; assert the channels, their waveform properties, each bin, the sums per channel and the sums of each 100 bins; with curves and events together, assert that the bins start with the 0.1 s grid. Assert that a group over its size limit is refused, naming `--uniform-max-mib`. |
 | T-013 | DRS-REQ-013 | Unit | Convert synthetic runs with an overflowed DETT trace, a trace that starts after the first frame and a complete trace; assert the span, overflow, count, clock, lag and `late_start` properties. |
 | T-014 | DRS-REQ-014 | Unit | Make a synthetic run folder read-only, record each file's name, size and SHA-256, convert it with a `markers.station.json`, and assert the conversion succeeds, writes only under `<stationRoot>` and leaves the listing unchanged; assert that a `<stationRoot>` inside `captures\run-*` is refused, and that one equal to or inside any LBA run folder (a folder holding a run marker such as `capture.json`, wherever it is) is refused while one holding earlier `run-<uuid>\run.tdms` outputs is accepted (T-014.4); assert that a station run folder swapped for a link into the run while a station marker is added (during the lock wait, just after the lock is taken, just before the staging open, during the staging write) is refused `root-in-run` with the run folder unchanged and no staging file left in it; and that a station root swapped for a link into a run after `run.tdms` is staged is refused before the rename. |
-| T-015 | DRS-REQ-015 | Windows unit, laptop | Host-free Windows tests restore overwritten root values and the cursor and context menu callbacks after a failed open, which also removes the frame timing sheet, and refuse missing or incomplete indexes; the launch guards of the live route (contention, abandoned ownership, release after each launch) are tested against a DIAdem stub on every platform (T-018). Cursor regressions preserve causal/nearest ties and bound a 100,000-packet gap to 20 time reads and one `ShownRow` read. On a converted synthetic run of 20,000 frames, with gaps, DETT events, I/O Trace calls and markers, every step of the context menu (`test/review-steps.test.mjs`, E6, #77) must reach the row that an independent model of the step gives and run the review's cursor callback once, write the text box once while VIEW's `AutoRefresh` stays on, never call `View.Refresh` or turn `AutoRefresh` off and on again (either redraws the whole layout), load the picture at most once and read at most 32 values plus three binary searches' worth, 3 × ⌈log2(n + 1)⌉, in all; only a step's first use after the review opens, with that type, VI or duration, may read whole channels, at most three, while a VI that DIAdem cannot read in one block is read row by row. These counts are host-free and measure no time; the E6 timing script, `diadem/time-steps.vbs`, runs against a stand-in clock that moves only when VIEW draws, and each step's sample must include VIEW drawing that step, while the callbacks without a redraw take none. Separately, on the operator's laptop, run the layout script on an authorized, converted real run; step the cursor through the positions of criterion 2 and compare the picture and text box with the recorded frames; time 100 cursor steps, and the 100 steps of E6 with `diadem/time-steps.vbs` (step 3). Report each position's verdict, including any not exercised, and the median and maximum times on the pull request, with no run data. |
+| T-015 | DRS-REQ-015 | Windows unit, laptop | Host-free Windows tests restore overwritten root values and the cursor and context menu callbacks after a failed open, which also removes the frame timing sheet, and refuse missing or incomplete indexes; the launch guards of the live route (contention, abandoned ownership, release after each launch) are tested against a DIAdem stub on every platform (T-018). Cursor regressions preserve causal/nearest ties and bound a 100,000-packet gap to 20 time reads and one `ShownRow` read. On a converted synthetic run of 20,000 frames, with gaps, DETT events, I/O Trace calls and markers, every step of the context menu (`test/review-steps.test.mjs`, E6, #77) must reach the row that an independent model of the step gives and run the review's cursor callback once, write the text box once while VIEW's `AutoRefresh` stays on, never call `View.Refresh` or turn `AutoRefresh` off and on again (either redraws the whole layout), load the picture at most once and read at most 32 values plus three binary searches' worth, 3 × ⌈log2(n + 1)⌉, in all; only a step's first use after the review opens, with that type, VI or duration, may read whole channels, at most three, while a VI that DIAdem cannot read in one block is read row by row. These counts are host-free and measure no time. Each filter's steps must get one list object (`Is`), made by its first step and searched in place, with no block read after; thresholds that differ beyond 15 digits must get lists of their own; a VI of NoValue or an empty value must match the empty VI whether the VI channel is read in one block or row by row; and the first frame step after the review opens must make the same calls and block reads as the next. The E6 timing script, `diadem/time-steps.vbs`, runs against a stand-in clock that moves when VIEW draws (1 ms for a step's changes, 50 ms for a whole redraw after a `View.Refresh`, drawn when the message queue is processed) and 1 ms per block read. On the 20,000-frame run with tied VISA calls and DETT events, and on one with no gaps and all markers at one time, its report must give the first sample, each kind's first step (its list included), places and tied rows, and the count, median and maximum of moves, moves to a new picture, stationary and boundary steps that an independent count gives, with no whole redraw inside any sample; the callbacks without a redraw take none; and it must refuse a review already stepped, or with its cursor moved, even back. A review opened again must forget every step's state, even after a step's move was cut short (`test/review-open.wsf`). Separately, on the operator's laptop, run the layout script on an authorized, converted real run; step the cursor through the positions of criterion 2 and compare the picture and text box with the recorded frames; time 100 cursor steps, and the 100 steps of E6 with `diadem/time-steps.vbs` (step 3). Report each position's verdict, including any not exercised, and the median and maximum times on the pull request, with no run data. |
 | T-016 | DRS-REQ-016 | Repository | Run the data-boundary check against test commits holding each refused file kind and a run folder name with a UUID; assert that each fails, and passes once listed in `test/fixtures/APPROVED.md` with a link; assert that the check runs on pull requests and pushes to `develop`. |
 | T-018 | DRS-REQ-018 | Unit, and laptop | With DIAdem stubbed (`DRS_DIADEM_STUB`, `test/helpers/diadem-stub.ps1`), run `tools/open-review.ps1 -RunFolder -StationRoot` with LBA's exact command line (`powershell.exe` on Windows, `pwsh` elsewhere, so CI runs it) for each cause of criterion 2 (including a DRS Review already open, which `diadem/review.vbs` marks as a session refusal, a run folder that is not on a local drive, and each station file the entry needs) and assert its exit code from the table under DRS-REQ-018, one line on stderr, empty stdout, an unchanged run folder (tree digest) and the stub's record of DIAdem contact, including a session refusal reported after DIAdem's own words about the user command (code 7), and on Windows a station copy of the run held open as DIAdem holds a loaded review's file (code 7, the copy unchanged); assert that success prints only `DRS Review opened` with empty stderr, that a DIAdem the entry started is shown and marked for emptying (`DrsLaunchFresh` 1) while an open DIAdem, or a started one joined by another DIAdem before the review command, is not (`DrsLaunchFresh` 0), and that the launch mutex is released after each launch (`test/open-review.test.mjs`). On the laptop, starting with no DIAdem open, open an authorized real run from LBA and assert exit 0 after `DrsLaunchResult` reports the layout built, with DIAdem visible on DRS Review; a second launch then gives code 7. |
 | T-019 | DRS-REQ-019 | Unit | Validate `diadem-support.json` against its schema; assert that each listed release is named in section 1 of `diadem-python-integration.md`; with a stubbed DIAdem of an unlisted release, assert that `tools/open-review.ps1` refuses it with code 5 and its fix hint before DIAdem is contacted and before anything is written (`test/open-review.test.mjs`). |
@@ -103,27 +103,45 @@ The T-021 selector uses NI's documented [channel-table context menu](https://www
    measurement. Missing callbacks or missing PNGs are failures, not samples.
    Offline, `cscript //nologo test\review-cursor.wsf` checks the **same** cursor
    row selection but does not verify rendering or performance.
-   For E6 (T-023, #48), with E1 shown, run
+   For E6 (T-023, #48), with E1 shown, open the review and, before any step or
+   cursor move, run
    `Call ScriptStart("<station>\diadem\time-steps.vbs", "DrsTimeMenuSteps")`,
-   which also leaves its report in the global variable `DrsTimeStepsReport`.
-   From the first
-   written frame it takes 100 context menu steps that move the cursor, shared
-   between the step kinds with at least two places (frame, marker, gap, the DETT
-   type and VI of the run's first DETT event, and VISA calls slower than 0 ms),
-   with the remainder on frames, and turns round at the run's ends. Each step is
-   its own call into the review's user commands, as from the context menu, and
-   each sample runs from the step until VIEW has drawn the cursor, picture and
-   text box it changed (`ProcessMessages`). A loop inside `review.vbs` would end
-   its samples before VIEW draws: on the laptop's real run it gave about 13 ms
-   against about 85 ms with the drawing (#77). Steps at a
-   boundary, where the cursor stays, are reported apart, and a kind with fewer
-   than two places as not exercised. Each kind's first step includes building
-   its list of rows, which a step builds once per review open. It also times 20
-   callbacks without a redraw, to separate the review's own work from VIEW's
-   drawing, and returns the cursor where it was. It writes the median and
-   maximum in ms, overall and per kind, to the DIAdem logfile. The limit is a
-   median of at most 1000 ms and a maximum of at most 2000 ms. A callback that
-   did not finish at the cursor is a failure, not a sample.
+   which also leaves its report in the global variable `DrsTimeStepsReport`; it
+   refuses a review already stepped, or with its cursor moved, even back. Its
+   first sample is the review's first step after it opened, a frame step from
+   where the open left the cursor, reported apart; nothing is read or listed
+   before it, and caches are not warmed. It then takes 20 steps of each event
+   kind from the first written frame: marker, gap, DETT through the run's
+   rarest event type and VI at two or more times, and VISA through calls slower
+   than the run's 95th percentile duration (reading the run for these filters
+   is timed apart, and the report names them by type, count and threshold, with
+   no VI name or path). Frame steps then fill the 100 steps that moved the
+   cursor. Only a step that finds no row turns the direction. Each kind's first
+   step includes making its list of rows, once per review open and filter, and
+   is reported apart. A step to a row tied with the cursor's time leaves the
+   cursor where it is, and a step at a boundary finds no row: both are
+   reported apart, as stationary and boundary steps, and are not E6 samples.
+   The moves that showed another frame, a new picture, are also reported
+   apart. A kind with fewer than two distinct times to go to has no E6
+   samples; 20 of its boundary steps are timed instead, so a step that searches
+   its whole list and finds nothing is timed. Each kind's start puts the cursor
+   at the first written frame and redraws VIEW whole, untimed, and processes
+   the message queue before its first sample starts. Each step is its own call
+   into the review's user commands, as from the context menu, and each sample
+   runs from the step until VIEW has drawn the cursor, picture and text box it
+   changed (`ProcessMessages`). A loop inside `review.vbs` would end its samples
+   before VIEW draws: on the laptop's real run it gave about 13 ms against
+   about 85 ms with the drawing (#77). It also times 20 callbacks without a
+   redraw, to separate the review's own work from VIEW's drawing, and returns
+   the cursor where the review opened it. It writes, overall and per kind, the
+   count, median and maximum in ms of the moves, the moves to a new picture,
+   and the stationary and boundary steps, to the DIAdem logfile. The limit is a
+   median of at most 1000 ms and a maximum of at most 2000 ms; the operator
+   gives the verdict. A callback that did not finish at the cursor is a
+   failure, not a sample. A first sample far above the others can be the disk
+   that holds the run waking up: on the laptop, a USB disk that had spun down
+   after 30 s idle took about 3.3 to 3.5 s for its first read, against 23 to
+   45 ms awake (#81).
 4. Keep the finished-capture replay separate from the fresh Actor-to-picture
    trial (#50). With explicit recording approval and no customer data or
    secrets visible, start a genuine Benchmark Actor capture. Start the elapsed

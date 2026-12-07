@@ -110,7 +110,10 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    A context menu step (P2, P4, E2, E3) builds, on its first use after the
    review opens, the list of rows it can stop at, with their `Time_s`, and then
    finds its place by binary search, so it scans no channel from the cursor;
-   a change in a channel's length rebuilds the list (#77). The step sets the
+   a change in a channel's length rebuilds the list (#77). The list is one
+   object that each later step with the same filter searches in place, so a
+   step copies no list, and a filter's key holds a numeric threshold exactly
+   (#81). The step sets the
    cursor, picture and text box and leaves VIEW's `AutoRefresh` on, so VIEW
    redraws only what changes; it calls no `View.Refresh`. DIAdem's help
    advises turning `AutoRefresh` off only for a script that changes many
