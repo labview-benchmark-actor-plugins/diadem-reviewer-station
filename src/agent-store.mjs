@@ -135,9 +135,14 @@ export class AgentStore {
   }
 
   // The path must still name the handle's file: a file or folder replaced, or renamed or removed without a replacement
-  // (ENOENT, ENOTDIR), is unsafe-path alike.
+  // (ENOENT, ENOTDIR), is unsafe-path alike; so is a folder on the path replaced by a file, which guard meets as ENOTDIR.
   async checkHandle(path, handle) {
-    await this.guard(path);
+    try {
+      await this.guard(path);
+    } catch (error) {
+      if (pathGone(error)) throw new AgentError('unsafe-path');
+      throw error;
+    }
     const info = await handle.stat({ bigint: true });
     let named;
     try {

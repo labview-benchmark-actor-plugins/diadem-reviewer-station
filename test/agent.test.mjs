@@ -483,8 +483,9 @@ test('T-023 E7: large clips stream every redacted page and trace within a bounde
 });
 
 test('T-023 E7: streamed report failures are awaited, explicit and clean up only the owned file', async (t) => {
-  const renamed = (stage) => stage === 'renamed-file' || stage === 'renamed-folder';
-  for (const stage of ['write', 'close', 'cleanup', 'replacement', 'renamed-file', 'renamed-folder']) await t.test(stage, async (st) => {
+  const renamed = (stage) => ['renamed-file', 'renamed-folder', 'folder-replaced-by-file'].includes(stage);
+  const decoy = Buffer.from('invented decoy, not a folder\n');
+  for (const stage of ['write', 'close', 'cleanup', 'replacement', 'renamed-file', 'renamed-folder', 'folder-replaced-by-file']) await t.test(stage, async (st) => {
     const f = await fixture();
     let pagesBuilt = 0;
     let reporting = false;
@@ -534,6 +535,7 @@ test('T-023 E7: streamed report failures are awaited, explicit and clean up only
               try {
                 await rename(from, to);
                 this.renamedTo = stage === 'renamed-file' ? to : join(to, basename(path));
+                if (stage === 'folder-replaced-by-file') await writeFile(from, decoy, { flag: 'wx' });
               } catch (error) {
                 if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
                 this.renameRefused = error.code;
@@ -579,6 +581,7 @@ test('T-023 E7: streamed report failures are awaited, explicit and clean up only
       assert.equal(JSON.parse(await readFile(agent.store.renamedTo, 'utf8')).pages.length, 4, 'the renamed file is left as written');
       const reports = join(f.converted.stationRunDir, 'reports');
       if (stage === 'renamed-file') assert.deepEqual(await readdir(reports), [basename(agent.store.renamedTo)]);
+      else if (stage === 'folder-replaced-by-file') assert.deepEqual(await readFile(reports), decoy, 'the file put in its place is left as it is');
       else await assert.rejects(readdir(reports), { code: 'ENOENT' });
     }
     const files = renamed(stage) ? [] : await readdir(join(f.converted.stationRunDir, 'reports'));

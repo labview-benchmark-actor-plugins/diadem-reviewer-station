@@ -308,10 +308,11 @@ Run it from the station's checkout, on the Windows station with the licensed DIA
   `tools\open-review.ps1`), 600 s for a `report.clip` (200 pages measured at about 5 min), and 60 s
   for every other call, `report.cursor` included. Past it the command fails with `diadem-timeout`, the PowerShell child is killed and the next
   call starts a new one. DIAdem may still run the stopped command, so the driver's automation remembers it: after a
-  call or an `open` killed at its deadline, or an agent child that ended with a request unanswered, the next call or
+  call or an `open` killed at its deadline, or an agent child that ended with a request unanswered or answered it with a line that is not JSON, the next call or
   `open` is refused once with `diadem-busy` before anything is spawned or written, so the user inspects DIAdem; the call
   after it proceeds. That is one refusal however many calls stopped before it. A spawn that never started, an idle
-  child's exit or an answered error sets nothing. One `diademDriverFactory` shares its automation across the review
+  child's exit or an answered error sets nothing. Malformed or unsolicited output puts the child out of step, so it is
+  dropped and killed (busy once only if a request was in flight). One `diademDriverFactory` shares its automation across the review
   sessions it creates, so the refusal survives a new session, but not a restart of the Node.js process: after a
   restart, inspecting DIAdem is the operator's responsibility. `tools\diadem-agent.ps1` also refuses an abandoned launch
   mutex once ("A previous DRS launch or agent call stopped unexpectedly. Inspect DIAdem before retrying; no command
@@ -340,7 +341,7 @@ and every refusal, with its codes equal to those `report.vbs` raises. Its synthe
 64 MiB-heap Node child, with an allocation-sensitive marker-copy guard that stops the old
 amplification before heap exhaustion; it checks every output page, trace and marker.
 Regressions also check lazy page protection, awaited writes, write/close failures and
-ownership-safe cleanup when a report path has been replaced or renamed away.
+ownership-safe cleanup when a report path has been replaced or renamed away, also a reports folder replaced by a file (`report-target`).
 `test/agent-stdio.test.mjs` checks real Node CLI/MCP subprocesses, protocol-only stdout,
 same-command parity, malformed/oversized input and transport failures.
 `test/agent-diadem-driver.test.mjs` runs the DIAdem driver against a scripted fake of the automation route that

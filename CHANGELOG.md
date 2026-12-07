@@ -16,7 +16,7 @@ All notable changes to this repository are recorded here. The format follows
   `DrsSetCursor` added to `diadem/review.vbs`), and every result is checked against `run.tdms` at DIAdem's own
   cursor. As in the stub, `open` without P6 sets the cursor to 0, clearing the review's step selection. New error
   codes `diadem-unavailable`, `diadem-busy`, `diadem-failed`, `diadem-timeout` (a call past its deadline: 120 s for
-  `open`, 600 s for `report.clip`, 60 s otherwise; the automation child is stopped and replaced, and the next call or `open` through the same driver factory, in any of its review sessions, is refused once as `diadem-busy` before anything is spawned or written so DIAdem is inspected first; the state does not survive a restart of the Node.js process, after which inspecting DIAdem is the operator's responsibility), `not-review-layout`, `diadem-mismatch` and
+  `open`, 600 s for `report.clip`, 60 s otherwise; the automation child is stopped and replaced, and the next call or `open` through the same driver factory, in any of its review sessions, is refused once as `diadem-busy` before anything is spawned or written so DIAdem is inspected first; the state does not survive a restart of the Node.js process, after which inspecting DIAdem is the operator's responsibility; an answer that is not JSON is handled as a lost command the same way, and output with no request waiting only drops and kills the child), `not-review-layout`, `diadem-mismatch` and
   `review-stale` (a station marker's id or exact nanosecond time differs from the shown `run.tdms`, checked before
   any cursor call). `report.cursor` and `report.clip` run `DrsReportCursor` and `DrsReportClip` of
   `diadem/report.vbs` (slice B1) in the review and return the published PDF's path (redacted), page count and
@@ -24,7 +24,7 @@ All notable changes to this repository are recorded here. The format follows
   and message, also behind the words DIAdem 2026 puts before an error raised in a registered user command. The stub's reports now follow `diadem/report.vbs`: names `stub-<B1 name>[-N].json` (never replacing a
   file), one page per written frame, at most 200 (`clip-too-long`), `clip-same-marker` before `clip-order`,
   `report-too-dense` past 144 lines (a text value DIAdem 2026 cannot read counting, as in `report.vbs`, as its one-line fallback), a `#N` selector as a Markers row, and its write failures as `report-failed` and
-  `report-target` instead of `io-failed` and `unsafe-path` (also for a report file or folder renamed away while it is written, leaving the renamed file); a test keeps its codes equal to those `report.vbs`
+  `report-target` instead of `io-failed` and `unsafe-path` (also for a report file or folder renamed away while it is written, leaving the renamed file, or a reports folder replaced by a file); a test keeps its codes equal to those `report.vbs`
   raises. The A7 approval's two report paths change to these deterministic names. Without DIAdem the driver fails explicitly and never falls back to the stub; the child runs
   the `diadem-support.json` preflight of `tools/open-review.ps1` before any DIAdem contact. The release
   archive carries the driver's three files, and `drs-agent` loads the driver only for `--driver=diadem`.

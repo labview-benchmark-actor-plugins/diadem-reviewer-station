@@ -700,6 +700,50 @@ test('T-023 E7 native: a superseded child\'s late exit or line never touches its
   automation.close();
 });
 
+test('T-023 E7 native: a malformed or unsolicited automation line drops and kills its child, so no reply answers another call', async () => {
+  const children = [];
+  const automation = new DiademAutomation({ platform: 'win32', spawnProcess: () => {
+    // The first child answers call A with a line that is not JSON; every later child answers with its own request.
+    const first = children.length === 0;
+    const child = new FakeChild((self, request) => setImmediate(() => self.stdout.write(first ? 'not json\n'
+      : `${JSON.stringify({ ok: true, status: 'run', out: `answer to ${request.op}` })}\n`)));
+    child.kill = () => { child.killed = true; return true; };
+    children.push(child);
+    return child;
+  } });
+  const writes = () => children.reduce((sum, child) => sum + child.lines.length, 0);
+  await assert.rejects(automation.call({ op: 'readout' }), { code: 'diadem-failed' });
+  assert.equal(children[0].killed, true, 'the out-of-step child is killed');
+  assert.equal(automation.child, null);
+  // A's real reply arrives late from the killed child and resolves nothing.
+  children[0].stdout.write(`${JSON.stringify({ ok: true, status: 'run', out: 'answer to A' })}\n`);
+  await new Promise((resolve) => setImmediate(resolve));
+  // DIAdem may still run A: the marker edit is refused once, before any spawn or write.
+  await assert.rejects(automation.call({ op: 'marker-add' }), { code: 'diadem-busy' });
+  assert.deepEqual({ spawns: children.length, writes: writes() }, { spawns: 1, writes: 1 });
+  assert.deepEqual(await automation.call({ op: 'marker-add' }), { ok: true, status: 'run', out: 'answer to marker-add' });
+  assert.equal(children.length, 2, 'the call after the refusal has a new child');
+  automation.close();
+
+  // A line while nothing waits is out of step too: that child is killed, and the next call is not refused.
+  const quiet = [];
+  const idle = new DiademAutomation({ platform: 'win32', spawnProcess: () => {
+    const child = new FakeChild((self, request) => setImmediate(() => self.stdout.write(
+      `${JSON.stringify({ ok: true, status: 'run', out: `answer ${quiet.length} to ${request.op}` })}\n`)));
+    child.kill = () => { child.killed = true; return true; };
+    quiet.push(child);
+    return child;
+  } });
+  assert.deepEqual(await idle.call({ op: 'readout' }), { ok: true, status: 'run', out: 'answer 1 to readout' });
+  quiet[0].stdout.write(`${JSON.stringify({ ok: true, status: 'run', out: 'unsolicited' })}\n`);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quiet[0].killed, true);
+  assert.equal(idle.child, null);
+  assert.deepEqual(await idle.call({ op: 'marker-add' }), { ok: true, status: 'run', out: 'answer 2 to marker-add' });
+  assert.equal(quiet.length, 2);
+  idle.close();
+});
+
 test('T-023 E7 native: hex sends UTF-16 code units, so a surrogate pair round-trips', () => {
   const path = 'C:\\invented\\\u{1F600}\\run.tdms';
   assert.match(hex(path), /D83DDE00/);

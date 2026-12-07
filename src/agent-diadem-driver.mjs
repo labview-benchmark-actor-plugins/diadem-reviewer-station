@@ -82,6 +82,9 @@ export class DiademAutomation {
     child.once?.('spawn', () => { spawned = true; });
     // Only the current child may fail or answer calls; a superseded child's late exit, error or line is ignored.
     // A child that ends with requests in flight leaves DIAdem unsettled; one that never started does not.
+    // With no request IDs, a line that is not JSON, or any line while nothing waits, puts the child out of step with
+    // its queue: it is dropped and killed, so no later reply can answer another call. A malformed answer to a request
+    // in flight is a lost command (every waiting call fails and DIAdem is unsettled); an unsolicited line is not.
     const fail = (code, inFlight = waiting.length > 0) => {
       if (this.child !== child) return;
       this.drop();
@@ -93,16 +96,20 @@ export class DiademAutomation {
     child.stdin.on('error', () => fail('diadem-failed', spawned && waiting.length > 0));
     createInterface({ input: child.stdout }).on('line', (line) => {
       if (this.child !== child) return;
-      const next = waiting.shift();
-      if (!next) return;
+      if (!waiting.length) {
+        this.drop();
+        child.kill?.();
+        return;
+      }
       let answer;
       try {
         answer = JSON.parse(line);
       } catch {
-        next.reject(new AgentError('diadem-failed'));
+        fail('diadem-failed', true);
+        child.kill?.();
         return;
       }
-      next.resolve(answer);
+      waiting.shift().resolve(answer);
       this.idle();
     });
     this.child = child;
