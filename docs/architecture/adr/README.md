@@ -21,7 +21,7 @@
 | [ADR-0011](ADR-0011-sv-analyses-that-do-not-fit.md) | Leave out the sound and vibration analyses that do not fit LBA's signals | Accepted | DRS-REQ-012 |
 | [ADR-0012](ADR-0012-fallback-measurement-data-viewer.md) | Use Measurement Data Viewer as the fallback, on the station's TDMS | Accepted | DRS-REQ-005 |
 | [ADR-0013](ADR-0013-where-it-runs.md) | Run the station on the operator's laptop, and test the converter anywhere | Accepted | DRS-REQ-006, DRS-REQ-016 |
-| [ADR-0014](ADR-0014-trace-recording-convention.md) | Record the DETT trace and the NI I/O Trace by one convention beside the capture | Accepted | DRS-REQ-009, DRS-REQ-013 |
+| [ADR-0014](ADR-0014-trace-recording-convention.md) | Record the DETT trace and the NI I/O Trace by one convention beside the capture | Accepted | DRS-REQ-009, DRS-REQ-013, DRS-REQ-024 |
 | [ADR-0015](ADR-0015-fixtures-and-data-boundary.md) | Test with synthetic runs and LBA's public trace; keep real runs and their products on the laptop | Accepted | DRS-REQ-016 |
 | [ADR-0016](ADR-0016-relation-to-lba-reviewer-station.md) | Stay beside LBA's reviewer station, not inside its sign-off gate | Accepted | none (scope) |
 | [ADR-0017](ADR-0017-license-holders-through-lba.md) | Run the station on each DIAdem license holder's machine, started from LBA | Proposed | DRS-REQ-018, DRS-REQ-019, DRS-REQ-022 |

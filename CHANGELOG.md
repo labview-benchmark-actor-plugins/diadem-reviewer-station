@@ -6,6 +6,15 @@ All notable changes to this repository are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A trace check before DIAdem (#73, DRS-REQ-024): `tools/check-traces.ps1`
+  checks a run's DETT and NI I/O Trace files and their timing against the
+  capture, with the trace reading that conversion uses, and prints one
+  `drs-trace-check@1` result of aggregates only, with the verdict `pass`, `warn`
+  or `fail` and a fix for each finding. It only reads the run folder and never
+  contacts DIAdem. ADR-0014, amendment 1, records its 2 s tolerance.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

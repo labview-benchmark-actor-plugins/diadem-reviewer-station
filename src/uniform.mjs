@@ -80,17 +80,11 @@ function resample(time, values, startNs, points) {
 }
 
 /**
- * Build the Uniform group.
- *
- * @param {object} options
- * @param {bigint} options.t0Ns T0 in Unix nanoseconds
- * @param {object|null} options.resources the Resources group, or null when the run has no resources.jsonl
- * @param {object|null} options.gpu the Gpu group, or null when the run has no GPU samples
- * @param {object|null} options.dett the DettEvents group, or null when the run has no DETT trace
- * @param {object|null} options.visa the VisaCalls group, or null when the run has no NI I/O Trace export
- * @param {number} [options.maxBytes] the most channel data the group may hold
+ * The Uniform group's grid for these inputs, checked against the group's limits without allocating it: null when no
+ * input has a sample, event or call, else { curves, dettTypes, startIndex, startS, points }. A grid over a limit is
+ * refused with a UniformLimitError, as uniformGroup refuses it. The options are uniformGroup's.
  */
-export function uniformGroup({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIFORM_DEFAULT_MAX_MIB * MIB }) {
+export function uniformGrid({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIFORM_DEFAULT_MAX_MIB * MIB }) {
   const curves = [];
   for (const group of [resources, gpu]) {
     if (!group) continue;
@@ -107,14 +101,7 @@ export function uniformGroup({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIF
     if (first === null || time[0] < first) first = time[0];
     if (last === null || time[time.length - 1] > last) last = time[time.length - 1];
   }
-  const properties = {
-    curve_increment_s: CURVE_INCREMENT_S,
-    bin_increment_s: BIN_INCREMENT_S,
-    gap_limit_s: GAP_LIMIT_S,
-  };
-  if (first === null) {
-    return { name: 'Uniform', properties: { ...properties, drs_t0_offset_s: Number.NaN, grid_points: { type: 'int32', value: 0 } }, channels: [] };
-  }
+  if (first === null) return null;
 
   const startIndex = floorDiv(first - t0Ns, POINT_NS);
   const pointsBig = floorDiv(last - t0Ns, POINT_NS) - startIndex + 1n;
@@ -145,7 +132,32 @@ export function uniformGroup({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIF
         `${remedy.slice(0, -1)}, or pass --uniform-max-mib with a higher limit.`,
     );
   }
-  const points = Number(pointsBig);
+  return { curves, dettTypes, startIndex, startS, points: Number(pointsBig) };
+}
+
+/**
+ * Build the Uniform group.
+ *
+ * @param {object} options
+ * @param {bigint} options.t0Ns T0 in Unix nanoseconds
+ * @param {object|null} options.resources the Resources group, or null when the run has no resources.jsonl
+ * @param {object|null} options.gpu the Gpu group, or null when the run has no GPU samples
+ * @param {object|null} options.dett the DettEvents group, or null when the run has no DETT trace
+ * @param {object|null} options.visa the VisaCalls group, or null when the run has no NI I/O Trace export
+ * @param {number} [options.maxBytes] the most channel data the group may hold
+ */
+export function uniformGroup(options) {
+  const { t0Ns, dett, visa } = options;
+  const properties = {
+    curve_increment_s: CURVE_INCREMENT_S,
+    bin_increment_s: BIN_INCREMENT_S,
+    gap_limit_s: GAP_LIMIT_S,
+  };
+  const grid = uniformGrid(options);
+  if (grid === null) {
+    return { name: 'Uniform', properties: { ...properties, drs_t0_offset_s: Number.NaN, grid_points: { type: 'int32', value: 0 } }, channels: [] };
+  }
+  const { curves, dettTypes, startIndex, startS, points } = grid;
   const bins = points * BINS_PER_POINT;
   const startNs = t0Ns + startIndex * POINT_NS;
   const waveform = (increment, samples) => ({

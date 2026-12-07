@@ -9,6 +9,7 @@ import support from '../../diadem-support.json' with { type: 'json' };
 
 export const entry = fileURLToPath(new URL('../../tools/open-review.ps1', import.meta.url));
 export const requirementsEntry = fileURLToPath(new URL('../../tools/open-requirements.ps1', import.meta.url));
+export const checkTracesEntry = fileURLToPath(new URL('../../tools/check-traces.ps1', import.meta.url));
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const stubScript = fileURLToPath(new URL('./diadem-stub.ps1', import.meta.url));
 const mutexScript = fileURLToPath(new URL('./review-mutex.ps1', import.meta.url));
