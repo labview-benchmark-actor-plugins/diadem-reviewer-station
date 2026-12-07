@@ -167,7 +167,7 @@ Commands: ${COMMAND_NAMES.join(', ')}
 Start with {"command":"open","arguments":{"runDir":"<run-folder>","stationRoot":"<station-root>"}}.
 The default driver (stub) reads converted run.tdms and returns STUB evidence only.
 --driver=diadem drives the licensed DIAdem 2026 DRS Review on this Windows station; without it every command
-fails with diadem-unavailable, never falling back to the stub. Its report commands answer report-unavailable for now.
+fails with diadem-unavailable, never falling back to the stub. Its report commands publish DIAdem REPORT PDFs.
 Reveal is operator-only: <stationRoot>\\run-<uuid>\\agent\\reveal.json.
 See docs/agent-api.md for arguments, errors, redaction and the driver interface.
 `;

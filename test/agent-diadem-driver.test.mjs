@@ -5,14 +5,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Agent } from '../src/agent.mjs';
 import { StubDriver } from '../src/agent-stub.mjs';
-import { validResult } from '../src/agent-contract.mjs';
+import { REPORT_CODES, validResult } from '../src/agent-contract.mjs';
 import {
   bits, DEADLINES_MS, DiademAutomation, diademDriverFactory, fromBits, hex, OPEN_REVIEW_CODES, unhex,
 } from '../src/agent-diadem-driver.mjs';
@@ -45,6 +45,8 @@ class FakeAutomation {
     this.otherRun = false;
     this.sheet = 'review';
     this.markerIds = 0;
+    this.reportRefusal = null;
+    this.reportResult = null;
   }
 
   async review() {
@@ -82,9 +84,20 @@ class FakeAutomation {
     return marker.id;
   }
 
-  async call(message) {
+  // B1's DrsReportCursor and DrsReportClip as the bridge returns them: the PDF it published under the station run's
+  // reports folder, its pages and milliseconds; or a [DRS-REPORT:<code>] refusal, as error, code and hex message.
+  async report(op, from, to) {
+    if (this.reportRefusal) return { refusal: this.reportRefusal };
+    const reports = join(this.f.converted.stationRunDir, 'reports');
+    await mkdir(reports, { recursive: true });
+    const path = join(reports, op === 'report-cursor' ? `cursor-at-+${this.x.toFixed(6)}s.pdf` : `clip-rows-${from}-to-${to}.pdf`);
+    await writeFile(path, 'invented pdf');
+    return { result: this.reportResult ? this.reportResult(path) : `${path}\t${op === 'report-cursor' ? 1 : 3}\t1406` };
+  }
+
+  async call(message, { deadline } = {}) {
     this.calls.push({ op: message.op, direction: message.direction, x: fromBits(message.x), number: fromBits(message.number),
-      text: message.text === null ? null : unhex(message.text), tdms: unhex(message.tdms) });
+      text: message.text === null ? null : unhex(message.text), tdms: unhex(message.tdms), deadline });
     if (this.answer) return this.answer(message);
     if (!this.isOpen) return { ok: true, status: 'absent' };
     if (this.sheet !== 'review') return { ok: true, status: 'run', out: `error\tnot-review-layout\t${hex('Activate the DRS Review sheet.')}`, x: null, x0: null };
@@ -115,6 +128,10 @@ class FakeAutomation {
       }
     } else if (message.op === 'marker-add' || message.op === 'marker-remove') {
       result = await this.edit(message.op, unhex(message.text));
+    } else if (message.op.startsWith('report-')) {
+      const { refusal, result: written } = await this.report(message.op, fromBits(message.x), fromBits(message.number));
+      if (refusal) return { ok: true, status: 'run', out: `error\t${refusal.code}\t${hex(refusal.message)}`, x: null, x0: null };
+      result = written;
     } else if (message.op !== 'readout') {
       throw new Error(`unexpected op ${message.op}`);
     }
@@ -402,11 +419,72 @@ test('T-023 E7 native: refusals for no DIAdem, automation failure, another layou
   automation.moveX = null;
   await fails('open', { ...f.args, markerId: 'invented-unknown' }, 'marker-not-found');
 
-  const calls = automation.calls.length;
-  await fails('report.cursor', {}, 'report-unavailable');
-  await fails('report.clip', { fromMarkerId: 'fixture-start', toMarkerId: 'fixture-end' }, 'report-unavailable');
-  assert.equal(automation.calls.length, calls, 'no report is attempted');
   assert.deepEqual(await treeDigest(f.run.runDir), runBefore);
+});
+
+test('T-023 E7 native: report.cursor and report.clip run B1\'s report functions and return the published PDF', async () => {
+  const { f, automation, agent, ok } = await setup();
+  const runBefore = await treeDigest(f.run.runDir);
+  await ok('open', { ...f.args, instantS: 0.2 });
+  const cursor = await ok('report.cursor');
+  const reports = join(f.converted.stationRunDir, 'reports');
+  assert.deepEqual(cursor, {
+    path: agent.store.hash(join(reports, 'cursor-at-+0.200000s.pdf')), kind: 'cursor', pageCount: 1, rendered: true,
+    acceptance: false, elapsedMs: 1406,
+  });
+  assert.deepEqual(automation.calls.at(-1).deadline, 'call');
+  assert.equal(automation.x, 0.2, 'the report leaves the cursor where it was');
+  // Selectors resolve to Markers rows as the stub resolves them; a selector that names no single marker is row 0.
+  for (const [fromMarkerId, toMarkerId, rows] of [
+    ['fixture-start', 'fixture-end', [1, 3]], ['#1', '#2', [1, 2]], [agent.store.hash('fixture-middle'), '#3', [2, 3]],
+    ['invented-unknown', 'fixture-end', [0, 3]], ['#99999999999999999', '#1', [0, 1]],
+  ]) {
+    automation.reportRefusal = rows.includes(0) ? { code: 'marker-not-found', message: 'invented refusal' } : null;
+    const result = await agent.execute(request('report.clip', { fromMarkerId, toMarkerId }));
+    const call = automation.calls.at(-1);
+    assert.deepEqual([call.op, call.x, call.number, call.deadline], ['report-clip', ...rows, 'reportClip']);
+    if (!rows.includes(0)) {
+      assert.deepEqual(result.data, {
+        path: agent.store.hash(join(reports, `clip-rows-${rows[0]}-to-${rows[1]}.pdf`)), kind: 'clip', pageCount: 3,
+        rendered: true, acceptance: false, elapsedMs: 1406,
+      });
+    } else assert.equal(result.data.code, 'marker-not-found');
+  }
+  assert.deepEqual(await treeDigest(f.run.runDir), runBefore);
+});
+
+test('T-023 E7 native: every B1 report refusal keeps its code and message; anything else is refused', async () => {
+  const { f, automation, agent, ok, fails } = await setup();
+  await ok('open', f.args);
+  for (const code of REPORT_CODES) {
+    const message = `invented ${code} message`;
+    automation.reportRefusal = { code, message };
+    for (const [command, args] of [['report.cursor', {}], ['report.clip', { fromMarkerId: '#1', toMarkerId: '#3' }]]) {
+      const result = await fails(command, args, code);
+      assert.equal(result.data.detail, agent.store.hash(message), 'B1\'s message is the detail, redacted by the Agent');
+    }
+  }
+  automation.reportRefusal = { code: 'invented-code', message: 'invented' };
+  await fails('report.cursor', {}, 'diadem-failed');
+  automation.reportRefusal = null;
+  // A REPORT code from a command that is not a report is not B1's.
+  automation.answer = () => ({ ok: true, status: 'run', out: `error\treport-failed\t${hex('invented')}`, x: null, x0: null });
+  await fails('state', {}, 'diadem-failed');
+  automation.answer = null;
+  const reports = join(f.converted.stationRunDir, 'reports');
+  for (const result of [
+    (path) => `${path}\t0\t1406`, (path) => `${path}\t1`, (path) => `${path}\t1\t1406\textra`,
+    () => `${join(f.converted.stationRunDir, 'outside.pdf')}\t1\t1406`, () => `${join(reports, 'absent.pdf')}\t1\t1406`,
+    (path) => `${path.replace(/\.pdf$/, '.json')}\t1\t1406`,
+  ]) {
+    automation.reportResult = result;
+    await fails('report.cursor', {}, 'diadem-mismatch');
+  }
+  automation.reportResult = null;
+  automation.moveX = (x) => x + 0.1;
+  await fails('report.cursor', {}, 'diadem-mismatch');
+  automation.moveX = null;
+  await ok('report.cursor');
 });
 
 // The automation transport: one child for every call, ASCII JSON lines, no fallback.

@@ -3,8 +3,11 @@ Option Explicit
 ' tools/diadem-agent.ps1 starts its procedures with ScriptStart over DIAdem.ToCommand, the documented route that
 ' tools/open-review.ps1 uses (DRS-REQ-018), and passes each command in the global variables DrsAgentInit declares.
 ' Every step, cursor move and station marker edit is the review's own user command in diadem/review.vbs, which
-' diadem/launch.vbs registered; nothing here writes a file. CmdExecuteSync can return 1 after DIAdem shows an error,
-' so DrsAgentRun traps every error and the caller trusts only DrsAgentOut:
+' diadem/launch.vbs registered; nothing here writes a file. The REPORT operations call diadem/report.vbs's own
+' DrsReportCursor and DrsReportClip (slice B1), which launch.vbs also registered; their result is the published PDF,
+' its page count and milliseconds, tab-separated, and their "[DRS-REPORT:<code>]" refusals keep B1's code and message.
+' CmdExecuteSync can return 1 after DIAdem shows an error, so DrsAgentRun traps every error and the caller trusts only
+' DrsAgentOut:
 '
 '   none                     no DRS Review is open in this DIAdem
 '   error <TAB> code <TAB> message as UTF-16 hex
@@ -38,6 +41,9 @@ Sub DrsAgentRun()
     DrsAgentOut = outcome
   ElseIf Left(description, 11) = "[DRS-AGENT:" And InStr(description, "]") > 12 Then
     DrsAgentOut = "error" & vbTab & Mid(description, 12, InStr(description, "]") - 12) & vbTab & _
+      DrsAgentHex(LTrim(Mid(description, InStr(description, "]") + 1)))
+  ElseIf Left(description, 12) = "[DRS-REPORT:" And InStr(description, "]") > 13 Then
+    DrsAgentOut = "error" & vbTab & Mid(description, 13, InStr(description, "]") - 13) & vbTab & _
       DrsAgentHex(LTrim(Mid(description, InStr(description, "]") + 1)))
   Else
     DrsAgentOut = "error" & vbTab & "diadem-failed" & vbTab & DrsAgentHex(description)
@@ -92,6 +98,11 @@ Function DrsAgentDo()
       result = DrsAddStationMarker(DrsAgentUnhex("" & DrsAgentText))
     Case "marker-remove"
       result = DrsRemoveStationMarker(DrsAgentUnhex("" & DrsAgentText))
+    Case "report-cursor"
+      result = DrsAgentReport(DrsReportCursor())
+    Case "report-clip"
+      ' Rows of the Markers group, as the driver resolved the selectors; B1 refuses a row that is not one.
+      result = DrsAgentReport(DrsReportClip(DrsAgentX, DrsAgentNumber))
     Case Else
       Call DrsAgentRefuse("diadem-failed", "Unknown agent operation.")
   End Select
@@ -133,6 +144,10 @@ Function DrsAgentReadout(sheet)
     If shown > 0 Then fields(UBound(fields)) = CStr(cols(name).Values(shown)) Else fields(UBound(fields)) = "0"
   Next
   DrsAgentReadout = Join(fields, vbTab)
+End Function
+
+Function DrsAgentReport(written)
+  DrsAgentReport = written(0) & vbTab & written(1) & vbTab & written(2)
 End Function
 
 Function DrsAgentHex(text)

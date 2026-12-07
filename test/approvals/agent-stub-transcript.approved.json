@@ -1411,7 +1411,7 @@
         "acceptance": false,
         "kind": "cursor",
         "pageCount": 1,
-        "path": "<station>/run-<uuid>/reports/stub-cursor-<uuid>.json",
+        "path": "<station>/run-<uuid>/reports/stub-cursor-at-+0.250000s.json",
         "rendered": false
       },
       "evidence": "stub",
@@ -1434,7 +1434,7 @@
         "acceptance": false,
         "kind": "clip",
         "pageCount": 4,
-        "path": "<station>/run-<uuid>/reports/stub-clip-<uuid>.json",
+        "path": "<station>/run-<uuid>/reports/stub-clip-+0.100000s-to-+0.700000s.json",
         "rendered": false
       },
       "evidence": "stub",

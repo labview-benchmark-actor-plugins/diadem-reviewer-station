@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { lstat, mkdir, open, rm, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { readBounded } from './bounded-read.mjs';
@@ -8,6 +8,14 @@ import {
 } from './convert.mjs';
 import { AgentError } from './agent-contract.mjs';
 
+// A report refusal with its code, keeping the original error as its message and cause.
+function reportError(code, error) {
+  if (error instanceof AgentError && error.code === code) return error;
+  const refusal = new AgentError(code, String(error?.message ?? code));
+  refusal.cause = error;
+  return refusal;
+}
+
 export const SALT_FILE = '.drs-agent-salt';
 export const REVEAL_FILE = 'reveal.json';
 export const LOG_FILE = 'commands.jsonl';
@@ -16,7 +24,7 @@ const PUBLIC_KEYS = new Set(('runDir stationRoot instantS markerId fromMarkerId 
   + 'state ShownRow frame curves E1 marker markers row frameIndex image ageMs intervalS arrivalTimed group channel unit value '
   + 'sampleInstantS availability fromS untilS dettCount visaCount markerCount dett visa durationS call type statusCode '
   + 'event details kind selection path pageCount rendered acceptance schema evidence pages firstWrittenRow lastWrittenRow '
-  + 'removed code detail outcomeUnknown').split(' '));
+  + 'removed code detail outcomeUnknown elapsedMs').split(' '));
 const PUBLIC_STRINGS = {
   by: ['frame', 'marker', 'dett', 'visa', 'gap'],
   direction: ['previous', 'next', 'first', 'last'],
@@ -198,17 +206,44 @@ export class AgentStore {
     await log.handle.writeFile(`${JSON.stringify(entry)}\n`, 'utf8');
   }
 
-  async writeStubReport(kind, { markers, pages, ...metadata }) {
+  // Stub evidence under the names diadem/report.vbs gives its PDFs (DrsReportFreeName): stub-<base>.json, else
+  // stub-<base>-2.json to stub-<base>-99.json, the first name no file or folder has; an existing file is never replaced.
+  // Refusals use the REPORT codes: an unsafe or unavailable reports folder, or a report file that changed while it
+  // was written, is report-target; a name taken meanwhile is report-exists; a failed write is report-failed.
+  async writeStubReport(kind, { base, markers, pages, ...metadata }) {
     const reveal = this.reveal;
     const reports = join(this.stationRunDir, 'reports');
-    await this.directory(reports);
-    const path = join(reports, `stub-${kind}-${randomUUID()}.json`);
+    try {
+      await this.directory(reports);
+    } catch (error) {
+      throw reportError('report-target', error);
+    }
     const document = this.protect({
       schema: 'diadem-reviewer-station/stub-report@2', evidence: 'stub', rendered: false, acceptance: false,
       kind, ...metadata,
     }, '', reveal);
-    await this.guard(path);
-    const handle = await open(path, 'wx', 0o600);
+    let path;
+    let handle;
+    for (let n = 1; !handle; n += 1) {
+      if (n > 99) throw new AgentError('report-exists');
+      path = join(reports, `stub-${base}${n === 1 ? '' : `-${n}`}.json`);
+      try {
+        await lstat(path);
+        continue;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw reportError('report-target', error);
+      }
+      try {
+        await this.guard(path);
+      } catch (error) {
+        throw reportError('report-target', error);
+      }
+      try {
+        handle = await open(path, 'wx', 0o600);
+      } catch (error) {
+        throw reportError(error.code === 'EEXIST' ? 'report-exists' : 'report-failed', error);
+      }
+    }
     const writeArray = async (items) => {
       let count = 0;
       for await (const item of items) {
@@ -244,12 +279,13 @@ export class AgentStore {
       } catch (cleanupError) {
         failures.push(cleanupError);
       }
+      const code = !(error instanceof AgentError) ? 'report-failed' : error.code === 'unsafe-path' ? 'report-target' : error.code;
       if (failures.length > 1) {
         const failure = new AggregateError(failures, 'Stub report failed and cleanup also failed; inspect station reports before retrying.', { cause: error });
-        failure.code = error?.code;
+        failure.code = code;
         throw failure;
       }
-      throw error;
+      throw reportError(code, error);
     }
     return { path, kind, pageCount, rendered: false, acceptance: false };
   }

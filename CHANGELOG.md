@@ -16,10 +16,16 @@ All notable changes to this repository are recorded here. The format follows
   `DrsSetCursor` added to `diadem/review.vbs`), and every result is checked against `run.tdms` at DIAdem's own
   cursor. As in the stub, `open` without P6 sets the cursor to 0, clearing the review's step selection. New error
   codes `diadem-unavailable`, `diadem-busy`, `diadem-failed`, `diadem-timeout` (a call past its deadline: 120 s for
-  `open`, 60 s otherwise; the automation child is stopped and replaced, and the next call or `open` through the same driver factory, in any of its review sessions, is refused once as `diadem-busy` before anything is spawned or written so DIAdem is inspected first; the state does not survive a restart of the Node.js process, after which inspecting DIAdem is the operator's responsibility), `not-review-layout`, `diadem-mismatch` and
+  `open`, 600 s for `report.clip`, 60 s otherwise; the automation child is stopped and replaced, and the next call or `open` through the same driver factory, in any of its review sessions, is refused once as `diadem-busy` before anything is spawned or written so DIAdem is inspected first; the state does not survive a restart of the Node.js process, after which inspecting DIAdem is the operator's responsibility), `not-review-layout`, `diadem-mismatch` and
   `review-stale` (a station marker's id or exact nanosecond time differs from the shown `run.tdms`, checked before
-  any cursor call); `report.cursor` and `report.clip` fail with `report-unavailable` until the
-  REPORT slice is wired. Without DIAdem the driver fails explicitly and never falls back to the stub; the child runs
+  any cursor call). `report.cursor` and `report.clip` run `DrsReportCursor` and `DrsReportClip` of
+  `diadem/report.vbs` (slice B1) in the review and return the published PDF's path (redacted), page count and
+  milliseconds (`elapsedMs`), with a 600 s deadline for a clip; each `[DRS-REPORT:<code>]` refusal keeps B1's code
+  and message. The stub's reports now follow `diadem/report.vbs`: names `stub-<B1 name>[-N].json` (never replacing a
+  file), one page per written frame, at most 200 (`clip-too-long`), `clip-same-marker` before `clip-order`,
+  `report-too-dense` past 144 lines, a `#N` selector as a Markers row, and its write failures as `report-failed` and
+  `report-target` instead of `io-failed` and `unsafe-path`; a test keeps its codes equal to those `report.vbs`
+  raises. The A7 approval's two report paths change to these deterministic names. Without DIAdem the driver fails explicitly and never falls back to the stub; the child runs
   the `diadem-support.json` preflight of `tools/open-review.ps1` before any DIAdem contact. The release
   archive carries the driver's three files, and `drs-agent` loads the driver only for `--driver=diadem`.
 - Frame correlator commands in the DIAdem review (DRS-REQ-023, ADR-0019, #55), all on the one crosshair cursor: the

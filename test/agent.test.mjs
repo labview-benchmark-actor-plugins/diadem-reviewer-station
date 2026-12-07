@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { link, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { Agent } from '../src/agent.mjs';
 import { AgentStore, LOG_FILE, REVEAL_FILE, SALT_FILE } from '../src/agent-store.mjs';
 import { StubDriver } from '../src/agent-stub.mjs';
-import { commandSchema, inputSchema, validCommand, validResult } from '../src/agent-contract.mjs';
+import {
+  commandSchema, errorCause, inputSchema, REPORT_CODES, REPORT_DIADEM_ONLY, REPORT_MAX_PAGES, validCommand, validResult,
+} from '../src/agent-contract.mjs';
 import { validateSchema } from '../src/json-schema.mjs';
 import { encodeTdms } from '../src/tdms-writer.mjs';
 import {
@@ -364,14 +366,15 @@ test('T-023 E7: reports are redacted stub JSON evidence, clip is inclusive and i
   }
   const reversed = await f.agent.execute(request('report.clip', { fromMarkerId: 'fixture-end', toMarkerId: 'fixture-start' }));
   assert.equal(reversed.data.code, 'clip-order');
-  const empty = await f.agent.execute(request('report.clip', { fromMarkerId: 'fixture-end', toMarkerId: 'fixture-end' }));
-  assert.equal(empty.data.code, 'empty-clip');
+  const same = await f.agent.execute(request('report.clip', { fromMarkerId: 'fixture-end', toMarkerId: 'fixture-end' }));
+  assert.equal(same.data.code, 'clip-same-marker');
   assert.equal((await readdir(reports)).length, 2);
   assert.deepEqual(await treeDigest(f.run.runDir), before);
 });
 
 test('T-023 E7: large clips stream every redacted page and trace within a bounded child heap', async (t) => {
   const count = 2048;
+  const pages = REPORT_MAX_PAGES;
   const parent = join(work.dir, String(++counter));
   const markers = Array.from({ length: count }, (_, i) => ({
     id: `invented-scale-marker-${i}`, kind: 'user-marker', label: `invented scale label ${i}`, instantMs: i * 10,
@@ -421,10 +424,15 @@ test('T-023 E7: large clips stream every redacted page and trace within a bounde
       return protect(value, ...args);
     };
     const result = await agent.execute({ command: 'report.clip', arguments: {
-      fromMarkerId: ${JSON.stringify(markers[0].id)}, toMarkerId: ${JSON.stringify(markers.at(-1).id)}
+      fromMarkerId: ${JSON.stringify(markers[0].id)}, toMarkerId: ${JSON.stringify(markers[pages - 1].id)}
     } });
     assert.equal(result.exitCode, 0, 'report failed after ' + markerCopies + ' marker copies and ' + pagesBuilt + ' pages');
-    assert.equal(protectedPages, ${count});
+    assert.equal(protectedPages, ${pages});
+    const tooLong = await agent.execute({ command: 'report.clip', arguments: {
+      fromMarkerId: ${JSON.stringify(markers[0].id)}, toMarkerId: ${JSON.stringify(markers[pages].id)}
+    } });
+    assert.equal(tooLong.data.code, 'clip-too-long');
+    assert.equal(pagesBuilt, ${pages}, 'the page cap refuses before any page is built');
     console.log(JSON.stringify({ result, markerCopies }));
   `;
   const child = spawnSync(process.execPath, ['--max-old-space-size=64', '--input-type=module', '-e', script], {
@@ -435,7 +443,7 @@ test('T-023 E7: large clips stream every redacted page and trace within a bounde
   assert.equal(child.stderr, '');
   const { result, markerCopies } = JSON.parse(child.stdout);
   assert.ok(validResult(result));
-  assert.deepEqual([result.data.kind, result.data.pageCount, result.data.rendered, result.data.acceptance], ['clip', count, false, false]);
+  assert.deepEqual([result.data.kind, result.data.pageCount, result.data.rendered, result.data.acceptance], ['clip', pages, false, false]);
   assert.match(result.data.path, /^h:[a-f0-9]{12}$/);
   assert.equal(result.redacted, true);
   assert.ok(markerCopies <= 3 * count, 'marker materialization grows with metadata plus actual E1 entries, not pages × markers');
@@ -448,11 +456,13 @@ test('T-023 E7: large clips stream every redacted page and trace within a bounde
   const doc = JSON.parse(text);
   assert.equal(doc.schema, 'diadem-reviewer-station/stub-report@2');
   assert.deepEqual([doc.evidence, doc.rendered, doc.acceptance], ['stub', false, false]);
-  assert.deepEqual([doc.fromS, doc.untilS, doc.markers.length, doc.pages.length], [0, (count - 1) / 100, count, count]);
+  assert.deepEqual([doc.fromS, doc.untilS, doc.markers.length, doc.pages.length], [0, (pages - 1) / 100, count, pages]);
   for (let i = 0; i < count; i += 1) {
     assert.deepEqual(doc.markers[i], {
       row: i + 1, instantS: i / 100, id: hash(markers[i].id), kind: 'user-marker', label: hash(markers[i].label),
     });
+  }
+  for (let i = 0; i < pages; i += 1) {
     const { frame, state } = doc.pages[i];
     assert.deepEqual([frame.row, frame.frameIndex, frame.instantS, frame.image], [i + 1, i, i / 100, hash(frames[i].file)]);
     assert.deepEqual([state.instantS, state.ShownRow, state.frame], [i / 100, i + 1, frame]);
@@ -541,7 +551,7 @@ test('T-023 E7: streamed report failures are awaited, explicit and clean up only
     assert.equal(failed.logged, true);
     assert.equal(failed.redacted, true);
     assert.ok(validResult(failed));
-    assert.equal(failed.data.code, 'io-failed');
+    assert.equal(failed.data.code, 'report-failed', 'a failed report write is B1\'s report-failed');
     assert.match(failed.data.detail, /^h:[a-f0-9]{12}$/);
     assert.equal(Object.hasOwn(failed.data, 'path'), false);
     assert.equal(Object.hasOwn(failed.data, 'pageCount'), false);
@@ -687,6 +697,7 @@ test('T-023 E7: station roots, redirected agent/reports folders and hard-linked 
   await symlink(f.run.runDir, reports, process.platform === 'win32' ? 'junction' : 'dir');
   result = await f.agent.execute(request('report.cursor'));
   assert.equal(result.exitCode, 1);
+  assert.equal(result.data.code, 'report-target');
   assert.equal(result.logged, true);
   await rm(reports);
   assert.deepEqual(await treeDigest(f.run.runDir), before);
@@ -734,4 +745,69 @@ test('T-023 E7: log/reveal/salt and driver I/O failures never become a successfu
   const salt = await new Agent().execute(request('open', f.args));
   assert.equal(salt.exitCode, 1);
   assert.equal(salt.data.code, 'salt-invalid');
+});
+
+// diadem/report.vbs (slice B1) is the REPORT authority: the codes it raises, read from its source, are the contract's.
+test('T-023 E7: the report refusal codes are exactly those diadem/report.vbs raises, each with a cause', async () => {
+  const source = await readFile(new URL('../diadem/report.vbs', import.meta.url), 'utf8');
+  const raised = new Set([...source.matchAll(/"([a-z]+(?:-[a-z]+)+)"/g), ...source.matchAll(/\[DRS-REPORT:([a-z-]+)\]/g)].map((m) => m[1]));
+  assert.deepEqual([...raised].sort(), [...REPORT_CODES].sort());
+  for (const code of REPORT_CODES) assert.equal(errorCause({ code }).code, code, 'every report code has its own cause');
+  assert.ok(REPORT_DIADEM_ONLY.every((code) => REPORT_CODES.includes(code)));
+  assert.match(source, new RegExp(`Const DrsReportMaxPages = ${REPORT_MAX_PAGES}\\r?\\n`));
+});
+
+test('T-023 E7: stub reports refuse as diadem/report.vbs does and take its names, never replacing a file', async () => {
+  const seen = new Set();
+  const refuses = async (agent, command, args, code) => {
+    const result = await agent.execute(request(command, args));
+    assert.equal(result.exitCode, 1, JSON.stringify(result));
+    assert.equal(result.data.code, code, JSON.stringify(result));
+    seen.add(code);
+  };
+  // Two 80-line labels on one frame row overflow the page's 144 lines; one label alone is at most 80 characters.
+  const dense = `i${'\n'.repeat(79)}`;
+  const f = await agentFixture(join(work.dir, String(++counter)), { stationMarkers: [
+    { id: 'invented-empty-from', instantMs: 650, label: 'invented empty from' },
+    { id: 'invented-empty-to', instantMs: 680, label: 'invented empty to' },
+    { id: 'invented-dense-1', instantMs: 600, label: dense }, { id: 'invented-dense-2', instantMs: 600, label: dense },
+  ] });
+  const reports = join(f.converted.stationRunDir, 'reports');
+  await ok(f.agent, 'open', { ...f.args, instantS: 0.2 });
+  for (const [from, to, code] of [
+    ['fixture-start', 'invented-unknown', 'marker-not-found'],
+    ['#0', '#1', 'marker-not-found'], ['#1', '#8', 'marker-not-found'], ['#99999999999999999', '#1', 'marker-not-found'],
+    ['#1', 'fixture-start', 'clip-same-marker'], ['fixture-end', 'fixture-start', 'clip-order'],
+    ['invented-empty-from', 'invented-empty-to', 'empty-clip'],
+  ]) await refuses(f.agent, 'report.clip', { fromMarkerId: from, toMarkerId: to }, code);
+  // An empty selector never reaches a driver: agent-command@1 refuses it for stub and DIAdem alike.
+  assert.equal((await f.agent.execute(request('report.clip', { fromMarkerId: '', toMarkerId: 'fixture-end' }))).data.code, 'invalid-command');
+  // A #N selector is a Markers row; any other selector is the one marker whose id it matches.
+  assert.equal((await ok(f.agent, 'report.clip', { fromMarkerId: '#1', toMarkerId: hash('fixture-middle') })).pageCount, 3);
+  await ok(f.agent, 'cursor.set', { instantS: 0.6 });
+  await refuses(f.agent, 'report.cursor', {}, 'report-too-dense');
+  await ok(f.agent, 'cursor.set', { instantS: 0.2 });
+  const first = await ok(f.agent, 'report.cursor');
+  const second = await ok(f.agent, 'report.cursor');
+  assert.deepEqual([first.path, second.path], [hash(join(reports, 'stub-cursor-at-+0.200000s.json')), hash(join(reports, 'stub-cursor-at-+0.200000s-2.json'))]);
+  for (let n = 3; n <= 99; n += 1) await writeFile(join(reports, `stub-cursor-at-+0.200000s-${n}.json`), 'invented foreign file');
+  await refuses(f.agent, 'report.cursor', {}, 'report-exists');
+  assert.equal(await readFile(join(reports, 'stub-cursor-at-+0.200000s-99.json'), 'utf8'), 'invented foreign file');
+  await rm(reports, { recursive: true });
+  await writeFile(reports, 'invented file where the reports folder belongs');
+  await refuses(f.agent, 'report.cursor', {}, 'report-target');
+  await rm(reports);
+
+  const empty = await writeSyntheticRun(join(work.dir, String(++counter)), {
+    frames: false, gpu: false, markers: [], dett: false, visa: false, resources: { atMs: [0, 100], disks: [], counters: [] },
+  });
+  const args = { runDir: empty.runDir, stationRoot: join(dirname(empty.runDir), 'station') };
+  await convertRun(args);
+  await writeFile(join(args.stationRoot, SALT_FILE), TEST_SALT);
+  const agent = new Agent({ driverFactory: () => new StubDriver() });
+  await ok(agent, 'open', args);
+  await refuses(agent, 'report.clip', { fromMarkerId: '#1', toMarkerId: '#2' }, 'no-markers');
+  // clip-too-long and report-failed are covered by the large-clip and streamed-failure tests.
+  seen.add('clip-too-long').add('report-failed');
+  assert.deepEqual([...seen].sort(), REPORT_CODES.filter((code) => !REPORT_DIADEM_ONLY.includes(code)).sort());
 });

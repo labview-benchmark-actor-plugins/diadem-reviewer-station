@@ -22,7 +22,9 @@ The stub (the default) reads existing FC-INDEX `run.tdms`, writes only station m
 non-rendered JSON report evidence, and never opens DIAdem or writes the input capture.
 `--driver=diadem` (with or without `--mcp`) drives the licensed DIAdem 2026's DRS Review on the station
 through `tools\open-review.ps1` and the review's own commands; without DIAdem it fails with `diadem-unavailable`,
-never falling back to the stub, and its report commands answer `report-unavailable` until the REPORT slice is wired.
+never falling back to the stub. Its `report.cursor` and `report.clip` run the review's REPORT functions
+(`diadem\report.vbs`, E5 and P7) and publish a PDF in the station run's `reports` folder; the stub writes JSON
+evidence under the same names and refuses with the same codes.
 See the [command/schema/driver contract](docs/agent-api.md), including the exact A7 baseline
 addition and FC-LAYOUT handoff. No runtime dependencies or compilation step are added.
 

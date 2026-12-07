@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { join, resolve } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readStationMarkers, RUN_FILE, stableByTime, STATION_MARKER_KIND } from './convert.mjs';
-import { AgentError } from './agent-contract.mjs';
-import { StubDriver } from './agent-stub.mjs';
+import { AgentError, REPORT_CODES } from './agent-contract.mjs';
+import { reportMarkerRow, StubDriver } from './agent-stub.mjs';
 import { tdmsTimeToUnixNs } from './tdms-reader.mjs';
 
 const TOOLS = fileURLToPath(new URL('../tools/', import.meta.url));
@@ -197,8 +198,10 @@ class LoadedRun extends StubDriver {
  * Any disagreement is refused with diadem-mismatch, never repaired. The returned state is run.tdms's at DIAdem's own
  * cursor. Station markers change only through the review (DrsAddStationMarker, DrsRemoveStationMarker), which edits the
  * sidecar and converts the run again; run.tdms is then read again. A sidecar that no longer matches the open review's
- * station markers is refused with review-stale. The REPORT methods refuse with report-unavailable until slice B1's
- * REPORT functions are wired (#55). Nothing is printed, logged or written here.
+ * station markers is refused with review-stale. The REPORT methods run slice B1's DrsReportCursor and DrsReportClip
+ * (diadem/report.vbs) in the review: B1 renders and publishes the PDF under the station run's reports folder, and
+ * each of its [DRS-REPORT:<code>] refusals is an AgentError with B1's code and message. Nothing is printed, logged or
+ * written here.
  */
 export class DiademDriver {
   evidence = 'diadem';
@@ -239,7 +242,9 @@ export class DiademDriver {
     if (out === 'none') return { status: 'none' };
     const fields = out.split('\t');
     if (fields[0] === 'error') {
-      throw new AgentError(['not-review-layout', 'diadem-failed'].includes(fields[1]) ? fields[1] : 'diadem-failed');
+      const known = ['not-review-layout', 'diadem-failed'].includes(fields[1])
+        || (op.startsWith('report-') && REPORT_CODES.includes(fields[1]));
+      throw new AgentError(known ? fields[1] : 'diadem-failed', unhex(fields[2] ?? ''));
     }
     if (fields[0] !== 'ok' || fields.length !== READOUT.length + 2) throw new AgentError('diadem-failed');
     const readout = { status: 'run', x: fromBits(answer.x), x0: fromBits(answer.x0), result: unhex(fields.at(-1)) };
@@ -367,11 +372,37 @@ export class DiademDriver {
   }
 
   async reportCursor() {
-    throw new AgentError('report-unavailable');
+    await this.checkFresh();
+    return this.report('cursor', await this.bridge('report-cursor'));
   }
 
-  async reportClip() {
-    throw new AgentError('report-unavailable');
+  // The selectors resolve to Markers rows here, as the stub resolves them (a #N row, else the one marker whose id the
+  // selector matches, raw or hashed); one that resolves to no row is sent as row 0, so B1 decides between no-markers
+  // and marker-not-found.
+  async reportClip({ fromMarkerId, toMarkerId }) {
+    await this.checkFresh();
+    const [from, to] = [fromMarkerId, toMarkerId].map((selector) => reportMarkerRow(this.run.markers, selector, this.context.matches));
+    return this.report('clip', await this.bridge('report-clip', { x: from, number: to }, 'reportClip'));
+  }
+
+  // B1 publishes into the station run's reports folder and leaves the cursor where it was.
+  async report(kind, readout) {
+    await this.verify(readout);
+    if (!Object.is(readout.x, readout.x0)) throw new AgentError('diadem-mismatch');
+    const [path, pages, ms, ...rest] = readout.result.split('\t');
+    const pageCount = Number(pages);
+    const elapsedMs = Number(ms);
+    if (rest.length || !path || !Number.isSafeInteger(pageCount) || pageCount < 1 || !Number.isFinite(elapsedMs) || elapsedMs < 0
+        || resolve(dirname(path)).toLowerCase() !== resolve(this.context.stationRunDir, 'reports').toLowerCase()
+        || !/\.pdf$/i.test(basename(path))) throw new AgentError('diadem-mismatch');
+    let file;
+    try {
+      file = await stat(path);
+    } catch {
+      throw new AgentError('diadem-mismatch');
+    }
+    if (!file.isFile()) throw new AgentError('diadem-mismatch');
+    return { path, kind, pageCount, rendered: true, acceptance: false, elapsedMs };
   }
 }
 
