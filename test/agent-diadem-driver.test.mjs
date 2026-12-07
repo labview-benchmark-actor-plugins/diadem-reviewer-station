@@ -3,20 +3,23 @@
 // converted fixture run, and records every call; marker edits go through the station sidecar and a new conversion, as
 // tools/station-marker.mjs does. No case starts PowerShell or reaches DIAdem.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Agent } from '../src/agent.mjs';
 import { StubDriver } from '../src/agent-stub.mjs';
 import { validResult } from '../src/agent-contract.mjs';
 import {
-  bits, DiademAutomation, DiademDriver, diademDriverFactory, fromBits, hex, OPEN_REVIEW_CODES, unhex,
+  bits, DEADLINES_MS, DiademAutomation, diademDriverFactory, fromBits, hex, OPEN_REVIEW_CODES, unhex,
 } from '../src/agent-diadem-driver.mjs';
 import { main } from '../src/agent-stdio.mjs';
 import { addStationMarker, readStationMarkers, removeStationMarker, STATION_MARKERS_FILE } from '../src/convert.mjs';
 import { agentFixture, request, treeDigest } from './helpers/agent-fixture.mjs';
+import { holdMutex, powershell, readCalls, skipWithoutPowerShell, writeStub } from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
 let work;
@@ -170,14 +173,14 @@ test('T-023 E7 native: open reads the shown review, P6 opens at an instant or a 
   const runBefore = await treeDigest(f.run.runDir);
   automation.x = 0.25;
   const opened = await ok('open', f.args);
-  assert.equal(opened.state.instantS, 0.25, 'open without P6 keeps the cursor that DIAdem shows');
-  assert.deepEqual(opened.state, (await stubOk(f, 'open', { ...f.args, instantS: 0.25 })).state);
-  assert.deepEqual(automation.calls.map((call) => call.op), ['readout']);
+  assert.equal(opened.state.instantS, 0, 'open without P6 sets the default instant 0');
+  assert.deepEqual(opened.state, (await stubOk(f, 'open', f.args)).state);
+  assert.deepEqual(automation.calls.map((call) => [call.op, call.x]), [['readout', null], ['set', 0]]);
   assert.equal(automation.calls[0].tdms, join(f.converted.stationRunDir, 'run.tdms'));
 
   const atInstant = await ok('open', { ...f.args, instantS: 0.2 });
   assert.deepEqual(atInstant.state, (await stubOk(f, 'open', { ...f.args, instantS: 0.2 })).state);
-  assert.deepEqual(automation.calls.slice(1).map((call) => [call.op, call.x]), [['readout', null], ['set', 0.2]]);
+  assert.deepEqual(automation.calls.slice(2).map((call) => [call.op, call.x]), [['readout', null], ['set', 0.2]]);
   const atMarker = await ok('open', { ...f.args, markerId: 'fixture-end' });
   assert.equal(atMarker.state.instantS, 0.7);
   assert.deepEqual(atMarker.state, (await stubOk(f, 'open', { ...f.args, markerId: 'fixture-end' })).state);
@@ -185,6 +188,24 @@ test('T-023 E7 native: open reads the shown review, P6 opens at an instant or a 
   assert.deepEqual((await ok('cursor.set', { instantS: 0.1 })).state, (await stubOk(f, 'cursor.set', { instantS: 0.1 })).state);
   assert.deepEqual((await ok('cursor.set', { markerId: 'fixture-middle' })).state.instantS, 0.2);
   assert.deepEqual(await treeDigest(f.run.runDir), runBefore);
+});
+
+test('T-023 E7 native: open without P6 sets the cursor to 0, so a tied-marker step selection does not survive it', async () => {
+  const tied = [{ id: 's-invented-a', instantMs: 0, label: 'invented a' }, { id: 's-invented-b', instantMs: 0, label: 'invented b' }];
+  const { f, automation, ok } = await setup({ stationMarkers: tied });
+  await ok('open', { ...f.args, instantS: 0.05 });
+  await stubOk(f, 'open', { ...f.args, instantS: 0.05 });
+  for (const row of [2, 1]) {
+    const step = await ok('cursor.step', { by: 'marker', direction: 'previous' });
+    assert.deepEqual(step.selection, { by: 'marker', row, instantS: 0 });
+  }
+  // The review now holds the step's place on the first of the two tied markers at 0, the instant open sets.
+  await ok('open', f.args);
+  await stubOk(f, 'open', f.args);
+  assert.deepEqual(automation.calls.slice(-2).map((call) => [call.op, call.x]), [['readout', null], ['set', 0]]);
+  const next = await ok('cursor.step', { by: 'marker', direction: 'next' });
+  assert.deepEqual(next, await stubOk(f, 'cursor.step', { by: 'marker', direction: 'next' }));
+  assert.equal(next.selection.row, 3, 'the first marker strictly after 0, not the second tied marker');
 });
 
 test('T-023 E7 native: open without a review runs tools/open-review.ps1 and maps its exit codes', async () => {
@@ -393,6 +414,60 @@ test('T-023 E7 native: DiademAutomation speaks to one tools/diadem-agent.ps1 chi
   assert.equal(fromBits('nope'), null);
 });
 
+test('T-023 E7 native: a call past its deadline is diadem-timeout, its child is killed and the next call has a new one', async () => {
+  assert.deepEqual(DEADLINES_MS, { open: 120_000, reportClip: 600_000, call: 60_000 });
+  const children = [];
+  const automation = new DiademAutomation({
+    platform: 'win32', deadlines: { call: 30, open: 60 },
+    spawnProcess: () => {
+      // The first child never answers; its replacement answers every request.
+      const silent = children.length === 0;
+      const child = new FakeChild((self) => {
+        if (!silent) setImmediate(() => self.stdout.write(`${JSON.stringify({ ok: true, status: 'absent' })}\n`));
+      });
+      child.kill = () => { child.killed = true; setImmediate(() => child.emit('exit', null)); return true; };
+      children.push(child);
+      return child;
+    },
+  });
+  const started = Date.now();
+  await assert.rejects(automation.call({ op: 'readout' }), { code: 'diadem-timeout' });
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(children[0].killed, true);
+  assert.equal(automation.child, null);
+  assert.deepEqual(await automation.call({ op: 'readout' }), { ok: true, status: 'absent' });
+  assert.equal(children.length, 2);
+  // The killed child's late exit does not fail its replacement's calls.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await automation.call({ op: 'readout' }, { deadline: 'open' }), { ok: true, status: 'absent' });
+  assert.equal(children.length, 2);
+  automation.close();
+
+  const hung = [];
+  const opener = new DiademAutomation({ platform: 'win32', deadlines: { open: 30 }, spawnProcess: () => {
+    const child = new EventEmitter();
+    child.kill = () => { hung.push('killed'); return true; };
+    return child;
+  } });
+  await assert.rejects(opener.openReview({ runDir: 'invented-run', stationRoot: 'invented-root' }), { code: 'diadem-timeout' });
+  assert.deepEqual(hung, ['killed']);
+
+  // Through the Agent, the driver's open uses the open deadline and the refusal is the documented code.
+  const f = await agentFixture(join(work.dir, String(++counter)));
+  const deadlines = [];
+  const agent = new Agent({ driverFactory: diademDriverFactory({ automation: {
+    call: async (message, { deadline }) => {
+      deadlines.push(deadline);
+      throw Object.assign(new Error('invented'), { code: 'diadem-timeout' });
+    },
+    close() {},
+  } }) });
+  const result = await agent.execute(request('open', f.args));
+  assert.equal(result.data.code, 'diadem-timeout');
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(deadlines, ['open']);
+});
+
 test('T-023 E7 native: drs-agent selects the DIAdem driver only with --driver=diadem and never falls back', async () => {
   const f = await agentFixture(join(work.dir, String(++counter)));
   const runBefore = await treeDigest(f.run.runDir);
@@ -434,4 +509,78 @@ test('T-023 E7 native: drs-agent selects the DIAdem driver only with --driver=di
     assert.equal((await drive(argv, [])).code, 2);
   }
   assert.deepEqual(await treeDigest(f.run.runDir), runBefore);
+});
+
+// The production tools/diadem-agent.ps1 with DIAdem replaced by test/helpers/diadem-stub.ps1 (DRS_DIADEM_STUB).
+function runAgentChild(stub, requests) {
+  return new Promise((resolve, reject) => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^drs_diadem_stub$/i.test(name)));
+    env.DRS_DIADEM_STUB = stub;
+    const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File',
+      fileURLToPath(new URL('../tools/diadem-agent.ps1', import.meta.url))], { env, windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => child.kill(), 120_000);
+    child.on('error', reject);
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr });
+    });
+    child.stdin.end(requests.map((line) => `${JSON.stringify(line)}\n`).join(''));
+  });
+}
+
+function answersOf({ status, stdout, stderr }, count) {
+  assert.equal(status, 0, stderr);
+  assert.equal(stderr, '');
+  assert.match(stdout, /^(\{[^\r\n]*\}\r?\n)*$/, 'nothing but JSON lines on stdout');
+  const lines = stdout.split(/\r?\n/).filter(Boolean);
+  assert.equal(lines.length, count, 'one answer line per request');
+  return lines.map((line) => JSON.parse(line));
+}
+
+test('T-023 E7 native: tools/diadem-agent.ps1 answers one JSON line per request, exact doubles, absent and busy', {
+  skip: process.platform !== 'win32' ? 'tools/diadem-agent.ps1 runs only in Windows PowerShell' : skipWithoutPowerShell,
+}, async () => {
+  const folder = join(work.dir, `ps-${++counter}`);
+  const stub = await writeStub(join(folder, 'one'), { instances: 'one', scenario: 'agent' });
+  const values = [0.1 + 0.2, -0, 5e-324, Number.MAX_VALUE, -123.456789012345678, 1 / 3];
+  const requests = values.map((value, i) => ({ op: 'readout', tdms: hex('C:\\invented\\run.tdms'), direction: '',
+    x: bits(value), number: bits(values.at(-1 - i)), text: hex(`invented é ${i}`) }));
+  const answers = answersOf(await runAgentChild(join(folder, 'one'), [...requests, { op: 'readout', tdms: '', direction: '', x: 'nope', number: null, text: null }]),
+    requests.length + 1);
+  answers.slice(0, -1).forEach((answer, i) => {
+    assert.deepEqual(answer, { ok: true, status: 'run', out: `ok\treadout\t${requests[i].text}`, x: requests[i].x, x0: requests[i].number });
+    assert.ok(Object.is(fromBits(answer.x), values[i]));
+  });
+  assert.deepEqual([answers.at(-1).ok, answers.at(-1).code], [false, 'diadem-failed']);
+
+  await writeStub(join(folder, 'none'), { instances: 'none', scenario: 'agent' });
+  assert.deepEqual(answersOf(await runAgentChild(join(folder, 'none'), [requests[0]]), 1), [{ ok: true, status: 'absent' }]);
+  for (const instances of ['two', 'other-session']) {
+    await writeStub(join(folder, instances), { instances, scenario: 'agent' });
+    const [answer] = answersOf(await runAgentChild(join(folder, instances), [requests[0]]), 1);
+    assert.deepEqual([answer.ok, answer.code], [false, 'diadem-busy'], instances);
+  }
+
+  const release = await holdMutex(stub.mutexName, 'held');
+  try {
+    const [answer] = answersOf(await runAgentChild(join(folder, 'one'), [requests[0]]), 1);
+    assert.deepEqual([answer.ok, answer.code], [false, 'diadem-busy']);
+  } finally {
+    await release();
+  }
+  // A child stopped at its deadline abandons the mutex; the next child takes it.
+  const anchor = await holdMutex(stub.mutexName, 'abandoned');
+  try {
+    const [answer] = answersOf(await runAgentChild(join(folder, 'one'), [requests[0]]), 1);
+    assert.equal(answer.status, 'run');
+  } finally {
+    await anchor();
+  }
+  const calls = await readCalls(join(folder, 'one'));
+  assert.ok(calls.filter((call) => call.startsWith('command ')).every((call) => call.startsWith('command held ')),
+    'every DIAdem command runs under the launch mutex');
 });

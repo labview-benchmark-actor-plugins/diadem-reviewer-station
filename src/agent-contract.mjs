@@ -57,6 +57,7 @@ const CAUSES = Object.freeze({
   'diadem-unavailable': 'no 64-bit DIAdem automation on this host; use the stub driver or a licensed DIAdem 2026 station',
   'diadem-busy': 'DIAdem session not usable; close other DIAdem instances, data or launches, then retry',
   'diadem-failed': 'DIAdem automation failed; see the DIAdem window, inspect station state before retrying',
+  'diadem-timeout': 'DIAdem did not answer within the call deadline; the automation child was stopped; inspect DIAdem before retrying',
   'not-review-layout': "DIAdem does not show this run's DRS Review; activate its sheet or open the run again",
   'diadem-mismatch': "DIAdem's cursor or E1 state disagrees with run.tdms; close DIAdem without saving and open the run again",
   'review-stale': 'station markers changed outside the open review; close DIAdem without saving and open the run again',

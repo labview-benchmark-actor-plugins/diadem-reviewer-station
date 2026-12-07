@@ -248,8 +248,9 @@ Run it from the station's checkout, on the Windows station with the licensed DIA
   that names no VI of the run is a boundary without calling DIAdem.
 - **Opening.** An open review of the same run is reused; one of another run, or a sheet other than the DRS
   Review, is `not-review-layout`, as is any later command once DIAdem no longer shows the run's review.
-  Without `instantS` or `markerId`, `open` keeps **DIAdem's cursor** (the stub starts at 0). P6: with one of them
-  the cursor is set there and must read back exactly.
+  Without `instantS` or `markerId`, `open` sets the cursor to the default instant 0, as the stub does; like every
+  cursor set, this clears the review's step selection, so a tied-marker step does not carry over. P6: with one of
+  them the cursor is set there. The cursor must read back exactly.
 - **Station markers (ADR-0008).** `marker.add` and `marker.remove` run the review's own edit, which writes only
   the station sidecar through `tools\station-marker.mjs`, converts the run again and reopens the review at the
   cursor. Labels DIAdem cannot read are refused (`label-unreadable`) and ids that are not one station marker
@@ -260,13 +261,20 @@ Run it from the station's checkout, on the Windows station with the licensed DIA
   REPORT functions of slice B1 (E5, P7) are wired into this driver (#55). The stub report is never used for them.
 - **No fallback.** Off Windows, without a registered 64-bit `DIAdem.ToCommand`, or where PowerShell cannot start,
   every command fails with `diadem-unavailable`; the stub is never used instead. The driver prints and logs
-  nothing; the shared agent audits each command as for the stub.
+  nothing; the shared agent audits each command as for the stub. `drs-agent` loads the driver module only for
+  `--driver=diadem`.
+- **Deadlines.** Every automation call has a deadline: 120 s for each call of `open` (including
+  `tools\open-review.ps1`), 600 s for a `report.clip` once it is wired (200 pages measured at about 5 min), and 60 s
+  for every other call. Past it the command fails with `diadem-timeout`, the PowerShell child is killed and the next
+  call starts a new one. A killed child can leave the launch mutex abandoned; the next `tools\diadem-agent.ps1` call
+  takes an abandoned mutex as acquired. DIAdem itself may still finish the command: inspect it before retrying.
 
 | Code | Cause |
 | --- | --- |
 | `diadem-unavailable` | no 64-bit DIAdem automation on this host |
 | `diadem-busy` | another DIAdem, a launch in progress or a locked interface |
 | `diadem-failed` | the automation or a review command failed; see the DIAdem window |
+| `diadem-timeout` | an automation call outlived its deadline; the child was stopped |
 | `not-review-layout` | DIAdem does not show this run's DRS Review |
 | `diadem-mismatch` | VIEW's cursor, picture or E1 counts disagree with `run.tdms` |
 | `review-stale` | the station sidecar changed outside the open review |

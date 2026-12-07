@@ -1154,6 +1154,7 @@ Sub DrsSetCursor(x)
   Set sheet = DrsActiveReview()
   Call DrsRequire(DrsIsValue(x), "Give the cursor's instant in seconds as a number.")
   DrsStepKey = Empty
+  DrsStepIndex = Empty
   DrsStepX = Empty
   calls = DrsCursorCalls
   sheet.Cursor.X1 = x

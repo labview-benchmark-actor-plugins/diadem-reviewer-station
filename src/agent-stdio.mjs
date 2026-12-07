@@ -1,7 +1,9 @@
 import { finished } from 'node:stream';
 import { Agent } from './agent.mjs';
 import { COMMAND_NAMES, commandSchema, inputSchema } from './agent-contract.mjs';
-import { diademDriverFactory } from './agent-diadem-driver.mjs';
+
+// The DIAdem driver is loaded only for --driver=diadem, so the stub, --mcp and --help never depend on it.
+const diademDriverFactory = async () => (await import('./agent-diadem-driver.mjs')).diademDriverFactory();
 
 const MAX_LINE_BYTES = 1024 * 1024;
 const PROTOCOL_VERSIONS = ['2025-06-18', '2024-11-05'];
@@ -195,7 +197,7 @@ export async function main(argv, {
       return 2;
     }
     if (!agent) {
-      if (options.driver === 'diadem') factory = diademFactory();
+      if (options.driver === 'diadem') factory = await diademFactory();
       agent = new Agent(factory ? { driverFactory: factory } : {});
     }
     return options.mcp ? await runMcp(input, output, agent, options) : await runCli(input, output, agent);

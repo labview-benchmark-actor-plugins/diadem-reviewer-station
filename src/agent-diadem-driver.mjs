@@ -18,6 +18,9 @@ export const OPEN_REVIEW_CODES = Object.freeze({
 const READOUT = ['tdms', 'shownRow', 'captionDone', 'image', 'frameRows', 'markerRows', 'dettRows', 'visaRows',
   'dettCount', 'visaCount', 'markerCount', 'firstDettRow', 'firstVisaRow', 'firstMarkerRow'];
 const STEP_GROUPS = { frame: 'Frames', gap: 'Frames', marker: 'Markers', dett: 'DettEvents', visa: 'VisaCalls' };
+// Each automation call's deadline: every call of open (and tools/open-review.ps1), a clip report (200 pages measured
+// at about 5 min), and every other call.
+export const DEADLINES_MS = Object.freeze({ open: 120_000, reportClip: 600_000, call: 60_000 });
 
 export const hex = (text) => Array.from(String(text), (unit) => unit.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')).join('');
 export const unhex = (text) => String.fromCharCode(...(String(text).match(/[0-9A-Fa-f]{4}/g) ?? []).map((unit) => Number.parseInt(unit, 16)));
@@ -38,31 +41,34 @@ export function fromBits(text) {
  * stderr is discarded and it is never left keeping Node.js alive while idle.
  */
 export class DiademAutomation {
-  constructor({ platform = process.platform, spawnProcess = spawn, powershell } = {}) {
+  constructor({ platform = process.platform, spawnProcess = spawn, powershell, deadlines = {} } = {}) {
     this.platform = platform;
     this.spawnProcess = spawnProcess;
     this.powershell = powershell ?? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    this.deadlines = { ...DEADLINES_MS, ...deadlines };
     this.child = null;
-    this.waiting = [];
+    this.waiting = null;
   }
 
   available() {
     if (this.platform !== 'win32') throw new AgentError('diadem-unavailable');
   }
 
+  // Each child has its own queue, so a child that ends late never fails the calls of its replacement.
   start() {
     const child = this.spawnProcess(this.powershell, [...POWERSHELL_ARGS, join(TOOLS, 'diadem-agent.ps1')], {
       stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
     });
+    const waiting = [];
     const fail = (code) => {
-      if (this.child === child) this.child = null;
-      for (const { reject } of this.waiting.splice(0)) reject(new AgentError(code));
+      if (this.child === child) this.drop();
+      for (const { reject } of waiting.splice(0)) reject(new AgentError(code));
     };
     child.on('error', (error) => fail(error?.code === 'ENOENT' ? 'diadem-unavailable' : 'diadem-failed'));
     child.on('exit', () => fail('diadem-failed'));
     child.stdin.on('error', () => fail('diadem-failed'));
     createInterface({ input: child.stdout }).on('line', (line) => {
-      const next = this.waiting.shift();
+      const next = waiting.shift();
       if (!next) return;
       let answer;
       try {
@@ -75,26 +81,44 @@ export class DiademAutomation {
       this.idle();
     });
     this.child = child;
+    this.waiting = waiting;
     return child;
   }
 
+  drop() {
+    this.child = null;
+    this.waiting = null;
+  }
+
   idle() {
-    if (this.waiting.length || !this.child) return;
+    if (this.waiting?.length || !this.child) return;
     this.child.unref?.();
     this.child.stdout?.unref?.();
     this.child.stdin?.unref?.();
   }
 
-  async call(request) {
+  // A call that outlives its deadline is diadem-timeout: its child is killed and the next call starts a new one.
+  async call(request, { deadline = 'call' } = {}) {
     this.available();
     const child = this.child ?? this.start();
+    const waiting = this.waiting;
     child.ref?.();
     child.stdout?.ref?.();
     child.stdin?.ref?.();
+    let timer;
     const answer = await new Promise((resolve, reject) => {
-      this.waiting.push({ resolve, reject });
+      const entry = { resolve, reject };
+      timer = setTimeout(() => {
+        const i = waiting.indexOf(entry);
+        if (i >= 0) waiting.splice(i, 1);
+        if (this.child === child) this.drop();
+        for (const other of waiting.splice(0)) other.reject(new AgentError('diadem-timeout'));
+        child.kill?.();
+        reject(new AgentError('diadem-timeout'));
+      }, this.deadlines[deadline]);
+      waiting.push(entry);
       child.stdin.write(`${JSON.stringify(request)}\n`);
-    });
+    }).finally(() => clearTimeout(timer));
     if (!answer || answer.ok !== true) {
       throw new AgentError(AUTOMATION_CODES.has(answer?.code) ? answer.code : 'diadem-failed');
     }
@@ -103,17 +127,22 @@ export class DiademAutomation {
 
   async openReview({ runDir, stationRoot }) {
     this.available();
+    let timer;
     return new Promise((resolve, reject) => {
       const child = this.spawnProcess(this.powershell, [...POWERSHELL_ARGS, join(TOOLS, 'open-review.ps1'),
         '-RunFolder', runDir, '-StationRoot', stationRoot], { stdio: 'ignore', windowsHide: true });
       child.on('error', (error) => reject(new AgentError(error?.code === 'ENOENT' ? 'diadem-unavailable' : 'diadem-failed')));
       child.on('exit', (code) => resolve(code));
-    });
+      timer = setTimeout(() => {
+        child.kill?.();
+        reject(new AgentError('diadem-timeout'));
+      }, this.deadlines.open);
+    }).finally(() => clearTimeout(timer));
   }
 
   close() {
     const child = this.child;
-    this.child = null;
+    this.drop();
     child?.stdin?.end();
     child?.unref?.();
   }
@@ -153,16 +182,17 @@ export class DiademDriver {
   async open(args, context) {
     this.context = context;
     this.tdms = resolve(join(context.stationRunDir, RUN_FILE));
-    let readout = await this.bridge('readout');
+    let readout = await this.bridge('readout', {}, 'open');
     if (readout.status !== 'run') {
       const code = await this.automation.openReview({ runDir: context.runDir, stationRoot: context.stationRoot });
       if (code !== 0) throw new AgentError(OPEN_REVIEW_CODES[code] ?? 'diadem-failed');
-      readout = await this.bridge('readout');
+      readout = await this.bridge('readout', {}, 'open');
     }
     this.checkRun(readout);
     await this.load();
-    if (args.instantS !== undefined || args.markerId !== undefined) return { state: (await this.cursorSet(args)).state };
-    return { state: await this.verify(readout) };
+    // As the contract says, the default instant is 0, and setting the cursor clears the review's step selection.
+    const target = args.markerId !== undefined ? { markerId: args.markerId } : { instantS: args.instantS ?? 0 };
+    return { state: (await this.setCursor(target, 'open')).state };
   }
 
   async load() {
@@ -171,11 +201,11 @@ export class DiademDriver {
     this.run = run;
   }
 
-  async bridge(op, { direction = '', x = null, number = null, text = null } = {}) {
+  async bridge(op, { direction = '', x = null, number = null, text = null } = {}, deadline = 'call') {
     const answer = await this.automation.call({
       op, tdms: hex(this.tdms), direction, x: x === null ? null : bits(x), number: number === null ? null : bits(number),
       text: text === null ? null : hex(text),
-    });
+    }, { deadline });
     if (answer.status === 'absent') return { status: 'absent' };
     const out = typeof answer.out === 'string' ? answer.out : '';
     if (out === 'none') return { status: 'none' };
@@ -233,9 +263,13 @@ export class DiademDriver {
     return state;
   }
 
-  async cursorSet({ instantS, markerId }) {
+  async cursorSet(args) {
+    return this.setCursor(args, 'call');
+  }
+
+  async setCursor({ instantS, markerId }, deadline) {
     const target = markerId === undefined ? instantS : this.run.marker(markerId).instantS;
-    const readout = await this.bridge('set', { x: target });
+    const readout = await this.bridge('set', { x: target }, deadline);
     const state = await this.verify(readout);
     if (!Object.is(readout.x, target)) throw new AgentError('diadem-mismatch');
     return { state };

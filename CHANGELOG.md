@@ -14,9 +14,12 @@ All notable changes to this repository are recorded here. The format follows
   VISA call, gap), `state`, `marker.add` and `marker.remove` run the review's own commands through the approved
   route (`tools/open-review.ps1`; a new long-lived `tools/diadem-agent.ps1` child with `diadem/agent-bridge.vbs`;
   `DrsSetCursor` added to `diadem/review.vbs`), and every result is checked against `run.tdms` at DIAdem's own
-  cursor. New error codes `diadem-unavailable`, `diadem-busy`, `diadem-failed`, `not-review-layout`,
-  `diadem-mismatch` and `review-stale`; `report.cursor` and `report.clip` fail with `report-unavailable` until the
-  REPORT slice is wired. Without DIAdem the driver fails explicitly and never falls back to the stub.
+  cursor. As in the stub, `open` without P6 sets the cursor to 0, clearing the review's step selection. New error
+  codes `diadem-unavailable`, `diadem-busy`, `diadem-failed`, `diadem-timeout` (a call past its deadline: 120 s for
+  `open`, 60 s otherwise; the automation child is stopped and replaced), `not-review-layout`, `diadem-mismatch` and
+  `review-stale`; `report.cursor` and `report.clip` fail with `report-unavailable` until the
+  REPORT slice is wired. Without DIAdem the driver fails explicitly and never falls back to the stub. The release
+  archive carries the driver's three files, and `drs-agent` loads the driver only for `--driver=diadem`.
 - Frame correlator commands in the DIAdem review (DRS-REQ-023, ADR-0019, #55), all on the one crosshair cursor: the
   review sheet's context menu steps to the first, previous, next and last written frame (P2), the previous or next
   marker, gap (E3), DETT event of a type or VI, or VISA call slower than a duration (E2), and adds or removes a station
