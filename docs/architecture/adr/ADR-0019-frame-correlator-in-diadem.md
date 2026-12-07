@@ -187,13 +187,16 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
      is the smallest size: a page that still does not fit is refused
      (`report-too-dense`), for E5 and for any P7 page, and nothing is saved.
    - **Line width.** Every line but the title is in Courier New (installed
-     on every Windows), so its width is bounded, not averaged: a character
-     of the Basic Multilingual Plane outside the East Asian Wide and
-     Fullwidth ranges (U+1100-115F, U+2E80-A4CF, U+AC00-D7A3, U+F900-FAFF,
-     U+FE30-FE4F, U+FF00-FF60, U+FFE0-FFE6) counts 0.6 em, Courier New's
-     fixed advance; a wide character, and each half of a surrogate pair,
-     counts 1.2 em, which also covers a fallback font. Wrapping and the
-     `...` cut both use these bounds. A text size is a percentage of the page
+     on every Windows), so its width is bounded, not averaged: a UTF-16 code
+     unit below U+1100 counts 0.6 em, Courier New's fixed advance; every code
+     unit from U+1100 up counts 1.2 em. That holds every East Asian Wide and
+     Fullwidth block of the BMP, both halves of a surrogate pair and glyphs
+     from a fallback font, so a width is never under-estimated; a few narrow
+     characters above U+1100 (such as `…` or `→`) are counted wide, which
+     costs only room. Wrapping and the
+     `...` cut both use these bounds, and read a line only as far as its
+     column's rows hold, so a text of any length (a DETT event detail has no
+     limit) costs at most a column of lines. A text size is a percentage of the page
      height, so a column's width in em is its width in percent of the page
      width divided by size × height/width. DRS sets each report sheet's own
      orientation to landscape and reads that sheet's height/width ratio from

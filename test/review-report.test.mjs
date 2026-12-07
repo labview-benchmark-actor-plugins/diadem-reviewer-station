@@ -598,4 +598,31 @@ test('E5, P7: a line never passes its column, also in wide letters or CJK charac
   assert.equal(cut.size, 1);
   assert.deepEqual(cut.placed.slice(0, 2).map((line) => [line.x, line.text]), [[48, `${W(47)}...`], [48, `${K(23)}...`]]);
   assert.equal(cut.placed.length, 143);
+
+  // Every UTF-16 code unit from U+1100 up counts 1.2 em (vertical forms, Hangul Jamo Extended-A, U+2026, CJK and both
+  // surrogate halves included); below it, 0.6 em.
+  const units = ['FE10', 'FE19', 'A960', 'A97C', '2026', '6F22', 'D83D', 'DE00', '1100', '0416', '00E9', '10FF', '0057'];
+  const ems = runScript(units.map((unit) => ['X', 'em', unit])).map((result) => Number(result.value));
+  assert.deepEqual(Object.fromEntries(units.map((unit, i) => [unit, ems[i]])), {
+    FE10: 1.2, FE19: 1.2, A960: 1.2, A97C: 1.2, 2026: 1.2, '6F22': 1.2, D83D: 1.2, DE00: 1.2, 1100: 1.2,
+    '0416': 0.6, '00E9': 0.6, '10FF': 0.6, '0057': 0.6,
+  });
+});
+
+test('E5, P7: a 32,768-character line is cut to one, with or without spaces', {
+  skip: process.platform !== 'win32',
+}, () => {
+  // A wrapped line of 32,768 characters needs hundreds of rows, more than any column; the wrap stops at the column's
+  // rows, and the cut pass places it as one line. Beside at 1.5 is 41.41 em: 69 - 3 characters and "...".
+  const spaced = 'abcdefg '.repeat(4096);
+  const solid = 'x'.repeat(32768);
+  for (const [name, label, first] of [['spaced', spaced, `${'abcdefg '.repeat(8)}ab`], ['solid', solid, 'x'.repeat(66)]]) {
+    const started = Date.now();
+    const [result] = runScript([['X', 'layout', token(8.5 / 11), hex([label, 'short one', 'short two'].join('\n'))]]);
+    assert.equal(result.status, 'ok', result.value);
+    const [size, ...placed] = result.value.split('\n').map((line, i) => (i === 0 ? line : line.split('\t')[2]));
+    assert.equal(Number(size), 1.5, name);
+    assert.deepEqual(placed, [`${first}...`, 'short one', 'short two'], name);
+    console.log(`32,768-character ${name} line: ${Date.now() - started} ms`);
+  }
 });

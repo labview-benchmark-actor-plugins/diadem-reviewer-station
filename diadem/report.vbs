@@ -16,8 +16,8 @@ Const DrsReportMaxPages = 200
 Const DrsReportMaxRows = 8
 ' Text sizes are percent of the page height (DIAdem help, "Property: Size for Font"); a line takes 1.4 times its size in
 ' height. The page's lines are in Courier New (DIAdem help, "Property: Name for Font"), whose every character is 0.6 em
-' wide; an East Asian wide or fullwidth character, and each half of a surrogate pair, is counted as 1.2 em, a bound
-' that also covers the font Windows falls back to for it. An em is the text size, in percent of the page height,
+' wide; every UTF-16 code unit from U+1100 up (every East Asian wide or fullwidth block, each half of a surrogate pair)
+' is counted as 1.2 em, a bound that also covers the font Windows falls back to, so a width is never under-estimated. An em is the text size, in percent of the page height,
 ' times the sheet's ratio of page height to page width (DrsReportPage) in percent of the page width. DrsReportMinFont,
 ' about 6 pt on a letter page, is the smallest size DRS writes: a page whose lines do not fit at that size is refused
 ' with report-too-dense (ADR-0019, decision 6).
@@ -368,7 +368,7 @@ End Function
 ' Columns are Array(x, top y, bottom y, width) in percent of the page; a line's lines stay in one column. A column
 ' holds width / (size * ratio) em of text.
 Function DrsReportFit(lines, size, ratio, columns, clip)
-  Dim placed, c, y, i, k, parts, ems, last
+  Dim placed, c, y, i, k, parts, ems, last, budget
   DrsReportFit = Empty
   placed = Array()
   c = 0
@@ -376,9 +376,19 @@ Function DrsReportFit(lines, size, ratio, columns, clip)
   For i = 0 To UBound(lines)
     Do
       ems = columns(c)(3) / (size * ratio)
-      If clip Then parts = Array(DrsReportCut(lines(i), ems)) Else parts = DrsReportWrap(lines(i), ems)
-      last = y - UBound(parts) * DrsReportLineStep * size
-      If last >= columns(c)(2) - 0.0001 Then Exit Do
+      If clip Then
+        parts = Array(DrsReportCut(lines(i), ems))
+      Else
+        ' The rows left in the column, with one to spare so rounding never refuses lines that fit: the check below
+        ' still decides.
+        budget = Int((y - columns(c)(2) + 0.0001) / (DrsReportLineStep * size)) + 2
+        If budget < 1 Then budget = 1
+        parts = DrsReportWrap(lines(i), ems, budget)
+      End If
+      If Not IsEmpty(parts) Then
+        last = y - UBound(parts) * DrsReportLineStep * size
+        If last >= columns(c)(2) - 0.0001 Then Exit Do
+      End If
       c = c + 1
       If c > UBound(columns) Then Exit Function
       y = columns(c)(1)
@@ -392,28 +402,19 @@ Function DrsReportFit(lines, size, ratio, columns, clip)
   DrsReportFit = placed
 End Function
 
-' The width of one character in em: wide for the East Asian Wide and Fullwidth blocks and each surrogate half.
+' The width of one character in em. Every UTF-16 code unit from U+1100 up counts as wide: that holds every East Asian
+' Wide and Fullwidth block of the BMP, both halves of a surrogate pair and characters Windows draws in a fallback font,
+' so a width is never under-estimated; a few narrow characters above U+1100 (such as U+2026) are counted wide.
 Function DrsReportEm(character)
-  Dim code
-  code = AscW(character) And &HFFFF&
-  If (code >= &H1100& And code <= &H115F&) Or (code >= &H2E80& And code <= &HA4CF&) Or (code >= &HAC00& And code <= &HD7A3&) Or _
-    (code >= &HD800& And code <= &HDFFF&) Or (code >= &HF900& And code <= &HFAFF&) Or (code >= &HFE30& And code <= &HFE4F&) Or _
-    (code >= &HFF00& And code <= &HFF60&) Or (code >= &HFFE0& And code <= &HFFE6&) Then
+  If (AscW(character) And &HFFFF&) >= &H1100& Then
     DrsReportEm = DrsReportWideEm
   Else
     DrsReportEm = DrsReportNarrowEm
   End If
 End Function
 
-Function DrsReportWidth(text)
-  Dim i
-  DrsReportWidth = 0
-  For i = 1 To Len(text)
-    DrsReportWidth = DrsReportWidth + DrsReportEm(Mid(text, i, 1))
-  Next
-End Function
-
-' How many characters from the start of text fit in ems, never ending between the halves of a surrogate pair.
+' How many characters from the start of text fit in ems, never ending between the halves of a surrogate pair. It
+' reads only as far as the first character that does not fit.
 Function DrsReportFitChars(text, ems)
   Dim i, width, code
   width = 0
@@ -429,25 +430,75 @@ Function DrsReportFitChars(text, ems)
   DrsReportFitChars = i
 End Function
 
-Function DrsReportWrap(text, ems)
-  Dim parts, line, chars, cut
+' A text's lines in a column of ems: each line breaks at its last space after its eighth character, else where the
+' width runs out, and the next starts with four spaces. One pass from an offset: a line reads only as far as its width
+' allows, so the work is bounded by the lines made, not by the text's length. Empty when it needs more than budget
+' lines, which DrsReportFit takes as "does not fit in this column".
+Function DrsReportWrap(text, ems, budget)
+  Dim parts, count, n, p, indent, width, j, over, chars, code, cut, blank, part
+  DrsReportWrap = Empty
+  n = Len(text)
+  p = 1
+  indent = 0
+  count = 0
   parts = Array()
-  line = text
-  Do While DrsReportWidth(line) > ems + 0.000001
-    chars = DrsReportFitChars(line, ems)
-    cut = InStrRev(line, " ", chars + 1)
-    If cut <= 8 Then cut = chars + 1
-    ReDim Preserve parts(UBound(parts) + 1)
-    parts(UBound(parts)) = RTrim(Left(line, cut - 1))
-    line = "    " & LTrim(Mid(line, cut))
-  Loop
-  ReDim Preserve parts(UBound(parts) + 1)
-  parts(UBound(parts)) = line
+  Do
+    ' The line is indent spaces then text from p; j counts its characters read.
+    width = 0
+    over = False
+    j = 0
+    Do While j < indent + n - p + 1
+      j = j + 1
+      If j <= indent Then
+        width = width + DrsReportNarrowEm
+      Else
+        width = width + DrsReportEm(Mid(text, p + j - indent - 1, 1))
+      End If
+      If width > ems + 0.000001 Then
+        over = True
+        Exit Do
+      End If
+    Loop
+    If over Then
+      chars = j - 1
+      If chars > indent Then
+        code = AscW(Mid(text, p + chars - indent - 1, 1)) And &HFFFF&
+        If code >= &HD800& And code <= &HDBFF& Then chars = chars - 1
+      End If
+      cut = 0
+      If chars + 1 > indent Then
+        blank = InStrRev(Mid(text, p, chars + 1 - indent), " ")
+        If blank > 0 Then cut = blank + indent
+      End If
+      If cut = 0 And indent > 0 Then
+        cut = indent
+        If chars + 1 < cut Then cut = chars + 1
+      End If
+      If cut <= 8 Then cut = chars + 1
+      If cut - 1 > indent Then
+        part = RTrim(Space(indent) & Mid(text, p, cut - 1 - indent))
+        p = p + cut - 1 - indent
+      Else
+        part = ""
+      End If
+      Do While p <= n
+        If Mid(text, p, 1) <> " " Then Exit Do
+        p = p + 1
+      Loop
+      indent = 4
+    Else
+      part = Space(indent) & Mid(text, p)
+    End If
+    count = count + 1
+    If count > budget Then Exit Function
+    ReDim Preserve parts(count - 1)
+    parts(count - 1) = part
+  Loop While over
   DrsReportWrap = parts
 End Function
 
 Function DrsReportCut(text, ems)
-  If DrsReportWidth(text) <= ems + 0.000001 Then
+  If DrsReportFitChars(text, ems) = Len(text) Then
     DrsReportCut = text
   Else
     DrsReportCut = RTrim(Left(text, DrsReportFitChars(text, ems - 3 * DrsReportNarrowEm))) & "..."

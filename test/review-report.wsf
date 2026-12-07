@@ -387,6 +387,8 @@ Sub Run(fields)
       exportFail = CLng(fields(2))
     Case "layout"
       value = LayoutText(DrsReportLayout(Split(Unhex(fields(3)), vbLf), Decode(fields(2))))
+    Case "em"
+      value = DrsReportEm(ChrW(CLng("&H" & fields(2))))
     Case "othersheet"
       Set View.ActiveSheet = New TSheet
       View.ActiveSheet.Name = "Operator VIEW sheet"
