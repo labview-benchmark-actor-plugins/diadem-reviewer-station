@@ -10,7 +10,9 @@ import { StubDriver } from '../src/agent-stub.mjs';
 import { commandSchema, inputSchema, validCommand, validResult } from '../src/agent-contract.mjs';
 import { validateSchema } from '../src/json-schema.mjs';
 import { encodeTdms } from '../src/tdms-writer.mjs';
-import { addStationMarker, convertRun, injectedDettSource, injectedVisaSource, readStationMarkers } from '../src/convert.mjs';
+import {
+  addStationMarker, convertRun, injectedDettSource, injectedVisaSource, readStationMarkers, STATION_MARKERS_FILE, UNREADABLE_LABEL,
+} from '../src/convert.mjs';
 import { syntheticDettTrace, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { agentFixture, LABELS, request, TEST_SALT, treeDigest } from './helpers/agent-fixture.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -255,7 +257,18 @@ test('T-023 E7: station-only marker add/remove refreshes E1 and leaves capture a
   assert.equal(removed.state.E1.markerCount, 1);
   assert.deepEqual(await readStationMarkers(f.converted.stationRunDir), []);
   assert.equal((await f.agent.execute(request('marker.remove', { id: added.marker.id }))).exitCode, 1);
-  await ok(f.agent, 'marker.add', { label: '😀'.repeat(80) });
+  // A label DIAdem 2026 cannot read passes the schema but is refused by the converter with its reason.
+  const sidecarPath = join(f.converted.stationRunDir, STATION_MARKERS_FILE);
+  const sidecar = await readFile(sidecarPath);
+  for (const label of ['😀'.repeat(80), 'a\uD83D']) {
+    const unreadable = await f.agent.execute(request('marker.add', { label }));
+    assert.equal(unreadable.exitCode, 1);
+    assert.equal(unreadable.cause, UNREADABLE_LABEL);
+    assert.equal(unreadable.data.code, 'label-unreadable');
+    assert.deepEqual(await readFile(sidecarPath), sidecar, 'a refused label leaves the sidecar byte-identical');
+  }
+  assert.equal((await ok(f.agent, 'state')).E1.markerCount, 1, 'a refused label adds no marker');
+  await ok(f.agent, 'marker.add', { label: '\u2713'.repeat(80) });
   assert.equal((await ok(new Agent(), 'open', { ...f.args, instantS: 0.2 })).state.E1.markerCount, 2, 'new process remerges the station sidecar');
   assert.deepEqual(await readFile(f.converted.tdmsPath), tdms, 'stub does not pretend to reconvert/render');
   assert.deepEqual(await treeDigest(f.run.runDir), before);

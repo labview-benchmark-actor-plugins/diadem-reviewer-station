@@ -88,8 +88,10 @@ later, as CI runs.
   the run folder: `{ "schema": "diadem-reviewer-station/markers@1", "markers": [...] }`, each entry with `kind`
   `station-marker`, `instantMs` on LBA's axis, a `label` of at most 80 characters, `createdAt` (a valid ISO 8601
   date and time; a day its month lacks is refused) and an optional `id`. `addStationMarker` in `src/convert.mjs`
-  adds one with the station root checks and a staged write; every conversion merges the file without changing it,
-  and refuses one that breaks these rules.
+  adds one with the station root checks and a staged write, and refuses with `label-unreadable` a label that DIAdem
+  2026 cannot read (a character outside the Basic Multilingual Plane, such as an emoji), the one reason that the
+  review, `tools/station-marker.mjs` and the agent's `marker.add` give; every conversion merges the file without
+  changing it, and refuses one that breaks these rules.
 - Station markers are written under an exclusive lock, `markers.station.json.lock` in the same folder, which holds
   the writer's pid, the time it was taken and a token. A writer that finds it waits about 2 s, then is refused with
   `busy`. The lock is removed when the write ends, also on failure, but a writer that was killed leaves it behind,
@@ -109,6 +111,27 @@ later, as CI runs.
   Handle-relative creation through a native helper (`NtCreateFile` relative to a verified directory handle, or
   `openat` with `O_NOFOLLOW`) fixes both;
   [DRS#22](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/22) tracks it.
+- `tools/station-marker.mjs` is the review's station marker step (P4): `add --instant-ns=<ns> --label-hex=<hex>` or
+  `remove --id-hex=<hex>`, with `--run-folder`, `--station-root`, `--result <file>` and, for a run converted with
+  the operator's UTC offset, `--utc-offset=<+hh:mm>`. Text arrives as UTF-16 code units in hex, so no quoting or code
+  page applies. It adds or removes one station marker with `addStationMarker` or `removeStationMarker` and converts the
+  run again, with `--utc-offset` if given; the review passes the offset that `run.tdms` records when its
+  `utc_offset_source` is `operator`, and nothing otherwise. A malformed `--utc-offset` is refused before any edit. It
+  keeps the sidecar's lock until the new `run.tdms` is
+  published, so a second step on the same run waits for it (up to 30 s, then `busy`) and the later marker set is the
+  one published. Its result file, outside the run folder, holds the status (`ok`, `refused`, `in-use`,
+  `not-converted` or `failed`), the marker id and a message; only `ok` exits 0. `refused` and `failed` saved nothing;
+  `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`: the message says so, and the change
+  is kept for the run's next conversion, which merges the sidecar. `--result` is checked before any
+  edit, and again before the result is written, and the step writes nothing and exits with the reason on stderr and
+  as its exit code (`RESULT_EXIT`, which the review names, as DIAdem runs the step without a console) when it is
+  missing (2), in the run folder (3), in any other LBA run (4: a `captures\run-*` folder, or a folder at or above it
+  holding an LBA run file such as `capture.json`, found as for the station root) or in the station root (5), each as
+  given or once links on its path are resolved, in a folder that does not exist (6), or is itself a link or a folder
+  (7). A `--result` that changed during the step gets no result (9), though the change may be saved. The result is
+  written as a new file renamed over that name, so it never writes through a link. `check-result`, with
+  `--run-folder`, `--station-root` and `--result`, only checks a `--result` so, and that a file can be written in
+  its folder (8 otherwise), and leaves no file: the review runs it before it closes.
 - `src/uniform.mjs`: the `Uniform` group
   ([ADR-0010](docs/architecture/adr/ADR-0010-sv-analyses-that-fit.md)): each CPU, RAM, disk and GPU curve on a
   0.1 s grid by linear interpolation, NaN before the first sample, after the last and in a gap of more than 0.5 s;
@@ -193,6 +216,62 @@ The live cursor uses `Frames/ShownRow` from the current converter, with no
 backward scan through unwritten packets. An older or incomplete index is
 refused and rolled back. Reconvert the original capture to a **new station
 output** rather than modifying the capture or overwriting previous evidence.
+
+The review sheet's context menu (right-click in any of its areas) moves the one crosshair cursor, and the picture,
+its text box and every chart follow (DRS-REQ-023, [ADR-0019](docs/architecture/adr/ADR-0019-frame-correlator-in-diadem.md)):
+
+- **First**, **Previous**, **Next** and **Last written frame** (P2); a tie of written packets is one frame.
+- **Previous** and **Next marker**, over the `Markers` group: LBA's markers, DETT User Defined events and station
+  markers (P4).
+- **Previous** and **Next gap**: an unwritten packet, or a written frame whose interval is more than twice the run's
+  median written interval (E3); exactly twice is not a gap.
+- **Previous** and **Next DETT event of a type or VI...**, and **Previous** and **Next VISA call slower than...** (E2).
+  DIAdem asks for the type number and the VI (empty matches any; it offers those of the first DETT event at the
+  shown frame), or for the duration in milliseconds, such as 12.5.
+- **Add station marker at cursor...**, with a plain-text label of at most 80 characters, and **Remove station marker
+  '&lt;label&gt;'** for a station marker at the cursor (P4).
+
+At a boundary, or with no match, the cursor stays and the text box says so. Repeating a marker, gap, DETT or VISA
+step visits rows at one instant in row order while the cursor stays where the step left it; once the cursor moves,
+even away and back to the same instant, the next step starts strictly after (or before) the cursor. A step's or a
+station marker's note in the text box goes once the cursor leaves its instant, and does not come back with the
+cursor. Besides the frame,
+the text box shows
+the written frame nearest the cursor and its distance (P5), and the shown frame's interval and whether it is a gap,
+with the DETT events and NI I/O Trace calls from it up to the next written frame: their counts, the first VI and
+the first call (E1). A trace that the run does not hold is named as absent, not counted as 0. DIAdem 2026 does not
+read a text value with a character outside the Basic Multilingual Plane, such as an emoji, so such a VI, event or
+call, or a station marker label already in the sidecar, shows as "not readable in DIAdem", and a VI step never matches
+it. The **DRS Frame timing** sheet holds the histogram of the written frames' `Interval_s` in 40 classes of a tenth
+of the median, closed on the right, and an overflow class above four times the median, with the gap threshold drawn
+as a tall line, and counts the gaps (E3). Twice the median is the top of class 20, so an interval of exactly twice
+the median, which is not a gap, is in class 20.
+
+A station marker is written only to the station's `markers.station.json`, never to the run folder (DRS-REQ-014,
+[ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)). DIAdem holds the loaded
+`run.tdms` open, so adding or removing one closes the review, runs `node tools\station-marker.mjs`, which saves the
+sidecar and converts the run again, and opens the review again at the same cursor. It does so only while the Data
+Portal holds just the review: the same groups and the same channels in each, in order, by name, length and data type,
+and the same root properties and values as when the review opened. Otherwise, or when DRS cannot read one of those
+names or values, nothing is saved and nothing is removed, and DIAdem shows the reason. Values inside the review's
+channels are not compared: they are DRS's data, which the reopen loads again from `run.tdms`, so keep your own data
+in channels and groups of your own, in another review session. Closing the review removes only the user commands
+it added to VIEW's cursor and context menu events when it opened, by name, so any entry another script added
+stays, in order; if one of DRS's names is listed twice, or the lists cannot be read, DRS cannot tell its own entry, so nothing
+is saved and DIAdem shows the reason. Only a failed open restores those events as they were before it. A run
+converted with the operator's UTC offset
+(`--utc-offset`) is converted again with the offset its `run.tdms` records. Node.js 24 or later on DIAdem's `PATH` is a precondition:
+if DIAdem cannot start it, nothing is saved and DIAdem shows the reason, with the review still open, or opened again
+if the review had closed. Before the review closes, DRS chooses where the step writes its result: a new file in the
+first of the temporary folder (`TEMP`), `%LOCALAPPDATA%` and the station root's parent folder that
+`tools\station-marker.mjs check-result` accepts, so outside the run folder, any LBA run and the station root, and
+writable. If none is, nothing is saved, the review stays open, and DIAdem names each file tried and why. A result
+file that the step itself refuses is named with its reason. If the step ran but its result cannot be read, or it
+wrote none, the review still opens again at the cursor, and DIAdem says that the change may have been saved: check
+the station markers at the cursor before you try again. A result file that cannot be deleted afterwards is named in
+the text box. A refused change,
+such as a longer label, a label with a character that DIAdem 2026 cannot read (use plain text) or an unknown id,
+leaves the sidecar as it was and the review open, and DIAdem shows the reason.
 
 See the [T-015 operator trial](docs/testing/test-plan.md#t-015-operator-trial)
 for the real-data checks and what to report. Host-free tests may still use

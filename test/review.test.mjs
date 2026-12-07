@@ -52,10 +52,13 @@ test('the host-free fixture has images and trace labels for the T-015 selection 
   }
 });
 
-test('a refused or failed open leaves the Data Portal and VIEW as they were', { skip: process.platform !== 'win32' }, () => {
+test('a refused or failed open leaves the Data Portal and VIEW as they were; a close removes only DRS\'s user commands', {
+  skip: process.platform !== 'win32',
+}, () => {
   const script = fileURLToPath(new URL('./review-open.wsf', import.meta.url));
   const output = execFileSync('cscript.exe', ['//nologo', script], { encoding: 'utf8' });
   assert.match(output, /a refused run never loads; a failed open leaves the portal and VIEW as they were/);
+  assert.match(output, /a review closes removing only its own user commands by name, keeping later ones in order/);
 });
 
 test('the repository table command shows only the repository named when its menu opened', { skip: process.platform !== 'win32' }, () => {

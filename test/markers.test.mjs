@@ -18,6 +18,7 @@ import {
   readStationMarkers,
   STATION_MARKERS_FILE,
   STATION_MARKERS_SCHEMA,
+  UNREADABLE_LABEL,
 } from '../src/convert.mjs';
 import { syntheticDettTrace, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { readTdms, tdmsTimeToUnixNs } from './helpers/tdms-read.mjs';
@@ -190,6 +191,7 @@ test('T-010.3: addStationMarker refuses a station root in a run, a bad marker, a
   assert.equal(existsSync(join(run.runDir, 'station')), false);
   await refusal(add({ runDir: join(run.runDir, '..', 'not-a-run') }), 'bad-run-folder');
   await refusal(add({ label: 'x'.repeat(81) }), 'bad-input');
+  await refusal(add({ label: '\u{1F600}' }), 'label-unreadable');
   await refusal(add({ label: 42 }), 'bad-input');
   await refusal(add({ instantMs: Number.NaN }), 'bad-input');
   await refusal(add({ instantMs: '1' }), 'bad-input');
@@ -209,6 +211,21 @@ test('T-010.3: addStationMarker refuses a station root in a run, a bad marker, a
     await refusal(add({}), code);
     assert.equal(readFileSync(sidecarPath, 'utf8'), content, 'a sidecar that cannot be read is not replaced');
   }
+
+  // A label DIAdem 2026 cannot read is refused with the reason every route gives, before the sidecar is touched.
+  const kept = Buffer.from(`${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers: [
+    { kind: 'station-marker', instantMs: 1, label: 'kept \u{1F600}', createdAt: CREATED_AT }] })}\n`);
+  writeFileSync(sidecarPath, kept);
+  for (const label of ['a\u{1F600}', '\uDE00', '\u{1F600}'.repeat(80)]) {
+    await assert.rejects(add({ label }), (error) => {
+      assert.ok(error instanceof ConvertRefusal, String(error));
+      assert.deepEqual([error.code, error.message], ['label-unreadable', UNREADABLE_LABEL]);
+      return true;
+    });
+    assert.deepEqual(readFileSync(sidecarPath), kept, 'a refused label leaves the sidecar byte-identical');
+  }
+  assert.equal((await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: '\u2713', createdAt: CREATED_AT }))
+    .markers.length, 2, 'a sidecar that already holds such a label is still read');
 });
 
 test('T-010.3: a conversion refuses a markers.station.json that breaks ADR-0008 rather than drop its markers', async () => {

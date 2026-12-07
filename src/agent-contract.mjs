@@ -1,5 +1,6 @@
 import schema from './agent-command.schema.json' with { type: 'json' };
 import { assertSupportedSchema, validateSchema } from './json-schema.mjs';
+import { UNREADABLE_LABEL } from './convert.mjs';
 
 export const AGENT_RESULT_SCHEMA = 'diadem-reviewer-station/agent-result@1';
 export const COMMANDS = Object.freeze({
@@ -45,6 +46,7 @@ const CAUSES = Object.freeze({
   'tdms-invalid': 'invalid or pre-FC-INDEX run.tdms; reconvert the run before opening',
   'marker-not-found': 'marker selector must identify exactly one marker',
   'station-marker-not-found': 'only an unambiguous station marker can be removed',
+  'label-unreadable': UNREADABLE_LABEL,
   'step-boundary': 'no matching step in that direction; cursor is unchanged',
   'clip-order': 'clip end precedes its start; choose ordered markers',
   'empty-clip': 'no written frames in the closed marker interval',

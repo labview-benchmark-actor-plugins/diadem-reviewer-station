@@ -91,6 +91,13 @@ test('correlate is pure and computes an even median without TDMS', () => {
   assert.ok(Number.isNaN(frames[0].intervalS));
 });
 
+test('T-023: a gap is an interval of more than twice the median, not exactly twice', () => {
+  const frames = [NaN, 1, 1, 1, 2, 2.5].map((intervalS, i) => ({ timeNs: BigInt(i * 10), written: true, intervalS }));
+  const { Gap, interval_median_s } = correlate(frames, [], [], []);
+  assert.equal(interval_median_s, 1);
+  assert.deepEqual(Gap, [0, 0, 0, 0, 0, 1]);
+});
+
 test('T-023: gaps, ties, unwritten rows and half-open trace windows', async (t) => {
   const tdms = await convertCase('windows', [[0, false], [100, true], [200, true], [200, true], [250, false], [600, true]],
     [{ id: 'm', kind: 'user-marker', label: 'invented', instantMs: 200 }, { id: 'n', kind: 'user-marker', label: 'invented', instantMs: 700 }],
