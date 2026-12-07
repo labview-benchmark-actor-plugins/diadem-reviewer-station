@@ -62,8 +62,9 @@ All notable changes to this repository are recorded here. The format follows
 - The station marker step's result-file refusal codes are now 64 to 71, outside the exit codes Node.js uses itself
   (#78). Before, a Node.js failure after the step saved its edit, such as 5 for a fatal V8 error, read as a refused
   result file, and the review said nothing was saved; it now says the change may have been saved.
-- A step of the review's context menu was made cheaper toward the E6 budget (#77); the native E6 measurement is
-  pending. Each step's list of the rows it can stop at is built once per review open and filter and kept as one
+- A step of the review's context menu was made cheaper toward the E6 budget (#77). E6 measured at
+  7ec59629ca1cb62365894d58cddd96e8c6ecfd276f60c5c52b4396016d753b91, 100 moves per run: run 1 (cold) median 71.9 ms, max 100.8 ms;
+  run 2 (after a 45 s idle wait) median 71.0 ms, max 1198.3 ms; verdict pending FC-AT (operator). Each step's list of the rows it can stop at is built once per review open and filter and kept as one
   object, which later steps search in place by binary search without copying it, instead of reading a channel from
   the cursor (a gap step read every frame); the cursor callback reads each channel once; and a step calls no
   `View.Refresh`, so VIEW, with its `AutoRefresh` on, redraws only the cursor, picture and text box as they change,

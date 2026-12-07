@@ -138,10 +138,32 @@ The T-021 selector uses NI's documented [channel-table context menu](https://www
    and the stationary and boundary steps, to the DIAdem logfile. The limit is a
    median of at most 1000 ms and a maximum of at most 2000 ms; the operator
    gives the verdict. A callback that did not finish at the cursor is a
-   failure, not a sample. A first sample far above the others can be the disk
-   that holds the run waking up: on the laptop, a USB disk that had spun down
-   after 30 s idle took about 3.3 to 3.5 s for its first read, against 23 to
-   45 ms awake (#81).
+   failure, not a sample. Every sample counts toward the maximum, the first
+   included, whatever it waits for: a list being made, the disk that holds the
+   run waking up, or anything else. None is excluded. The review runs on the
+   run as it is stored, on the capture drive, with no power setting changed and
+   no cache warmed. A second run starts the script at least 35 s after the
+   review opened again, with no disk access meanwhile, so that its first sample
+   is the step after an idle wait. The native evidence names the drive type
+   and gives that idle-wake result. On the laptop, a USB disk that had spun
+   down after 30 s idle took about 3.3 to 3.5 s for its first read, against 23
+   to 45 ms awake (#81).
+   E6 measured at
+   7ec59629ca1cb62365894d58cddd96e8c6ecfd276f60c5c52b4396016d753b91
+   on the laptop's real run, held on an external USB hard disk with a 30 s
+   Windows idle timeout (#81); verdict pending FC-AT (operator). Each run made
+   100 moves, 0 stationary steps and 23 boundary steps (max 2.8 ms).
+   - Run 1, cold, with the script started right after the review opened: median
+     71.9 ms, max 100.8 ms, and a first sample of 100.8 ms.
+   - Run 2, started 45 s after the review opened again: median 71.0 ms, max
+     1198.3 ms (one gap move; every other kind's max was at most 90.8 ms), and
+     an idle-wake first sample of 69.1 ms. The run's files had been read a few
+     minutes before, for the hash check, so whether that step read the disk is
+     not established.
+   - Every kind's first step took at most 100.8 ms; for the marker, gap, DETT
+     and VISA kinds it includes making the list. Lists were made from 982
+     frames, 300 DETT events, 1,000 VISA calls and 0 markers, with every
+     channel that has rows, the VI included, read in one block.
 4. Keep the finished-capture replay separate from the fresh Actor-to-picture
    trial (#50). With explicit recording approval and no customer data or
    secrets visible, start a genuine Benchmark Actor capture. Start the elapsed
