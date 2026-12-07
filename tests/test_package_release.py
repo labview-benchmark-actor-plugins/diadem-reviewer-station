@@ -1,18 +1,24 @@
 import hashlib
 import json
+import subprocess
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from test_data_boundary_check import REPO, RUN_NAME, git as git_fixture
-from tools.package_release import FILES, LFS_POINTER, git, package_release
+from tools.package_release import FILES, GATE, LFS_POINTER, REPOSITORY, git, package_release, require_native_evidence
 
 VALIDATION_FILES = {
     "diadem-support.json", "diadem-support.schema.json", "src/diadem-support.mjs",
     "src/requirements-schema.mjs", "src/json-schema.mjs",
     "vendor/ecosystem-requirements/ecosystem-requirements.schema.json",
 }
+
+
+def offline_evidence(commit: str) -> None:
+    """The documented test-only stand-in for the release gate's GitHub status check."""
 
 
 class PackageReleaseTest(unittest.TestCase):
@@ -36,7 +42,7 @@ class PackageReleaseTest(unittest.TestCase):
         root, out, commit = self.fixture()
         (root / "README.md").write_bytes(b"not the committed README\n")
         (root / "diadem-support.json").write_bytes(b"{}\n")
-        target = package_release(root, commit, out)
+        target = package_release(root, commit, out, native_evidence=offline_evidence)
         self.assertEqual(target.name, "diadem-reviewer-station-v0.1.0.zip")
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
         self.assertEqual((out / "SHA256SUMS").read_bytes(), f"{digest}  {target.name}\n".encode())
@@ -48,7 +54,7 @@ class PackageReleaseTest(unittest.TestCase):
         root, out, commit = self.fixture(missing="diadem-support.json")
         (root / "diadem-support.json").write_bytes(b"uncommitted placeholder\n")
         with self.assertRaisesRegex(ValueError, "missing runtime files: diadem-support.json"):
-            package_release(root, commit, out)
+            package_release(root, commit, out, native_evidence=offline_evidence)
         self.assertFalse(out.exists())
 
     def test_refuse_invalid_committed_support_without_creating_outputs(self) -> None:
@@ -57,7 +63,7 @@ class PackageReleaseTest(unittest.TestCase):
                 root, out, commit = self.fixture(changed={"diadem-support.json": content})
                 (root / "diadem-support.json").write_bytes((REPO / "diadem-support.json").read_bytes())
                 with self.assertRaisesRegex(ValueError, "support manifest failed runtime validation"):
-                    package_release(root, commit, out)
+                    package_release(root, commit, out, native_evidence=offline_evidence)
                 self.assertFalse(out.exists())
 
     def test_refuse_non_stable_or_unversioned_package_versions(self) -> None:
@@ -65,7 +71,7 @@ class PackageReleaseTest(unittest.TestCase):
             with self.subTest(version=version):
                 root, out, commit = self.fixture(changed={"package.json": json.dumps({"version": version}).encode()})
                 with self.assertRaisesRegex(ValueError, "stable release version"):
-                    package_release(root, commit, out)
+                    package_release(root, commit, out, native_evidence=offline_evidence)
                 self.assertFalse(out.exists())
 
     def test_refuse_committed_links_without_creating_outputs(self) -> None:
@@ -75,7 +81,7 @@ class PackageReleaseTest(unittest.TestCase):
         git_fixture(root, "commit", "--quiet", "-m", "link fixture")
         commit = git(root, "rev-parse", "HEAD").decode().strip()
         with self.assertRaisesRegex(ValueError, "must be a regular committed file"):
-            package_release(root, commit, out)
+            package_release(root, commit, out, native_evidence=offline_evidence)
         self.assertFalse(out.exists())
 
     def test_refuse_lfs_pointers_and_capture_identifiers_without_creating_outputs(self) -> None:
@@ -83,8 +89,40 @@ class PackageReleaseTest(unittest.TestCase):
             with self.subTest(content=content):
                 root, out, commit = self.fixture(changed={"README.md": content})
                 with self.assertRaisesRegex(ValueError, "violates the data boundary"):
-                    package_release(root, commit, out)
+                    package_release(root, commit, out, native_evidence=offline_evidence)
                 self.assertFalse(out.exists())
+
+    def test_refuse_a_commit_without_native_evidence_before_creating_outputs(self) -> None:
+        root, out, commit = self.fixture()
+        checked = []
+
+        def missing(claimed: str) -> None:
+            checked.append(claimed)
+            raise ValueError("The release commit lacks native A5 and A6 evidence: FAIL drs/A5: missing")
+
+        with self.assertRaisesRegex(ValueError, "lacks native A5 and A6 evidence: FAIL drs/A5: missing"):
+            package_release(root, commit, out, native_evidence=missing)
+        self.assertEqual(checked, [commit])
+        self.assertFalse(out.exists())
+
+    def test_native_evidence_runs_the_release_gate_on_the_exact_commit(self) -> None:
+        commit = "a" * 64
+        failing = subprocess.CompletedProcess([], 1, stdout=(
+            f"FAIL drs/A5: missing on {commit}; run A5 on the DIAdem laptop.\n"
+            f"PASS drs/A6: success on {commit}.\n"
+            f"native-evidence gate: FAIL on {commit}\n"), stderr="")
+        with mock.patch("tools.package_release.subprocess.run", return_value=failing) as run:
+            with self.assertRaisesRegex(ValueError, f"lacks native A5 and A6 evidence: FAIL drs/A5: missing on {commit}; "
+                                        "run A5 on the DIAdem laptop\\.$"):
+                require_native_evidence(commit)
+        self.assertEqual(run.call_args.args[0], ["node", str(GATE), "--repo", REPOSITORY, "--sha", commit])
+        self.assertEqual(GATE.name, "native-evidence-gate.mjs")
+        with mock.patch("tools.package_release.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")):
+            require_native_evidence(commit)
+        with mock.patch("tools.package_release.subprocess.run",
+                        return_value=subprocess.CompletedProcess([], 2, "", "Usage: node tools/native-evidence-gate.mjs")):
+            with self.assertRaisesRegex(ValueError, "evidence: Usage: node tools/native-evidence-gate.mjs$"):
+                require_native_evidence(commit)
 
 
 if __name__ == "__main__":
