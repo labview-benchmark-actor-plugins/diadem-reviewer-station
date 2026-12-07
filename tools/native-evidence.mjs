@@ -1,4 +1,4 @@
-// DRS-REQ-024 / ADR-0022 (#49): post the DIAdem laptop's A5 and A6 verdicts as commit statuses on the exact commit
+// DRS-REQ-025 / ADR-0022 (#49): post the DIAdem laptop's A5 and A6 verdicts as commit statuses on the exact commit
 // tested. A5 compares received VIEW and REPORT state JSON with approved state JSON; A6 compares received screenshots
 // with images the operator approved in a6-approval.json. Both directories stay on the laptop, outside every git
 // working tree; only the verdict and aggregate numbers are posted. The tool never approves anything itself.

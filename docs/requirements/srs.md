@@ -20,7 +20,7 @@ member meets
 ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 (ADR-0002 to ADR-0015). DRS-REQ-018 to DRS-REQ-023 hold the station's part of the
 ecosystem's DIAdem adoption, under the operator's grant G25 (ADR-0017,
-ADR-0018, ADR-0019). DRS-REQ-024 holds the release gate for the evidence that
+ADR-0018, ADR-0019). DRS-REQ-025 holds the release gate for the evidence that
 only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
 [#28](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/28).
 
@@ -312,7 +312,7 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
   The Node-only E7 contract/stub and A7 regression are described in
   [the agent API](../agent-api.md); they do not replace the DIAdem driver or real laptop acceptance.
 
-### DRS-REQ-024: Native evidence release gate
+### DRS-REQ-025: Native evidence release gate
 
 - Status: Proposed
 - Statement: A station release shall be built only from a commit on which the DIAdem laptop has posted passing verdicts of approval checks A5 and A6 as the commit statuses `drs/A5` and `drs/A6`.
@@ -324,4 +324,4 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
   4. `tools/package_release.py` refuses to build the archive for a commit that fails criterion 3's gate, before writing anything. Only its tests replace the gate, through a documented keyword argument; the command line has no override.
   5. The gate's end-to-end self-test uses the contexts `drs/self-test/A5` and `drs/self-test/A6`, which never satisfy criterion 3.
   6. The `main` ruleset requires the `native-evidence` check.
-- Verification: Test (T-024).
+- Verification: Test (T-025).

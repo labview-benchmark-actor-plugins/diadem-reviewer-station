@@ -1,4 +1,4 @@
-# DRS-REQ-024 / ADR-0022 (#49): the end-to-end self-test of the native-evidence gate. It runs the same gate on a pull
+# DRS-REQ-025 / ADR-0022 (#49): the end-to-end self-test of the native-evidence gate. It runs the same gate on a pull
 # request's head, but on the contexts drs/self-test/A5 and drs/self-test/A6, which are never release evidence, so a
 # maintainer can show the gate failing and passing without posting drs/A5 or drs/A6. It runs only when the label
 # native-evidence-self-test is added to a pull request.

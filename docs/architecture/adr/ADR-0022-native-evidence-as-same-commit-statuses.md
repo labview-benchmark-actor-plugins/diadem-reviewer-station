@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-07
-- Traces to: DRS-REQ-024
+- Traces to: DRS-REQ-025
 
 ## Context
 
