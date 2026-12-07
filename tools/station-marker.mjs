@@ -9,7 +9,8 @@
 // four hex digits each, so neither quoting nor a code page applies on the command line. The result file is UTF-16
 // text with a byte order mark: the status (ok, refused, in-use, not-converted or failed), the marker id and a
 // message, one per line. Only ok exits 0. refused saved nothing; in-use and not-converted saved the change in the
-// sidecar, but run.tdms was not replaced.
+// sidecar, but run.tdms was not replaced. A label must be plain text that DIAdem 2026 can read: one with a character
+// outside the Basic Multilingual Plane, such as an emoji, is refused.
 
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
@@ -57,7 +58,11 @@ function request(args) {
   if (typeof ns !== 'string' || !/^-?\d{1,15}$/.test(ns)) throw new Refusal('give --instant-ns as whole nanoseconds');
   const instantMs = Number(ns) / 1e6;
   if (!validInstant(instantMs / 1000)) throw new Refusal('a station marker must be within a day of the run\'s first frame');
-  return { ...base, instantMs, label: decodeHex(values['label-hex'] ?? '', 'label-hex') };
+  const label = decodeHex(values['label-hex'] ?? '', 'label-hex');
+  if (/[\uD800-\uDFFF]/.test(label)) {
+    throw new Refusal('the label must be plain text that DIAdem 2026 can read, without a character such as an emoji');
+  }
+  return { ...base, instantMs, label };
 }
 
 function refusalMessage(error) {

@@ -6,7 +6,7 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { StubDriver } from '../src/agent-stub.mjs';
-import { readStationMarkers, RUN_FILE } from '../src/convert.mjs';
+import { readStationMarkers, RUN_FILE, STATION_MARKERS_FILE } from '../src/convert.mjs';
 import { placeholderPng } from '../src/synthetic-run.mjs';
 import { readTdms } from '../src/tdms-reader.mjs';
 import { agentFixture, treeDigest } from './helpers/agent-fixture.mjs';
@@ -15,6 +15,7 @@ const TOOL = fileURLToPath(new URL('../tools/station-marker.mjs', import.meta.ur
 const TOOLS = dirname(TOOL);
 const SCRIPT = fileURLToPath(new URL('./review-steps.wsf', import.meta.url));
 const EMOJI = '\u{1F600}';
+const UNREADABLE = 'must be plain text that DIAdem 2026 can read, without a character such as an emoji';
 const hex = (text) => Array.from({ length: text.length },
   (_, i) => text.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0')).join('');
 const unhex = (text) => String.fromCharCode(...(text.match(/.{4}/g) ?? []).map((unit) => Number.parseInt(unit, 16)));
@@ -46,7 +47,7 @@ test('T-023 P4: tools/station-marker.mjs saves a station marker beside the run a
   const before = await treeDigest(run.runDir);
   const result = join(parent, 'result.txt');
   const common = ['--run-folder', run.runDir, '--station-root', args.stationRoot, '--result', result];
-  const label = EMOJI.repeat(80);
+  const label = '\u2713'.repeat(80);
 
   let child = tool(['add', '--instant-ns=-5000000', `--label-hex=${hex(label)}`, ...common]);
   assert.equal(child.status, 0, child.stderr);
@@ -59,8 +60,11 @@ test('T-023 P4: tools/station-marker.mjs saves a station marker beside the run a
   assert.deepEqual((await tdmsMarkers(stationRunDir)).filter((m) => m.kind === 'station-marker'),
     [{ id: added.id, kind: 'station-marker', label, instantS: -0.005 }]);
 
+  const sidecar = await readFile(join(stationRunDir, STATION_MARKERS_FILE));
   for (const [argv, pattern] of [
     [['add', '--instant-ns=0', `--label-hex=${hex(`x${label}`)}`], /at most 80 characters.*Nothing was saved\.$/],
+    [['add', '--instant-ns=0', `--label-hex=${hex(`a${EMOJI}`)}`], new RegExp(`^The station marker was refused: the label ${UNREADABLE}\\. Nothing was saved\\.$`)],
+    [['add', '--instant-ns=0', '--label-hex=D83D'], new RegExp(`^The station marker was refused: the label ${UNREADABLE}\\. Nothing was saved\\.$`)],
     [['add', '--instant-ns=0', '--label-hex=00e'], /--label-hex must be UTF-16 code units of four hex digits each\. Nothing was saved\.$/],
     [['add', '--instant-ns=86400000000001'], /within a day of the run's first frame\. Nothing was saved\.$/],
     [['add', '--instant-ns=1.5'], /give --instant-ns as whole nanoseconds\. Nothing was saved\.$/],
@@ -76,7 +80,7 @@ test('T-023 P4: tools/station-marker.mjs saves a station marker beside the run a
     assert.equal(refused.id, '');
     assert.match(refused.message, pattern);
   }
-  assert.equal((await readStationMarkers(stationRunDir)).length, 1, 'a refused step saves nothing');
+  assert.deepEqual(await readFile(join(stationRunDir, STATION_MARKERS_FILE)), sidecar, 'a refused step leaves the sidecar unchanged');
 
   child = tool(['remove', `--id-hex=${hex(added.id)}`, ...common]);
   assert.equal(child.status, 0, child.stderr);
@@ -140,7 +144,8 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
 }, async (t) => {
   const parent = await mkdtemp(join(tmpdir(), 'drs-review-steps-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
-  // DIAdem cannot read a label with a character outside the Basic Multilingual Plane, so its remove entry says so.
+  // DIAdem cannot read a label with a character outside the Basic Multilingual Plane, so its remove entry says so. Such a
+  // label is refused when added through the review, but a sidecar can already hold one.
   const stationLabel = `Estaci\u00f3n \u2713 ${EMOJI}`;
   const readableLabel = `Estaci\u00f3n \u2713`;
   const removeText = {
@@ -272,8 +277,9 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   const reopened = 'undo;node;open';
   const addedLabel = `a\u00f1adido \u2713`;
   p4(select('marker-add', [hex(addedLabel)]), { log: `defaults:;${reopened}`, note: ['Station marker added at the cursor.'] });
-  p4(['add', hex(EMOJI.repeat(80))], { value: /^s-[0-9a-f-]{36}$/, log: reopened, note: ['Station marker added at the cursor.'] });
-  p4(['add', hex(`x${EMOJI.repeat(80)}`)], { error: /^A station marker label has at most 80 characters; nothing was saved\.$/ });
+  p4(['add', hex('\u2713'.repeat(80))], { value: /^s-[0-9a-f-]{36}$/, log: reopened, note: ['Station marker added at the cursor.'] });
+  p4(['add', hex(`x${'\u2713'.repeat(80)}`)], { error: /^A station marker label has at most 80 characters; nothing was saved\.$/ });
+  p4(['add', hex(`a${EMOJI}`)], { error: new RegExp(`^A station marker label ${UNREADABLE}; nothing was saved\\.$`) });
   p4(['group', 'add'], {});
   p4(['add', hex('late')], { error: /^The Data Portal changed since the review opened.*Nothing was saved\.$/ });
   p4(['group', 'remove'], {});

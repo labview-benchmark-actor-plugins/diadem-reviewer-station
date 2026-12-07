@@ -275,8 +275,8 @@ Sub DrsBuildReview(tdms)
 End Sub
 
 ' E3: the written frames' Interval_s in 40 classes of a tenth of the run's median, so twice the median, the gap
-' threshold, is a class edge. Binned here: ChnHistogram needs the global class settings. Every gap is a cursor stop
-' through Previous gap / Next gap on the review sheet.
+' threshold, is a class edge. Binned here, with an overflow class, not by ChnHistogram (ADR-0010). Every gap is a
+' cursor stop through Previous gap / Next gap on the review sheet.
 Sub DrsBuildTiming(groups)
   Dim frames, written, intervals, gaps, median, width, counts(40), n, unwritten, slow, overflow, i, v, k
   Dim group, centres, totals, edge, level, sheet, chartArea, textArea, chart, curve, text, top
@@ -825,6 +825,8 @@ Function DrsAddStationMarker(label)
   Dim sheet, x
   Set sheet = DrsActiveReview()
   Call DrsRequire(VarType(label) = vbString, "Give the station marker label as text.")
+  Call DrsRequire(DrsReadableText(label), "A station marker label must be plain text that DIAdem 2026 can read, " & _
+    "without a character such as an emoji; nothing was saved.")
   Call DrsRequire(DrsCodePoints(label) <= 80, "A station marker label has at most 80 characters; nothing was saved.")
   x = sheet.Cursor.X1
   Call DrsRequire(x >= -86400 And x <= 86400, "A station marker must be within a day of the run's first frame; nothing was saved.")
@@ -917,6 +919,18 @@ Function DrsHex(text)
   DrsHex = ""
   For i = 1 To Len(text)
     DrsHex = DrsHex & Right("000" & Hex(AscW(Mid(text, i, 1)) And &HFFFF&), 4)
+  Next
+End Function
+
+' DIAdem 2026 does not read back a text value with a character outside the Basic Multilingual Plane (#55).
+Function DrsReadableText(text)
+  Dim i
+  DrsReadableText = True
+  For i = 1 To Len(text)
+    If (AscW(Mid(text, i, 1)) And &HF800&) = &HD800& Then
+      DrsReadableText = False
+      Exit Function
+    End If
   Next
 End Function
 
