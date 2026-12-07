@@ -54,6 +54,20 @@ All notable changes to this repository are recorded here. The format follows
   moves, even back to the same instant, the step starts from the cursor, and a step's note is gone for good. The VISA
   step's duration is entered in milliseconds. Host-free regressions run
   `diadem/review.vbs` against DIAdem stand-ins and the agent stub's known answers; native acceptance remains #35's.
+- Reports from the DIAdem review (DRS-REQ-023, ADR-0019 decision 6, #55): **Report at cursor** (E5) and **Report clip
+  between two markers...** (P7) in the review's context menu, made by the new `diadem/report.vbs` (in the release
+  package, and required by the review launch's station check) as PDF files from
+  DIAdem REPORT under `<stationRoot>\run-<uuid>\reports\`. A page holds the frame and its picture, every curve's value
+  and the E1 trace at its instant, with missing pictures, unsampled curves and empty or absent traces stated. A clip
+  has one page per written frame between two markers, both included, at most 200 pages; the same marker twice, a
+  reversed pair, an unknown, empty or ambiguous (shared) marker id, no markers, no frame between them and a longer clip are refused with
+  `[DRS-REPORT:<code>]` before any page is made. Every line is on the page: a dense page uses smaller text and columns,
+  down to 1 % of the page height, and is refused (`report-too-dense`) if it still does not fit. Lines are in Courier
+  New on a landscape sheet, wrapped and cut by bounded character widths (0.6 em, 1.2 em for every UTF-16 code unit
+  from U+1100 up) so none passes its column, in work bounded by the column's rows whatever the text's length. The clip prompt takes a row as `#<row>` and anything else as an id. A report never replaces a file and never writes in the LBA run folder (the reports folder is checked again before each page's export, the publish and the removal of its unfinished file, which is appended to, published or removed only while it is still the file this report wrote, by its size and last-written time; a reports folder that cannot be created is refused as `report-target`)
+  or `run.tdms`. `DrsReportCursor`, `DrsReportClip` and `DrsReportClipByIds` return the path, pages and elapsed ms
+  for the E7 DIAdem driver. Host-free regressions run `diadem/report.vbs` against REPORT stand-ins
+  (`test/review-report.test.mjs`); native acceptance remains #35's.
 - A trace check before DIAdem (#73, DRS-REQ-024): `tools/check-traces.ps1`
   checks a run's DETT and NI I/O Trace files and their timing against the
   capture, with the trace reading that conversion uses, and prints one

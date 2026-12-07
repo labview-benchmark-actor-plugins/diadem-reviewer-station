@@ -360,7 +360,7 @@ function runScript(lines, env) {
 }
 
 const MENU = ['frame:first', 'frame:previous', 'frame:next', 'frame:last', 'marker:previous', 'marker:next',
-  'gap:previous', 'gap:next', 'dett:previous', 'dett:next', 'visa:previous', 'visa:next', 'marker-add'];
+  'gap:previous', 'gap:next', 'dett:previous', 'dett:next', 'visa:previous', 'visa:next', 'marker-add', 'report-cursor', 'report-clip'];
 
 test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and context menu agree with the agent stub', {
   skip: process.platform !== 'win32',

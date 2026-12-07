@@ -796,6 +796,11 @@ Function DrsActiveReview()
   Call DrsRequire(DrsIsReviewSheet(DrsActiveReview), "Activate the DRS Review sheet first.")
 End Function
 
+' The open review's run.tdms, Empty when DRS did not open it; for diadem/report.vbs.
+Function DrsReviewRunTdms()
+  DrsReviewRunTdms = DrsReviewTdms
+End Function
+
 ' P2: steps among the written frames; a tie of written packets is one frame, its last packet (ShownRow).
 Function DrsStepFrame(direction)
   Dim sheet, cols, times, packet, row, x
@@ -1185,7 +1190,8 @@ Function DrsMenuEntries(sheet)
     Array("Previous gap", "gap:previous"), Array("Next gap", "gap:next"), _
     Array("Previous DETT event of a type or VI...", "dett:previous"), Array("Next DETT event of a type or VI...", "dett:next"), _
     Array("Previous VISA call slower than...", "visa:previous"), Array("Next VISA call slower than...", "visa:next"), _
-    Array("Add station marker at cursor...", "marker-add"))
+    Array("Add station marker at cursor...", "marker-add"), Array("Report at cursor", "report-cursor"), _
+    Array("Report clip between two markers...", "report-clip"))
   Set cols = Data.Root.ChannelGroups("Markers").Channels
   Set times = cols("Time_s")
   x = sheet.Cursor.X1
@@ -1260,6 +1266,11 @@ Sub DrsReviewMenuRun(sheet, tag)
       Call DrsAddStationMarker(answer)
     Case "marker-remove"
       Call DrsRemoveStationMarker(arg)
+    ' E5 and P7 are in diadem/report.vbs, registered with this file.
+    Case "report-cursor"
+      Call DrsReportCursorCommand()
+    Case "report-clip"
+      Call DrsReportClipCommand(sheet)
   End Select
 End Sub
 

@@ -25,6 +25,7 @@ FILES = (
     "diadem-support.schema.json",
     "diadem/agent-bridge.vbs",
     "diadem/launch.vbs",
+    "diadem/report.vbs",
     "diadem/requirements.vbs",
     "diadem/review.vbs",
     "diadem/time-steps.vbs",

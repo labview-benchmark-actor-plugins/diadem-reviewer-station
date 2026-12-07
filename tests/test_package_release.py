@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -147,6 +148,16 @@ class PackageReleaseTest(unittest.TestCase):
                         return_value=subprocess.CompletedProcess([], 2, "", "Usage: node tools/native-evidence-gate.mjs")):
             with self.assertRaisesRegex(ValueError, "evidence: Usage: node tools/native-evidence-gate.mjs$"):
                 require_native_evidence(commit)
+
+    def test_every_script_launch_vbs_loads_is_released_and_preflighted(self) -> None:
+        launch = (REPO / "diadem" / "launch.vbs").read_text(encoding="utf-8")
+        loaded = set(re.findall(r'BuildPath\(folder, "([^"]+\.vbs)"\)', launch))
+        self.assertLessEqual({"review.vbs", "report.vbs", "requirements.vbs"}, loaded)
+        self.assertEqual({f"diadem/{name}" for name in loaded} - set(FILES), set())
+        entry = (REPO / "tools" / "drs-entry.ps1").read_text(encoding="utf-8")
+        preflight = entry[entry.index("function Get-DrsLaunchScript"):]
+        preflight = preflight[:preflight.index("\n}\n") if "\n}\n" in preflight else preflight.index("\r\n}\r\n")]
+        self.assertEqual({name for name in loaded if f"'{name}'" not in preflight}, set())
 
 
 if __name__ == "__main__":
