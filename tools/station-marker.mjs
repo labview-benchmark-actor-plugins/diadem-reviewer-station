@@ -19,10 +19,12 @@
 // (ADR-0008 decision 3), and run.tdms as it was: the step reports not-converted and says so.
 //
 // The sidecar's lock is held through the conversion and the publishing of run.tdms, so a step that started later
-// waits (up to TOOL_LOCK_TIMEOUT_MS) and its marker set is the one published. --result is checked before any edit:
-// outside the run folder once links on its path are resolved, and not itself a link or anything but a file. It is
-// written as a new file renamed over that name, so a link put there meanwhile is replaced, never followed. A refused
-// --result exits 2 with the reason on stderr and writes nothing.
+// waits (up to TOOL_LOCK_TIMEOUT_MS) and its marker set is the one published. --result is checked before any edit or
+// lock, and again before it is written: outside the run folder, outside any other LBA run (a captures\run-* folder, or
+// a folder at or above it that holds an LBA run marker, as checkStationRoot finds one) and outside the station root,
+// which holds each run's station markers, both as given and once links on its path are resolved; and not itself a link
+// or anything but a file. It is written as a new file renamed over that name, so a link put there meanwhile is
+// replaced, never followed. A refused --result exits 2 with the reason on stderr and writes nothing.
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -31,7 +33,9 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { validInstant } from '../src/agent-contract.mjs';
-import { addStationMarker, ConvertRefusal, convertRun, isWithin, realpathOfExisting, removeStationMarker } from '../src/convert.mjs';
+import {
+  addStationMarker, ConvertRefusal, convertRun, enclosingLbaRun, insideCapturesRun, isWithin, realpathOfExisting, removeStationMarker,
+} from '../src/convert.mjs';
 import { parseUtcOffset } from '../src/text-exports.mjs';
 
 const OPTIONS = {
@@ -134,8 +138,8 @@ export async function stationMarkerStep(args, { convertFs, markerFs, lockTimeout
 
 /**
  * Where the result is written, checked before any edit: { path, folder } with the folder's links resolved, or
- * { refusal } when --result is missing, in the run folder (as given or once links are resolved), in a folder that
- * does not exist, or names a link or anything but a regular file.
+ * { refusal } when --result is missing, in the run folder, in any other LBA run or in the station root (each as given
+ * or once links are resolved), in a folder that does not exist, or names a link or anything but a regular file.
  */
 export async function resultTarget(args) {
   const { values } = parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: false });
@@ -152,6 +156,21 @@ export async function resultTarget(args) {
   }
   const path = join(folder, basename(given));
   if (runFolder !== null && isWithin(path, await realpathOfExisting(runFolder))) return inRun;
+  // Any other run is LBA's too: found as checkStationRoot finds one, failing closed on a folder it cannot read.
+  for (const candidate of new Set([given, path])) {
+    if (insideCapturesRun(candidate)) return { refusal: `Give --result outside any LBA run folder (${candidate} is in a captures\\run-* folder)` };
+  }
+  for (const dir of new Set([dirname(given), folder])) {
+    const run = await enclosingLbaRun(dir);
+    if (run !== null) return { refusal: `Give --result outside any LBA run folder (${run.dir} holds ${run.marker})` };
+  }
+  const stationRoot = typeof values['station-root'] === 'string' && values['station-root'] !== '' ? resolve(values['station-root']) : null;
+  if (stationRoot !== null) {
+    const roots = [stationRoot, await realpathOfExisting(stationRoot)];
+    if ([given, path].some((candidate) => roots.some((root) => isWithin(candidate, root)))) {
+      return { refusal: 'Give --result outside the station root, which holds the station markers of each run' };
+    }
+  }
   const leaf = await lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
   if (leaf !== null && !leaf.isFile()) return { refusal: 'Give --result as a new or regular file, not a link or a folder' };
   return { path, folder };

@@ -293,7 +293,7 @@ Class TPoints
 End Class
 
 Dim Data, View, eRefTypeNameName, DataTypeChnFloat64, fso, librarySource, libraryFile, testLog, answers, nodeFails
-Dim undoFailure, reviewSheet, reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks, sequence, answerIndex, failure
+Dim closeFailure, reviewSheet, reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks, sequence, answerIndex, failure
 Dim added, displaced, originalValue
 eRefTypeNameName = 3
 DataTypeChnFloat64 = 8
@@ -304,12 +304,12 @@ libraryFile.Close
 ' Keep every step, caption, menu and station marker procedure real; record the review's close, Node.js run and
 ' reopen around them. Node.js runs for real.
 Dim seam
-For Each seam In Array("Sub DrsOpenReview(tdms)", "Function DrsUndoOpen(groupCount, rootValues, callbacks)", "Function DrsRunNode(command)", _
+For Each seam In Array("Sub DrsOpenReview(tdms)", "Function DrsCloseReview(groupCount, rootValues, callbacks)", "Function DrsRunNode(command)", _
                        "  DrsRunNode = CreateObject(")
   If UBound(Split(librarySource, seam)) <> 1 Then Err.Raise 1515, "Test", "Expected one " & seam & " in review.vbs."
 Next
 librarySource = Replace(librarySource, "Sub DrsOpenReview(tdms)", "Sub DrsOpenReviewUnderTest(tdms)")
-librarySource = Replace(librarySource, "Function DrsUndoOpen(groupCount, rootValues, callbacks)", "Function DrsUndoOpenUnderTest(groupCount, rootValues, callbacks)")
+librarySource = Replace(librarySource, "Function DrsCloseReview(groupCount, rootValues, callbacks)", "Function DrsCloseReviewUnderTest(groupCount, rootValues, callbacks)")
 librarySource = Replace(librarySource, "Function DrsRunNode(command)", "Function DrsRunNodeUnderTest(command)")
 librarySource = Replace(librarySource, "  DrsRunNode = CreateObject(", "  DrsRunNodeUnderTest = CreateObject(")
 ExecuteGlobal librarySource
@@ -319,10 +319,10 @@ Sub Note(entry)
   testLog = testLog & entry
 End Sub
 
-Function DrsUndoOpen(groupCount, rootValues, callbacks)
-  Call Note("undo")
+Function DrsCloseReview(groupCount, rootValues, callbacks)
+  Call Note("close")
   If Not IsArray(callbacks) Or Not IsObject(rootValues) Or groupCount <> reviewGroupCount Then Err.Raise 1515, "Test", "The review's open state was not kept."
-  DrsUndoOpen = undoFailure
+  DrsCloseReview = closeFailure
 End Function
 
 Function DrsRunNode(command)
@@ -488,7 +488,8 @@ Sub OpenTestReview(fields)
   reviewGroupCount = 1
   Set reviewRoot = CreateObject("Scripting.Dictionary")
   reviewCallbacks = Array("", "", "")
-  undoFailure = ""
+  View.Events.OnCursorChanged = ""
+  closeFailure = ""
   nodeFails = False
   reviewSheet.Cursor.X1 = 0
   Call DrsReviewOpened(reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks)
@@ -593,8 +594,11 @@ Sub Run(fields)
       End Select
     Case "nodefail"
       nodeFails = (fields(2) = "on")
-    Case "undofail"
-      undoFailure = "[1520] Callback restoration refused (test)."
+    Case "closefail"
+      closeFailure = "[1520] Callback removal refused (test)."
+    Case "callback"
+      ' Another script's user command of the same name as DRS's on the cursor event.
+      If fields(2) = "twice" Then View.Events.OnCursorChanged = "DrsCursorChanged; DrsCursorChanged" Else View.Events.OnCursorChanged = ""
     Case Else
       Err.Raise 1515, "Test", "Unknown operation " & fields(1)
   End Select

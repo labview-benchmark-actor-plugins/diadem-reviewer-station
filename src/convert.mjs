@@ -112,7 +112,8 @@ export async function realpathOfExisting(path) {
   }
 }
 
-function insideCapturesRun(path) {
+/** True when `path` has a `captures/run-*` folder on it (ADR-0002), where LBA keeps its runs. */
+export function insideCapturesRun(path) {
   const parts = path.split(/[\\/]+/).filter(Boolean);
   for (let i = 0; i + 1 < parts.length; i += 1) {
     if (/^captures$/i.test(parts[i]) && /^run-/i.test(parts[i + 1])) return true;
@@ -141,7 +142,7 @@ async function lbaRunMarker(dir) {
 }
 
 /** The nearest folder at or above `path` that holds a run marker, or null. Fails closed on an unreadable folder. */
-async function enclosingLbaRun(path) {
+export async function enclosingLbaRun(path) {
   for (let dir = path; ; dir = dirname(dir)) {
     const marker = await lbaRunMarker(dir);
     if (marker !== null) return { dir, marker };

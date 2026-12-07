@@ -86,7 +86,7 @@ Sub DrsOpenReview(tdms)
   For i = 1 To props.Count
     rootValues(props(i).Name) = props(i).Value
   Next
-  callbacks = Array(View.Events.OnCursorChanged, View.Events.OnShowingContextMenu, View.Events.OnContextMenuPointSelected)
+  callbacks = DrsEventLists()
   DrsReviewTdms = Empty
   DrsStepKey = Empty
   DrsReviewNoteX = Empty
@@ -190,10 +190,23 @@ Sub DrsRecordRollbackError(ByRef failures, number, description)
   Err.Clear
 End Sub
 
-' Restore callbacks (cursor, context menu shown, context menu point chosen) before removing this run's additions and
-' restoring overwritten root values.
+' The review's user commands on VIEW's events: cursor, context menu shown, context menu point chosen.
+Function DrsReviewEvents()
+  DrsReviewEvents = Array(Array("View.Events.OnCursorChanged", "DrsCursorChanged"), _
+    Array("View.Events.OnShowingContextMenu", "DrsReviewMenuShowing"), _
+    Array("View.Events.OnContextMenuPointSelected", "DrsReviewMenuSelected"))
+End Function
+
+' The user command lists of those events, in the same order.
+Function DrsEventLists()
+  DrsEventLists = Array(View.Events.OnCursorChanged, View.Events.OnShowingContextMenu, View.Events.OnContextMenuPointSelected)
+End Function
+
+' A failed open only, when nothing else can have changed the callbacks meanwhile: restore them (cursor, context menu
+' shown, context menu point chosen) as they were before removing this run's additions and restoring overwritten root
+' values.
 Function DrsUndoOpen(groupCount, rootValues, callbacks)
-  Dim groups, props, i, key, value, original, failures, sheetName
+  Dim failures
   failures = ""
   On Error Resume Next
   If View.Events.OnCursorChanged <> callbacks(0) Then View.Events.OnCursorChanged = callbacks(0)
@@ -202,6 +215,88 @@ Function DrsUndoOpen(groupCount, rootValues, callbacks)
   Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
   If View.Events.OnContextMenuPointSelected <> callbacks(2) Then View.Events.OnContextMenuPointSelected = callbacks(2)
   Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
+  On Error GoTo 0
+  Call DrsRemoveReview(groupCount, rootValues, failures)
+  DrsUndoOpen = Trim(failures)
+End Function
+
+' Closes an open review, as a station marker edit does before it opens the run again (P4). Another script may have
+' added user commands to VIEW's events since the review opened, so only those DRS added then (absent from the
+' snapshot `callbacks`) are removed, by name, and every other entry stays, in order; DrsCallbackRefusal checked first
+' that each is there at most once. Then the review's sheets, groups and root values go as in a rollback.
+Function DrsCloseReview(groupCount, rootValues, callbacks)
+  Dim failures, events, i, owned, count
+  failures = ""
+  events = DrsReviewEvents()
+  For i = 0 To UBound(events)
+    ' Counted before any test: under On Error Resume Next an error in an If condition runs its Then branch.
+    owned = False
+    count = DrsEventCommandCount(i, events(i)(1), failures)
+    On Error Resume Next
+    owned = (DrsCountUserCommand(callbacks(i), events(i)(1)) = 0)
+    Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
+    On Error GoTo 0
+    If owned And count = 1 Then
+      On Error Resume Next
+      Call RemoveUserCommandFromEvent(events(i)(0), events(i)(1))
+      Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
+      On Error GoTo 0
+      count = DrsEventCommandCount(i, events(i)(1), failures)
+      If count > 0 Then failures = failures & " " & events(i)(0) & " still lists " & events(i)(1) & "."
+    ElseIf owned And count > 1 Then
+      failures = failures & " " & events(i)(0) & " lists " & events(i)(1) & " more than once."
+    End If
+  Next
+  Call DrsRemoveReview(groupCount, rootValues, failures)
+  DrsCloseReview = Trim(failures)
+End Function
+
+' How often event i's user command list holds command now; -1, with the error added to failures, when unreadable.
+Function DrsEventCommandCount(i, command, ByRef failures)
+  Dim lists, count
+  count = -1
+  On Error Resume Next
+  lists = DrsEventLists()
+  If Err.Number = 0 Then count = DrsCountUserCommand(lists(i), command)
+  If Err.Number <> 0 Then count = -1
+  Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
+  On Error GoTo 0
+  DrsEventCommandCount = count
+End Function
+
+' Empty when DrsCloseReview can tell each user command DRS added to VIEW's events when the review opened, else the
+' reason: a second entry of that name, which another script added, or lists DRS cannot read.
+Function DrsCallbackRefusal(callbacks)
+  Dim events, lists, i, failed
+  DrsCallbackRefusal = ""
+  events = DrsReviewEvents()
+  failed = True
+  On Error Resume Next
+  lists = DrsEventLists()
+  If Err.Number = 0 Then failed = Not IsArray(callbacks)
+  Err.Clear
+  On Error GoTo 0
+  If failed Then
+    DrsCallbackRefusal = "DRS cannot read the user commands on VIEW's events, so it cannot prove that reopening the run " & _
+      "removes only its own. Open the run again with tools\open-review.ps1. Nothing was saved."
+    Exit Function
+  End If
+  For i = 0 To UBound(events)
+    If DrsCountUserCommand(callbacks(i), events(i)(1)) = 0 Then
+      If DrsCountUserCommand(lists(i), events(i)(1)) > 1 Then
+        DrsCallbackRefusal = events(i)(0) & " lists " & events(i)(1) & " more than once, so DRS cannot tell its own entry " & _
+          "from one another script added. Saving a station marker reopens the run, and DRS removes only its own user " & _
+          "commands: remove the other entry, then try again. Nothing was saved."
+        Exit Function
+      End If
+    End If
+  Next
+End Function
+
+' This run's sheets, groups and root properties, and overwritten root values restored; errors add to failures.
+Sub DrsRemoveReview(groupCount, rootValues, ByRef failures)
+  Dim groups, props, i, key, value, original, sheetName
+  On Error Resume Next
   For Each sheetName In Array("DRS Review", "DRS Frame timing")
     If View.Sheets.Exists(sheetName) Then Call View.Sheets.Remove(sheetName)
     Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
@@ -228,8 +323,7 @@ Function DrsUndoOpen(groupCount, rootValues, callbacks)
     End If
     Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
   Next
-  DrsUndoOpen = Trim(failures)
-End Function
+End Sub
 
 Sub DrsBuildReview(tdms)
   Dim groups, sheet, resources, disk, gpu, dett, visa, markers, picture, caption, table
@@ -441,11 +535,16 @@ End Function
 
 ' NI does not document the list separator, so match the whole command name between non-identifier characters.
 Function DrsHasUserCommand(callbacks, command)
+  DrsHasUserCommand = DrsCountUserCommand(callbacks, command) > 0
+End Function
+
+Function DrsCountUserCommand(callbacks, command)
   Dim pattern
   Set pattern = New RegExp
-  pattern.Pattern = "(^|[^A-Za-z0-9_])" & command & "($|[^A-Za-z0-9_])"
+  pattern.Pattern = "(^|[^A-Za-z0-9_])" & command & "(?=$|[^A-Za-z0-9_])"
   pattern.IgnoreCase = True
-  DrsHasUserCommand = pattern.Test("" & callbacks)
+  pattern.Global = True
+  DrsCountUserCommand = pattern.Execute("" & callbacks).Count
 End Function
 
 Sub DrsZoomAll(leftX, rightX)
@@ -496,6 +595,13 @@ Sub DrsCursorChanged(cursor)
       DrsStepX = Empty
     End If
   End If
+  ' So is a note: once the cursor leaves its instant it is gone, and does not come back with the cursor.
+  If Not IsEmpty(DrsReviewNoteX) Then
+    If cursor.X1 <> DrsReviewNoteX Then
+      DrsReviewNote = Empty
+      DrsReviewNoteX = Empty
+    End If
+  End If
   Set cols = Data.Root.ChannelGroups("Frames").Channels
   Set times = cols("Time_s")
   Set picture = sheet.Areas("Frame").DisplayObj
@@ -538,9 +644,7 @@ Sub DrsCursorChanged(cursor)
            ", " & Round((times.Values(written) - x) * 1000, 3) & " ms from cursor"
   End If
   info = info & DrsTraceText(cols, times, row)
-  If Not IsEmpty(DrsReviewNoteX) Then
-    If x = DrsReviewNoteX Then info = info & vbCrLf & DrsReviewNote
-  End If
+  If Not IsEmpty(DrsReviewNoteX) Then info = info & vbCrLf & DrsReviewNote
   If picture.FileName <> image Then picture.FileName = image
   caption.Text = info
   sheet.Areas("Frame details").TagTemporary = x
@@ -766,7 +870,7 @@ Function DrsStepTo(sheet, key, row, times, what)
   DrsStepTo = row
 End Function
 
-' The note stays in the caption until the cursor moves.
+' The note stays in the caption until the cursor moves; DrsCursorChanged then clears it.
 Sub DrsShowNote(sheet, note)
   DrsReviewNote = note
   DrsReviewNoteX = sheet.Cursor.X1
@@ -937,7 +1041,7 @@ End Function
 ' so the review closes first, then opens the converted run at the same cursor. It closes only while the Data Portal
 ' and root properties hold just this review, so no data of the operator's is removed.
 Function DrsEditStationMarkers(x, args, done)
-  Dim fso, tdms, stationRunDir, runFolder, result, command, code, outcome, failures, message, sheet, shape, offset
+  Dim fso, tdms, stationRunDir, runFolder, result, command, code, outcome, failures, message, sheet, shape, offset, refusal
   Call DrsRequire(Not IsEmpty(DrsReviewTdms), "This review was not opened by DRS. Open the run with tools\open-review.ps1.")
   Call DrsRequire(Len("" & DrsReviewTools) > 0, "Station markers need the station's tools folder. Open the run with tools\open-review.ps1.")
   shape = DrsPortalShape()
@@ -948,6 +1052,8 @@ Function DrsEditStationMarkers(x, args, done)
   Call DrsRequire(DrsSamePortal(shape, DrsReviewShape), "The Data Portal changed since the review opened: a group, a channel " & _
     "(its name, length or data type) or a root property (its name or value). Saving a station marker reopens the run, and " & _
     "DRS will not remove your data: keep it elsewhere, then open the run again with tools\open-review.ps1. Nothing was saved.")
+  refusal = DrsCallbackRefusal(DrsReviewCallbacks)
+  Call DrsRequire(Len(refusal) = 0, refusal)
   Set fso = CreateObject("Scripting.FileSystemObject")
   tdms = DrsReviewTdms
   stationRunDir = fso.GetParentFolderName(tdms)
@@ -966,7 +1072,7 @@ Function DrsEditStationMarkers(x, args, done)
   command = """node"" " & DrsArg(fso.BuildPath(DrsReviewTools, "station-marker.mjs")) & " " & args & offset & _
     " --run-folder " & DrsArg(runFolder) & " --station-root " & DrsArg(fso.GetParentFolderName(stationRunDir)) & _
     " --result " & DrsArg(result)
-  failures = DrsUndoOpen(DrsReviewGroupCount, DrsReviewRootValues, DrsReviewCallbacks)
+  failures = DrsCloseReview(DrsReviewGroupCount, DrsReviewRootValues, DrsReviewCallbacks)
   DrsReviewTdms = Empty
   Call DrsRequire(Len(failures) = 0, "The review could not be closed to save the station marker; nothing was saved. " & _
     "Close DIAdem without saving and open the run again. " & failures)

@@ -60,7 +60,12 @@ a list of start and end positions
    edit, with `--utc-offset` set to the operator's offset that `run.tdms`
    records when its conversion used one (ADR-0005). If that conversion is
    refused, the edit stays in the sidecar for the run's next conversion, the
-   step reports `not-converted`, and `run.tdms` is unchanged.
+   step reports `not-converted`, and `run.tdms` is unchanged. Before the step,
+   the review closes, removing only the user commands it added to VIEW's
+   events, by name, so another script's stay in order; it refuses the edit
+   when it cannot tell its own entry. Only a failed open restores those events
+   as they were. The step's result file must lie outside every LBA run and the
+   station root.
 4. **Events.** The layout script offers searches over the shared time base:
    markers by kind or label text, and windows around a marker in which DETT
    events, VISA calls or curves meet a condition. Results become status

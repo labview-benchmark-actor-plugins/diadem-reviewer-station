@@ -25,12 +25,14 @@ All notable changes to this repository are recorded here. The format follows
   marker, the Data Portal's groups, channels (name, length and data type) and root properties (name and value) must be
   as the review opened them, else nothing is saved or removed. `tools/station-marker.mjs` keeps the sidecar's lock
   until it has published `run.tdms`, so the later of two steps' marker sets is published, and refuses before any edit
-  a `--result` that is a link or a folder, or lies in the run folder once links are resolved; it writes the result as
-  a new file renamed into place. It converts a run whose conversion used the operator's UTC offset again with the
+  a `--result` that is a link or a folder, or lies in the run folder, in any other LBA run or in the station root,
+  as given or once links are resolved; it writes the result as a new file renamed into place. The review closes for a
+  station marker by removing only the user commands it added to VIEW's events, by name, so another script's stay in
+  order, and refuses the edit when it cannot tell its own; only a failed open restores the events as they were. It converts a run whose conversion used the operator's UTC offset again with the
   offset `run.tdms` records, which the review passes as `--utc-offset`; when the conversion is still refused, it
   reports `not-converted`: `run.tdms` was not updated and the change is kept for the run's next conversion. A repeated
   step visits rows at one instant in row order only while the cursor stays where the step left it; after the cursor
-  moves, even back to the same instant, the step starts from the cursor. Host-free regressions run
+  moves, even back to the same instant, the step starts from the cursor, and a step's note is gone for good. Host-free regressions run
   `diadem/review.vbs` against DIAdem stand-ins and the agent stub's known answers; native acceptance remains #35's.
 - A trace check before DIAdem (#73, DRS-REQ-024): `tools/check-traces.ps1`
   checks a run's DETT and NI I/O Trace files and their timing against the

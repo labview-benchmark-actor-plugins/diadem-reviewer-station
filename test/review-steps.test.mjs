@@ -156,6 +156,46 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result that is a link or le
   assert.deepEqual((await readdir(parent)).filter((name) => name.endsWith('.tmp')), [], 'no temporary result is left');
 });
 
+test('T-023 P4: tools/station-marker.mjs refuses a --result in any other LBA run or the station root, before any edit', async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-station-marker-other-run-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const stationRunDir = join(args.stationRoot, basename(run.runDir));
+  const sibling = await writeSyntheticRun(parent);
+  const siblingCapture = join(sibling.runDir, 'capture.json');
+  await mkdir(join(sibling.runDir, 'sub'));
+  // A run outside LBA's captures\run-* layout is found by the marker files it holds.
+  const copied = join(parent, 'copied run');
+  await mkdir(join(copied, 'sub'), { recursive: true });
+  await writeFile(join(copied, 'capture.json'), await readFile(siblingCapture));
+  await mkdir(join(parent, 'ordinary'));
+  const add = (label, result) => tool(['add', '--instant-ns=0', `--label-hex=${hex(label)}`, '--run-folder', run.runDir,
+    '--station-root', args.stationRoot, '--result', result]);
+  const before = await treeDigest(parent);
+  const inCaptures = /^Give --result outside any LBA run folder \(.* is in a captures\\run-\* folder\); nothing was saved\.$/m;
+  for (const [label, result, message, where] of [
+    ['kept out', siblingCapture, inCaptures, "a sibling run's capture.json"],
+    ['kept out', join(sibling.runDir, 'sub', 'result.txt'), inCaptures, "a sibling run's sub-folder"],
+    ['kept out', join(copied, 'sub', 'result.txt'),
+      /^Give --result outside any LBA run folder \(.*copied run holds capture\.json\); nothing was saved\.$/m, "a copied run's sub-folder"],
+    ['kept out', join(args.stationRoot, 'result.txt'),
+      /^Give --result outside the station root, which holds the station markers of each run; nothing was saved\.$/m, 'the station root'],
+    [`a${EMOJI}`, siblingCapture, inCaptures, 'a refused marker with a result in a sibling run'],
+  ]) {
+    const child = add(label, result);
+    assert.equal(child.status, 2, where);
+    assert.match(child.stderr, message, where);
+    assert.deepEqual(await treeDigest(parent), before, `${where}: nothing is written anywhere`);
+  }
+  assert.equal(await readStationMarkers(stationRunDir), null, 'no marker was added');
+
+  const ordinary = join(parent, 'ordinary', 'result.txt');
+  const child = add('allowed', ordinary);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal((await readResult(ordinary)).status, 'ok', 'a result in a folder outside any run is written');
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label), ['allowed']);
+});
+
 test('T-023 P4: a station marker step keeps the sidecar lock until its run.tdms is published, so a later step\'s set wins', async (t) => {
   const parent = await mkdtemp(join(tmpdir(), 'drs-station-marker-lock-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
@@ -395,8 +435,11 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   assert.deepEqual([await marker('next'), await marker('next'), await marker('next')], [2, 3, 4], 'tied rows in row order');
   await set(0.15);
   assert.deepEqual([await marker('next'), await marker('next')], [2, 3]);
-  await set(0.5);
-  await set(0.2);
+  // A note goes once the cursor leaves its instant, and does not come back with the cursor.
+  for (const x of [0.5, 0.2]) {
+    await set(x);
+    ops.at(-1).absent = ['Stepped to the'];
+  }
   assert.equal(await marker('next'), 5, 'moved away and back: the first marker after 0.2 s, not row 4');
   await marker('previous');
   await set(0.5);
@@ -437,14 +480,14 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   await set(0.25);
   const kept = at();
   const p4 = (line, expected) => ops.push({ line: ['X', ...line], instantS: kept.instantS, value: '', log: '', ...expected });
-  const reopened = 'undo;node;open';
+  const reopened = 'close;node;open';
   const addedLabel = `a\u00f1adido \u2713`;
   p4(select('marker-add', [hex(addedLabel)]), { log: `defaults:;${reopened}`, note: ['Station marker added at the cursor.'] });
   p4(['add', hex('\u2713'.repeat(80))], { value: /^s-[0-9a-f-]{36}$/, log: reopened, note: ['Station marker added at the cursor.'] });
   p4(['add', hex(`x${'\u2713'.repeat(80)}`)], { error: /^A station marker label has at most 80 characters; nothing was saved\.$/ });
   p4(['add', hex(`a${EMOJI}`)], { error: exactly(REVIEW_UNREADABLE) });
   // The review closes only while the Data Portal holds just what it opened: a change that keeps every count is refused too,
-  // before the review closes (no undo), so nothing is deleted.
+  // before the review closes (no close), so nothing is deleted.
   const portalChanged = /^The Data Portal changed since the review opened.*Nothing was saved\.$/;
   for (const [what, change, restore] of [['group', 'add', 'remove'], ['channel', 'replace', 'restore'], ['property', 'edit', 'unedit'],
     ['property', 'swap', 'unswap']]) {
@@ -455,6 +498,10 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   p4(['property', 'unreadable'], {});
   p4(['add', hex('late')], { error: /^DRS cannot read every name and root property value in the Data Portal.*Nothing was saved\.$/ });
   p4(['property', 'readable'], {});
+  // The review closes removing only its own user commands, by name: one it cannot tell from another script's is refused.
+  p4(['callback', 'twice'], {});
+  p4(['add', hex('late')], { error: /^View\.Events\.OnCursorChanged lists DrsCursorChanged more than once, .*Nothing was saved\.$/ });
+  p4(['callback', 'clear'], {});
   p4(select('marker-remove:s-fixture-station'), { log: reopened, note: ['Station marker removed.'] });
   p4(['remove', hex('s-fixture-station')], {
     error: /^That station marker is no longer in the station's markers; nothing was removed\.$/, log: reopened });
@@ -463,10 +510,10 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   p4(['add', hex('unsaved')], {
     error: /gave no result \(exit code -1\)\. Node\.js could not be started from DIAdem: Permission denied \(test\)\./, log: reopened });
   p4(['nodefail', 'off'], {});
-  p4(['undofail'], {});
+  p4(['closefail'], {});
   p4(['add', hex('unsaved')], {
-    error: /^The review could not be closed to save the station marker; nothing was saved\..*Callback restoration refused \(test\)\.$/,
-    log: 'undo' });
+    error: /^The review could not be closed to save the station marker; nothing was saved\..*Callback removal refused \(test\)\.$/,
+    log: 'close' });
   p4(['add', hex('unsaved')], { error: /^This review was not opened by DRS\./ });
 
   // The review refuses a label DIAdem 2026 cannot read before it closes: Node.js never runs and the sidecar is byte-identical.
@@ -496,9 +543,9 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     : line[1] === hex('utc_offset_source') ? ['P', line[1], token(source)]
       : line[1] === hex('utc_offset_minutes') ? ['P', line[1], token(minutes)] : line));
   for (const [source, minutes, log, error] of [
-    ['operator', -300, 'undo;node --utc-offset=-05:00;open', /gave no result/],
-    ['operator', 330, 'undo;node --utc-offset=+05:30;open', /gave no result/],
-    ['dett-pair', 120, 'undo;node;open', /gave no result/],
+    ['operator', -300, 'close;node --utc-offset=-05:00;open', /gave no result/],
+    ['operator', 330, 'close;node --utc-offset=+05:30;open', /gave no result/],
+    ['dett-pair', 120, 'close;node;open', /gave no result/],
     ['operator', 2.5, '', /^This run's recorded UTC offset is not a whole number of minutes from -12:00 to \+14:00, .*Nothing was saved\.$/],
   ]) {
     const [, outcome] = runScript([...withOffset(source, minutes), ['X', 'nodefail', 'on'], ['X', 'add', hex('offset')]], env).slice(1);
@@ -635,6 +682,7 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     assert.ok(Math.abs(Number(x) - op.instantS * 1e9) <= 1, `${where}: cursor at ${x} ns, expected ${op.instantS} s`);
     const shown = unhex(caption);
     for (const part of op.note ?? []) assert.ok(shown.includes(part), `${where}: ${JSON.stringify(shown)}`);
+    for (const part of op.absent ?? []) assert.ok(!shown.includes(part), `${where}: ${JSON.stringify(shown)}`);
     if (op.error && op.log === reopened) assert.ok(shown.endsWith(`\r\n${text}`), `${where}: the reopened review shows the reason`);
     if (op.state) checkCaption(shown, op, where);
   }

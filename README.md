@@ -123,7 +123,9 @@ later, as CI runs.
   `not-converted` or `failed`), the marker id and a message; only `ok` exits 0. `refused` and `failed` saved nothing;
   `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`: the message says so, and the change
   is kept for the run's next conversion, which merges the sidecar. `--result` is checked before any
-  edit, and the step exits 2 with the reason on stderr and writes nothing when it is in the run folder (as given, or
+  edit, and again before the result is written, and the step exits 2 with the reason on stderr and writes nothing
+  when it is in the run folder, in any other LBA run (a `captures\run-*` folder, or a folder at or above it holding
+  an LBA run file such as `capture.json`, found as for the station root) or in the station root (each as given, or
   once links on its path are resolved), in a folder that does not exist, or is itself a link or a folder. The result
   is written as a new file renamed over that name, so it never writes through a link.
 - `src/uniform.mjs`: the `Uniform` group
@@ -227,7 +229,9 @@ its text box and every chart follow (DRS-REQ-023, [ADR-0019](docs/architecture/a
 
 At a boundary, or with no match, the cursor stays and the text box says so. Repeating a marker, gap, DETT or VISA
 step visits rows at one instant in row order while the cursor stays where the step left it; once the cursor moves,
-even away and back to the same instant, the next step starts strictly after (or before) the cursor. Besides the frame,
+even away and back to the same instant, the next step starts strictly after (or before) the cursor. A step's or a
+station marker's note in the text box goes once the cursor leaves its instant, and does not come back with the
+cursor. Besides the frame,
 the text box shows
 the written frame nearest the cursor and its distance (P5), and the shown frame's interval and whether it is a gap,
 with the DETT events and NI I/O Trace calls from it up to the next written frame: their counts, the first VI and
@@ -247,7 +251,11 @@ Portal holds just the review: the same groups and the same channels in each, in 
 and the same root properties and values as when the review opened. Otherwise, or when DRS cannot read one of those
 names or values, nothing is saved and nothing is removed, and DIAdem shows the reason. Values inside the review's
 channels are not compared: they are DRS's data, which the reopen loads again from `run.tdms`, so keep your own data
-in channels and groups of your own, in another review session. A run converted with the operator's UTC offset
+in channels and groups of your own, in another review session. Closing the review removes only the user commands
+it added to VIEW's cursor and context menu events when it opened, by name, so any entry another script added
+stays, in order; if one of DRS's names is listed twice, or the lists cannot be read, DRS cannot tell its own entry, so nothing
+is saved and DIAdem shows the reason. Only a failed open restores those events as they were before it. A run
+converted with the operator's UTC offset
 (`--utc-offset`) is converted again with the offset its `run.tdms` records. Node.js 24 or later on DIAdem's `PATH` is a precondition:
 if DIAdem cannot start it, nothing is saved, the review opens again and DIAdem shows the reason. A refused change,
 such as a longer label, a label with a character that DIAdem 2026 cannot read (use plain text) or an unknown id,
