@@ -19,6 +19,9 @@ export const TRACE_CHECK_SCHEMA = 'drs-trace-check@1';
 export const TRACE_CHECK_TOLERANCE_S = 2;
 /** The finding levels, from the worst; the verdict is the worst level found, or pass. */
 export const FINDING_LEVELS = Object.freeze(['fail', 'warn']);
+// NI I/O Trace's default Call history depth; beyond it, NI I/O Trace keeps only the most recent calls (NI I/O Trace
+// help, Capture Options).
+const IOTRACE_DEFAULT_HISTORY_DEPTH = 1000;
 
 const DETT_EXPORT_FIX = 'In DETT, use File » Export (Ctrl+E) to write the .txt into the same NITraces folder, with an absolute time of day.';
 const DETT_ABSOLUTE_FIX = "In DETT, choose an absolute time of day on the General page of the Options dialog box, then use File » Export (Ctrl+E) to write the .txt again into the same NITraces folder.";
@@ -200,6 +203,13 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
   const visaSource = traces?.visaSource ?? progress.visaSource;
   const visaTiming = traces?.visaSource ? timing(traces.visaSource.calls, t0Ns) : { ...timing(null, t0Ns), count: Array.isArray(visaSource?.calls) ? visaSource.calls.length : null };
   findings.push(...timingFindings(DETT, dettTiming, spanS), ...timingFindings(IOTRACE, visaTiming, spanS));
+  if (visaTiming.count === IOTRACE_DEFAULT_HISTORY_DEPTH && visaTiming.firstS !== null && visaTiming.firstS > TRACE_CHECK_TOLERANCE_S) {
+    findings.push({
+      id: 'iotrace-history-depth', level: 'warn', reason: null,
+      message: `The NI I/O Trace export holds exactly ${IOTRACE_DEFAULT_HISTORY_DEPTH} calls, NI I/O Trace's default Call history depth, and starts ${rounded(visaTiming.firstS)} s after the capture start, so the calls before its first one were probably dropped.`,
+      fix: 'Before the next capture, with NI I/O Trace capture stopped, raise Call history depth in Tools » Options above the number of calls you expect, or turn on file logging, then capture again.',
+    });
+  }
   if (spanS === null && (dettTiming.firstS !== null || visaTiming.firstS !== null)) {
     findings.push({
       id: 'capture-span', level: 'warn', reason: null,

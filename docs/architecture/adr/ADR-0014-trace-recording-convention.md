@@ -103,6 +103,11 @@ change how the converter reads a trace. It adds:
    start. A DETT pair whose offset differs from it modulo 24 hours fails with
    the code `utc-offset-mismatch` of ADR-0005, amendment 1, item 2: the `.txt`
    was exported in another time zone or setting.
+5. **A full call history.** NI I/O Trace keeps 1000 calls by default and drops
+   the oldest beyond that (NI I/O Trace help, Capture Options). An export of
+   exactly 1000 calls whose first call is more than 2 s after the capture
+   start therefore warns: decision 3's call history depth was probably not
+   raised, and the calls before it were dropped.
 
 ## Consequences
 

@@ -243,6 +243,7 @@ without asking. Each finding has an `id`, a `level`, the converter's refusal cod
 | `dett-no-overlap`, `iotrace-no-overlap` | `fail` | The trace's span does not overlap the capture's. |
 | `trace-span-limit` | `fail` | The traces span so long a time that the converter refuses the `Uniform` group. |
 | `dett-before-start`, `dett-after-stop`, `iotrace-before-start`, `iotrace-after-stop` | `warn` | The trace extends more than 2 s before the capture start or after its stop. |
+| `iotrace-history-depth` | `warn` | The I/O Trace export holds exactly 1000 calls, NI I/O Trace's default Call history depth (NI I/O Trace help, Capture Options), and its first call is more than 2 s after the capture start, so earlier calls were probably dropped. Raise Call history depth before the next capture. |
 | `capture-span` | `warn` | `capture.json` gives no duration, so the timing was not checked. |
 | `dett-txt-missing` | `warn` | A `.det` without its `.txt` export. |
 | `iotrace-export-missing` | `warn` | A `.nitrace` without an `.xml` or `.csv` export. |

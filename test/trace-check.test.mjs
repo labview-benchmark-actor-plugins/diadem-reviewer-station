@@ -203,6 +203,26 @@ test('T-024.4: a trace with no events or calls, or none within the capture, fail
   assert.deepEqual(late.dett, { events: 2, firstS: -3.25, lastS: 0.000001 });
 });
 
+test('T-024.4: an export of exactly 1000 calls that starts after the tolerance warns that earlier calls were dropped', async () => {
+  const s = await syntheticRun({ dett: false }, async ({ run }) => {
+    const capture = JSON.parse(await readFile(join(run.runDir, 'capture.json'), 'utf8'));
+    capture.durationMs = 60_000;
+    await writeFile(join(run.runDir, 'capture.json'), JSON.stringify(capture));
+  });
+  const tolerance = TRACE_CHECK_TOLERANCE_S * 1_000_000;
+  const visa = (count, firstUs) => ({ visa: injectedVisaSource(syntheticVisaCalls(s.run.t0Us, { offsetsUs: Array.from({ length: count }, (_, i) => firstUs + i * 10_000) })) });
+  const full = await check(s, visa(1000, tolerance + 1));
+  assert.deepEqual(ids(full), ['iotrace-history-depth:warn']);
+  assert.equal(full.findings[0].reason, null);
+  assert.match(full.findings[0].message, /exactly 1000 calls/);
+  assert.match(full.findings[0].fix, /Call history depth/);
+  assert.equal(full.ioTrace.calls, 1000);
+  // Another count, or a first call within the tolerance, is no sign of a full history.
+  for (const [count, firstUs] of [[999, tolerance + 1], [1001, tolerance + 1], [1000, tolerance], [1000, 0]]) {
+    assert.deepEqual(ids(await check(s, visa(count, firstUs))), [], `${count} calls from ${firstUs} µs`);
+  }
+});
+
 test('T-024.4: a capture.json without a duration warns that the timing was not checked', async () => {
   const s = await syntheticRun({}, async ({ run }) => {
     const capture = JSON.parse(await readFile(join(run.runDir, 'capture.json'), 'utf8'));
