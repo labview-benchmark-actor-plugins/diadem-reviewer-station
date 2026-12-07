@@ -8,9 +8,10 @@ import {
 } from './convert.mjs';
 import { AgentError } from './agent-contract.mjs';
 
-// A report refusal with its code, keeping the original error as its message and cause.
+// A path lookup that finds nothing there: ENOENT, or ENOTDIR for a missing folder.
 const pathGone = (error) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
 
+// A report refusal with its code, keeping the original error as its message and cause.
 function reportError(code, error) {
   if (error instanceof AgentError && error.code === code) return error;
   const refusal = new AgentError(code, String(error?.message ?? code));

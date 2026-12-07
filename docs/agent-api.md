@@ -340,7 +340,7 @@ and every refusal, with its codes equal to those `report.vbs` raises. Its synthe
 64 MiB-heap Node child, with an allocation-sensitive marker-copy guard that stops the old
 amplification before heap exhaustion; it checks every output page, trace and marker.
 Regressions also check lazy page protection, awaited writes, write/close failures and
-ownership-safe cleanup when a report path has been replaced.
+ownership-safe cleanup when a report path has been replaced or renamed away.
 `test/agent-stdio.test.mjs` checks real Node CLI/MCP subprocesses, protocol-only stdout,
 same-command parity, malformed/oversized input and transport failures.
 `test/agent-diadem-driver.test.mjs` runs the DIAdem driver against a scripted fake of the automation route that
