@@ -17,6 +17,13 @@ All notable changes to this repository are recorded here. The format follows
   marker is saved only to the station sidecar by the new `tools/station-marker.mjs`, which converts the run again;
   the review closes and reopens at the same cursor, and the run folder stays unchanged. Host-free regressions run
   `diadem/review.vbs` against DIAdem stand-ins and the agent stub's known answers; native acceptance remains #35's.
+- A release gate for the native approval checks A5 and A6 (DRS-REQ-025, ADR-0022, #49). On the DIAdem laptop,
+  `tools/native-evidence.mjs` compares the received VIEW and REPORT state with the approved state, and the received
+  screenshots with the operator-approved images, all kept outside the repository. It posts only the verdicts and
+  aggregate numbers as the commit statuses `drs/A5` and `drs/A6` on the clean, checked-out commit it tested. The
+  `native-evidence` workflow fails a pull request into `main`, a push to `main` or a `v*` tag unless both are `success`
+  on that exact commit, and `tools/package_release.py` builds no archive for such a commit. The real statuses are first
+  posted by the laptop layout run (#55).
 
 ## [0.1.0] - 2026-12-06
 
