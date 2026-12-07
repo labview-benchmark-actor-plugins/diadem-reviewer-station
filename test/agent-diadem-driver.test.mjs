@@ -476,6 +476,10 @@ test('T-023 E7 native: a call past its deadline is diadem-timeout, its child is 
   assert.ok(Date.now() - started < 1000);
   assert.equal(children[0].killed, true);
   assert.equal(automation.child, null);
+  // The next call is refused once, before any spawn or write, so DIAdem is inspected; the one after it proceeds.
+  await assert.rejects(automation.call({ op: 'readout' }), { code: 'diadem-busy' });
+  assert.equal(children.length, 1);
+  assert.equal(children[0].lines.length, 1);
   assert.deepEqual(await automation.call({ op: 'readout' }), { ok: true, status: 'absent' });
   assert.equal(children.length, 2);
   // The killed child's late exit does not fail its replacement's calls.
@@ -492,6 +496,8 @@ test('T-023 E7 native: a call past its deadline is diadem-timeout, its child is 
   } });
   await assert.rejects(opener.openReview({ runDir: 'invented-run', stationRoot: 'invented-root' }), { code: 'diadem-timeout' });
   assert.deepEqual(hung, ['killed']);
+  await assert.rejects(opener.openReview({ runDir: 'invented-run', stationRoot: 'invented-root' }), { code: 'diadem-busy' });
+  assert.deepEqual(hung, ['killed'], 'the refusal spawns nothing');
 
   // Through the Agent, the driver's open uses the open deadline and the refusal is the documented code.
   const f = await agentFixture(join(work.dir, String(++counter)));
@@ -507,6 +513,71 @@ test('T-023 E7 native: a call past its deadline is diadem-timeout, its child is 
   assert.equal(result.data.code, 'diadem-timeout');
   assert.equal(result.exitCode, 1);
   assert.deepEqual(deadlines, ['open']);
+});
+
+test('T-023 E7 native: after a stopped call the next call is refused once as diadem-busy, without spawn or write', async () => {
+  const answer = (self) => setImmediate(() => self.stdout.write(`${JSON.stringify({ ok: true, status: 'absent' })}\n`));
+  const counted = (behaviours) => {
+    const children = [];
+    const automation = new DiademAutomation({ platform: 'win32', deadlines: { call: 30, open: 30 }, spawnProcess: (file, args) => {
+      // tools/open-review.ps1 never ends here; each diadem-agent.ps1 child follows its behaviour, then answers.
+      const child = args.some((arg) => /open-review\.ps1$/.test(arg))
+        ? new EventEmitter() : new FakeChild(behaviours[children.length] ?? answer);
+      child.kill = () => true;
+      children.push(child);
+      return child;
+    } });
+    return { automation, children, writes: () => children.reduce((sum, child) => sum + (child.lines?.length ?? 0), 0) };
+  };
+  const silent = () => {};
+  const refusedOnce = async ({ automation, children, writes }) => {
+    const before = { spawns: children.length, writes: writes() };
+    await assert.rejects(automation.call({ op: 'readout' }), { code: 'diadem-busy' });
+    assert.deepEqual({ spawns: children.length, writes: writes() }, before, 'the refusal spawns and writes nothing');
+    assert.deepEqual(await automation.call({ op: 'readout' }), { ok: true, status: 'absent' });
+    assert.equal(children.length, before.spawns + 1);
+  };
+
+  // A call timeout, with a second request queued on the same child: one refusal for both.
+  const timedOut = counted([silent]);
+  const results = await Promise.allSettled([timedOut.automation.call({ op: 'readout' }), timedOut.automation.call({ op: 'readout' })]);
+  assert.deepEqual(results.map((result) => result.reason?.code), ['diadem-timeout', 'diadem-timeout']);
+  await refusedOnce(timedOut);
+
+  // An openReview timeout.
+  const opening = counted([]);
+  await assert.rejects(opening.automation.openReview({ runDir: 'r', stationRoot: 's' }), { code: 'diadem-timeout' });
+  await refusedOnce(opening);
+
+  // A child that exits with an unanswered request.
+  const crashed = counted([(self) => setImmediate(() => self.emit('exit', 1))]);
+  await assert.rejects(crashed.automation.call({ op: 'readout' }), { code: 'diadem-failed' });
+  await refusedOnce(crashed);
+
+  // An idle child's exit, an answered error and a spawn that never started are not refused.
+  const idle = counted([]);
+  assert.deepEqual(await idle.automation.call({ op: 'readout' }), { ok: true, status: 'absent' });
+  idle.children[0].emit('exit', 0);
+  assert.deepEqual(await idle.automation.call({ op: 'readout' }), { ok: true, status: 'absent' });
+  const answered = counted([(self) => setImmediate(() => self.stdout.write(`${JSON.stringify(self.lines.length === 1
+    ? { ok: false, code: 'diadem-busy' } : { ok: true, status: 'absent' })}\n`))]);
+  await assert.rejects(answered.automation.call({ op: 'readout' }), { code: 'diadem-busy' });
+  assert.deepEqual(await answered.automation.call({ op: 'readout' }), { ok: true, status: 'absent' });
+  const missing = counted([(self) => setImmediate(() => self.emit('error', Object.assign(new Error('x'), { code: 'ENOENT' })))]);
+  await assert.rejects(missing.automation.call({ op: 'readout' }), { code: 'diadem-unavailable' });
+  assert.deepEqual(await missing.automation.call({ op: 'readout' }), { ok: true, status: 'absent' });
+
+  // Two review sessions from one factory share the automation, so session 2's first call is refused.
+  const shared = counted([silent]);
+  const factory = diademDriverFactory({ automation: shared.automation });
+  const f = await agentFixture(join(work.dir, String(++counter)));
+  const first = await new Agent({ driverFactory: factory }).execute(request('open', f.args));
+  assert.equal(first.data.code, 'diadem-timeout');
+  const before = { spawns: shared.children.length, writes: shared.writes() };
+  const second = await new Agent({ driverFactory: factory }).execute(request('open', f.args));
+  assert.equal(second.data.code, 'diadem-busy');
+  assert.deepEqual({ spawns: shared.children.length, writes: shared.writes() }, before);
+  factory.close();
 });
 
 test('T-023 E7 native: a superseded child\'s late exit or line never touches its replacement\'s call', async () => {
@@ -671,5 +742,33 @@ test('T-023 E7 native: tools/diadem-agent.ps1 answers one JSON line per request,
     const answers = answersOf(await runAgentChild(join(folder, name), [requests[0], requests[1]]), 2);
     for (const answer of answers) assert.deepEqual([answer.ok, answer.code], [false, 'diadem-unavailable'], name);
     assert.deepEqual((await readCalls(join(folder, name))).filter((call) => /^(create|command|instances)/.test(call)), [], name);
+  }
+});
+test('T-023 E7 native: a call killed at its deadline is refused once next, though Windows destroyed its mutex', {
+  skip: process.platform !== 'win32' ? 'tools/diadem-agent.ps1 runs only in Windows PowerShell' : skipWithoutPowerShell,
+}, async () => {
+  // Copilot's case on real processes: the killed child held the launch mutex's only handle, so the next child finds no
+  // abandoned mutex; only the automation's own state stops the next request from reaching a DIAdem that may be busy.
+  const folder = join(work.dir, `ps-${++counter}`);
+  await writeStub(folder, { instances: 'one', scenario: 'agent-hang' });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(drs_diadem_stub|path)$/i.test(name)));
+  env.Path = [dirname(process.execPath), process.env.PATH ?? ''].join(delimiter);
+  env.DRS_DIADEM_STUB = folder;
+  const automation = new DiademAutomation({ platform: 'win32', powershell, deadlines: { call: 20_000 },
+    spawnProcess: (file, args, options) => spawn(file, args, { ...options, env }) });
+  const message = { op: 'readout', tdms: hex('C:\\invented\\run.tdms'), direction: '', x: bits(0.25), number: null, text: null };
+  const contacts = async () => (await readCalls(folder)).filter((call) => /^(create|command|instances)/.test(call));
+  try {
+    await assert.rejects(automation.call(message), { code: 'diadem-timeout' });
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const before = await contacts();
+    assert.ok(before.length > 0, 'the stopped call reached the stand-in DIAdem');
+    await assert.rejects(automation.call(message), { code: 'diadem-busy' });
+    assert.deepEqual(await contacts(), before, 'the refused call contacts nothing');
+    const answer = await automation.call(message);
+    assert.equal(answer.status, 'run');
+    assert.equal(answer.out, `ok\treadout\t`);
+  } finally {
+    automation.close();
   }
 });

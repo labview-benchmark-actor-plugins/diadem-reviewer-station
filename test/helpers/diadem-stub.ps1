@@ -4,10 +4,11 @@
 #
 # stub.json: mutexName, instances (none | one | two | other-session | joined), registered (bool), locked (bool), scenario
 # (opened | portal | prefixed-portal | exists | unmarked-portal | error | pending | unreadable | read-threw |
-# command-refused | command-threw | set-refused | create-threw | agent). portal and exists return diadem/review.vbs's session
+# command-refused | command-threw | set-refused | create-threw | agent | agent-hang). portal and exists return diadem/review.vbs's session
 # refusals with their [DRS-SESSION] marker; prefixed-portal is the portal refusal as a native DIAdem reports it, after
 # its own words about the registered user command; unmarked-portal is an error that only mentions the Data Portal; agent
-# answers tools/diadem-agent.ps1's bridge run by echoing its request.
+# answers tools/diadem-agent.ps1's bridge run by echoing its request; agent-hang never returns from the folder's first such
+# run, as a DIAdem that outlives the driver's deadline, and answers as agent after it.
 # Once the automation is created, none becomes the one DIAdem it started; joined is none until then and two after,
 # as when the user opens DIAdem while DIAdem.ToCommand is starting one.
 
@@ -89,6 +90,11 @@ function New-DrsAutomation {
         }
         # tools/diadem-agent.ps1's bridge run: the agent scenario echoes the request as diadem/agent-bridge.vbs would
         # answer, its text in the readout's place and its x and number as the cursor after and before.
+        if ($Command -like '*agent-bridge.vbs", "DrsAgentRun")' -and $this.Scenario -eq 'agent-hang') {
+            $hung = Join-Path $DrsStubFolder 'hung'
+            if (-not (Test-Path -LiteralPath $hung)) { [IO.File]::WriteAllText($hung, ''); Start-Sleep -Seconds 600 }
+            $this.Scenario = 'agent'
+        }
         if ($Command -like '*agent-bridge.vbs", "DrsAgentRun")' -and $this.Scenario -eq 'agent') {
             $this.Variables['DrsAgentOut'] = "ok`t$($this.Variables['DrsAgentOp'])`t$($this.Variables['DrsAgentText'])"
             $this.Variables['DrsAgentOutX'] = $this.Variables['DrsAgentX']

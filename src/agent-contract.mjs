@@ -55,7 +55,7 @@ const CAUSES = Object.freeze({
   'io-failed': 'local I/O failed; check station permissions and required files before retrying',
   'driver-failed': 'driver failed; inspect station state before retrying',
   'diadem-unavailable': 'no 64-bit DIAdem automation on this host; use the stub driver or a licensed DIAdem 2026 station',
-  'diadem-busy': 'DIAdem session not usable; close other DIAdem instances, data or launches, then retry',
+  'diadem-busy': 'DIAdem session not usable, or the first call after a stopped one (diadem-timeout or a lost child) in this Node.js process; inspect DIAdem, close other DIAdem instances, data or launches, then retry; after a Node.js restart the operator inspects DIAdem',
   'diadem-failed': 'DIAdem automation failed; see the DIAdem window, inspect station state before retrying',
   'diadem-timeout': 'DIAdem did not answer within the call deadline; the automation child was stopped; the next call is refused once as diadem-busy; inspect DIAdem before retrying',
   'not-review-layout': "DIAdem does not show this run's DRS Review; activate its sheet or open the run again",

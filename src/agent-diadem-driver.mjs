@@ -54,10 +54,21 @@ export class DiademAutomation {
     this.deadlines = { ...DEADLINES_MS, ...deadlines };
     this.child = null;
     this.waiting = null;
+    this.unsettled = false;
   }
 
   available() {
     if (this.platform !== 'win32') throw new AgentError('diadem-unavailable');
+  }
+
+  // After a call stopped unanswered (a deadline kill, or a child that ended with a request in flight) DIAdem may
+  // still run that command. The next call is refused once with diadem-busy, before anything is spawned or written,
+  // so the user inspects DIAdem; the one after it proceeds. The launch mutex alone cannot say this: Windows reports
+  // it abandoned only while another handle keeps it alive.
+  checkpoint() {
+    if (!this.unsettled) return;
+    this.unsettled = false;
+    throw new AgentError('diadem-busy');
   }
 
   // Each child has its own queue, so a child that ends late never fails the calls of its replacement.
@@ -66,15 +77,19 @@ export class DiademAutomation {
       stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
     });
     const waiting = [];
+    let spawned = false;
+    child.once?.('spawn', () => { spawned = true; });
     // Only the current child may fail or answer calls; a superseded child's late exit, error or line is ignored.
-    const fail = (code) => {
+    // A child that ends with requests in flight leaves DIAdem unsettled; one that never started does not.
+    const fail = (code, inFlight = waiting.length > 0) => {
       if (this.child !== child) return;
       this.drop();
+      if (inFlight) this.unsettled = true;
       for (const { reject } of waiting.splice(0)) reject(new AgentError(code));
     };
-    child.on('error', (error) => fail(error?.code === 'ENOENT' ? 'diadem-unavailable' : 'diadem-failed'));
+    child.on('error', (error) => fail(error?.code === 'ENOENT' ? 'diadem-unavailable' : 'diadem-failed', spawned && waiting.length > 0));
     child.on('exit', () => fail('diadem-failed'));
-    child.stdin.on('error', () => fail('diadem-failed'));
+    child.stdin.on('error', () => fail('diadem-failed', spawned && waiting.length > 0));
     createInterface({ input: child.stdout }).on('line', (line) => {
       if (this.child !== child) return;
       const next = waiting.shift();
@@ -109,6 +124,7 @@ export class DiademAutomation {
   // A call that outlives its deadline is diadem-timeout: its child is killed and the next call starts a new one.
   async call(request, { deadline = 'call' } = {}) {
     this.available();
+    this.checkpoint();
     const child = this.child ?? this.start();
     const waiting = this.waiting;
     child.ref?.();
@@ -121,6 +137,7 @@ export class DiademAutomation {
         const i = waiting.indexOf(entry);
         if (i >= 0) waiting.splice(i, 1);
         if (this.child === child) this.drop();
+        this.unsettled = true;
         for (const other of waiting.splice(0)) other.reject(new AgentError('diadem-timeout'));
         child.kill?.();
         reject(new AgentError('diadem-timeout'));
@@ -136,6 +153,7 @@ export class DiademAutomation {
 
   async openReview({ runDir, stationRoot }) {
     this.available();
+    this.checkpoint();
     let timer;
     return new Promise((resolve, reject) => {
       const child = this.spawnProcess(this.powershell, [...POWERSHELL_ARGS, join(TOOLS, 'open-review.ps1'),
@@ -144,6 +162,7 @@ export class DiademAutomation {
       child.on('exit', (code) => resolve(code));
       timer = setTimeout(() => {
         child.kill?.();
+        this.unsettled = true;
         reject(new AgentError('diadem-timeout'));
       }, this.deadlines.open);
     }).finally(() => clearTimeout(timer));
@@ -356,7 +375,10 @@ export class DiademDriver {
   }
 }
 
-/** One automation child per process, shared by every driver the Agent makes; close() ends it at exit. */
+/**
+ * One automation, shared by every driver (review session) the factory makes; close() ends its child at exit. Its
+ * unsettled state after a stopped call therefore survives a new session, but not a restart of the Node.js process.
+ */
 export function diademDriverFactory({ automation = new DiademAutomation() } = {}) {
   const factory = () => new DiademDriver({ automation });
   factory.close = () => automation.close();

@@ -80,8 +80,10 @@ function Invoke-DrsAgentCall($Request) {
     $owns = $false
     try {
         try { $owns = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] {
-            # As tools/drs-entry.ps1: a launch or agent call stopped mid-command (diadem-timeout) abandoned the mutex,
-            # and DIAdem may still run it. This wait acquired it; the finally releases it, so only this call is refused.
+            # As tools/drs-entry.ps1: a launch or agent call stopped mid-command abandoned the mutex, and DIAdem may still
+            # run it. Windows reports this only while another handle keeps the mutex alive, so it is a secondary check;
+            # the driver's own state after diadem-timeout is what guarantees the refusal. This wait acquired the mutex
+            # and the finally releases it, so only this call is refused.
             $owns = $true
             Stop-DrsAgent 'diadem-busy' 'A previous DRS launch or agent call stopped unexpectedly. Inspect DIAdem before retrying; no command was sent.'
         }

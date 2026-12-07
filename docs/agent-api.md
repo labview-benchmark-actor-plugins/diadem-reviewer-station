@@ -273,15 +273,21 @@ Run it from the station's checkout, on the Windows station with the licensed DIA
 - **Deadlines.** Every automation call has a deadline: 120 s for each call of `open` (including
   `tools\open-review.ps1`), 600 s for a `report.clip` once it is wired (200 pages measured at about 5 min), and 60 s
   for every other call. Past it the command fails with `diadem-timeout`, the PowerShell child is killed and the next
-  call starts a new one. A killed child, or a killed `tools\open-review.ps1`, leaves the launch mutex abandoned while
-  DIAdem may still run its command. As `tools\open-review.ps1` does, the next call refuses it once with `diadem-busy`
-  ("A previous DRS launch or agent call stopped unexpectedly. Inspect DIAdem before retrying; no command was sent.")
-  without contacting DIAdem and releases the mutex, so the user inspects DIAdem and the call after it proceeds.
+  call starts a new one. DIAdem may still run the stopped command, so the driver's automation remembers it: after a
+  call or an `open` killed at its deadline, or an agent child that ended with a request unanswered, the next call or
+  `open` is refused once with `diadem-busy` before anything is spawned or written, so the user inspects DIAdem; the call
+  after it proceeds. That is one refusal however many calls stopped before it. A spawn that never started, an idle
+  child's exit or an answered error sets nothing. One `diademDriverFactory` shares its automation across the review
+  sessions it creates, so the refusal survives a new session, but not a restart of the Node.js process: after a
+  restart, inspecting DIAdem is the operator's responsibility. `tools\diadem-agent.ps1` also refuses an abandoned launch
+  mutex once ("A previous DRS launch or agent call stopped unexpectedly. Inspect DIAdem before retrying; no command
+  was sent."), as `tools\open-review.ps1` does, but that is a secondary check: Windows destroys a named mutex when its
+  last handle closes, so a killed child that held the only handle leaves nothing abandoned.
 
 | Code | Cause |
 | --- | --- |
 | `diadem-unavailable` | no 64-bit DIAdem automation on this host |
-| `diadem-busy` | another DIAdem, a launch in progress or a locked interface |
+| `diadem-busy` | another DIAdem, a launch in progress, a locked interface, or the first call after a stopped one |
 | `diadem-failed` | the automation or a review command failed; see the DIAdem window |
 | `diadem-timeout` | an automation call outlived its deadline; the child was stopped and the next call is refused once as `diadem-busy` |
 | `not-review-layout` | DIAdem does not show this run's DRS Review |
@@ -307,7 +313,7 @@ sidecar only, refusals (no DIAdem, automation failure, another sheet or run, mis
 converter, `run.tdms` and reader, deadlines, a superseded child's late exit or line, UTF-16 code units in the hex
 transport, the PowerShell child protocol and `--driver` selection, with unchanged run folder bytes. On Windows it
 also runs the real `tools\diadem-agent.ps1` on the DIAdem stand-ins: one JSON line per request, exact doubles,
-`absent`, `diadem-busy`, an abandoned mutex refused once as `diadem-busy` without DIAdem contact before the next call proceeds, and the support preflight refusing without DIAdem contact.
+`absent`, `diadem-busy`, an abandoned mutex refused once as `diadem-busy` without DIAdem contact before the next call proceeds, a child killed at its deadline as the mutex's only holder followed by one `diadem-busy` refusal without contact and then a run, and the support preflight refusing without DIAdem contact.
 On Windows, `test/review-steps.test.mjs` also runs `diadem/agent-bridge.vbs` on the VBScript stand-ins of
 `test/review-steps.wsf`: every step kind lands where the stub's does, the readout matches run.tdms, and each refusal
 carries its agent error code.
