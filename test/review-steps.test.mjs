@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { link, mkdir, mkdtemp, open, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, open, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
@@ -10,7 +10,7 @@ import { convertRun, readStationMarkers, RUN_FILE, STATION_MARKERS_FILE, UNREADA
 import { placeholderPng, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { readTdms, tdmsTimeToUnixNs } from '../src/tdms-reader.mjs';
 import { agentFixture, treeDigest } from './helpers/agent-fixture.mjs';
-import { stationMarkerStep } from '../tools/station-marker.mjs';
+import { RESULT_EXIT, stationMarkerStep } from '../tools/station-marker.mjs';
 
 const TOOL = fileURLToPath(new URL('../tools/station-marker.mjs', import.meta.url));
 const TOOLS = dirname(TOOL);
@@ -93,12 +93,12 @@ test('T-023 P4: tools/station-marker.mjs saves a station marker beside the run a
   assert.deepEqual((await tdmsMarkers(stationRunDir)).map((m) => m.kind), ['user-marker', 'user-marker', 'user-marker']);
 
   const inRun = join(run.runDir, 'result.txt');
-  for (const [argv, message] of [
-    [['--result', inRun], /Give --result outside the LBA run folder; nothing was saved\./],
-    [[], /Give --result; nothing was saved\./],
+  for (const [argv, message, code] of [
+    [['--result', inRun], /Give --result outside the LBA run folder; nothing was saved\./, 3],
+    [[], /Give --result; nothing was saved\./, 2],
   ]) {
     child = tool(['add', '--instant-ns=0', '--run-folder', run.runDir, '--station-root', args.stationRoot, ...argv]);
-    assert.equal(child.status, 2);
+    assert.equal(child.status, code);
     assert.match(child.stderr, message);
   }
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
@@ -115,9 +115,9 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result that is a link or le
   const before = await treeDigest(run.runDir);
   const add = (result) => tool(['add', '--instant-ns=0', `--label-hex=${hex('kept out')}`, '--run-folder', run.runDir,
     '--station-root', args.stationRoot, '--result', result]);
-  const refused = async (result, message, where) => {
+  const refused = async (result, message, where, code) => {
     const child = add(result);
-    assert.equal(child.status, 2, where);
+    assert.equal(child.status, code, where);
     assert.match(child.stderr, message, where);
     assert.deepEqual(await readFile(capture), captureBytes, `${where}: capture.json is byte-identical`);
     assert.equal(await readStationMarkers(stationRunDir), null, `${where}: no marker was added`);
@@ -126,9 +126,9 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result that is a link or le
   // A folder link (a junction on Windows) to the run folder: outside it as given, inside it once resolved.
   const runLink = join(parent, 'run-link');
   await symlink(run.runDir, runLink, 'junction');
-  await refused(join(runLink, 'capture.json'), /^Give --result outside the LBA run folder; nothing was saved\.$/m, 'through a folder link');
-  await refused(runLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a folder link');
-  await refused(join(parent, 'missing', 'result.txt'), /^Give --result in a folder that exists; nothing was saved\.$/m, 'a missing folder');
+  await refused(join(runLink, 'capture.json'), /^Give --result outside the LBA run folder; nothing was saved\.$/m, 'through a folder link', 3);
+  await refused(runLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a folder link', 7);
+  await refused(join(parent, 'missing', 'result.txt'), /^Give --result in a folder that exists; nothing was saved\.$/m, 'a missing folder', 6);
 
   await t.test('a file link to capture.json', async (st) => {
     const fileLink = join(parent, 'result-link.txt');
@@ -141,7 +141,7 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result that is a link or le
       }
       throw error;
     }
-    await refused(fileLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a file link');
+    await refused(fileLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a file link', 7);
   });
 
   // A hard link is a regular file: the result replaces the name, so capture.json keeps its bytes.
@@ -173,17 +173,17 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result in any other LBA run
     '--station-root', args.stationRoot, '--result', result]);
   const before = await treeDigest(parent);
   const inCaptures = /^Give --result outside any LBA run folder \(.* is in a captures\\run-\* folder\); nothing was saved\.$/m;
-  for (const [label, result, message, where] of [
-    ['kept out', siblingCapture, inCaptures, "a sibling run's capture.json"],
-    ['kept out', join(sibling.runDir, 'sub', 'result.txt'), inCaptures, "a sibling run's sub-folder"],
+  for (const [label, result, message, where, code] of [
+    ['kept out', siblingCapture, inCaptures, "a sibling run's capture.json", 4],
+    ['kept out', join(sibling.runDir, 'sub', 'result.txt'), inCaptures, "a sibling run's sub-folder", 4],
     ['kept out', join(copied, 'sub', 'result.txt'),
-      /^Give --result outside any LBA run folder \(.*copied run holds capture\.json\); nothing was saved\.$/m, "a copied run's sub-folder"],
+      /^Give --result outside any LBA run folder \(.*copied run holds capture\.json\); nothing was saved\.$/m, "a copied run's sub-folder", 4],
     ['kept out', join(args.stationRoot, 'result.txt'),
-      /^Give --result outside the station root, which holds the station markers of each run; nothing was saved\.$/m, 'the station root'],
-    [`a${EMOJI}`, siblingCapture, inCaptures, 'a refused marker with a result in a sibling run'],
+      /^Give --result outside the station root, which holds the station markers of each run; nothing was saved\.$/m, 'the station root', 5],
+    [`a${EMOJI}`, siblingCapture, inCaptures, 'a refused marker with a result in a sibling run', 4],
   ]) {
     const child = add(label, result);
-    assert.equal(child.status, 2, where);
+    assert.equal(child.status, code, where);
     assert.match(child.stderr, message, where);
     assert.deepEqual(await treeDigest(parent), before, `${where}: nothing is written anywhere`);
   }
@@ -194,6 +194,44 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result in any other LBA run
   assert.equal(child.status, 0, child.stderr);
   assert.equal((await readResult(ordinary)).status, 'ok', 'a result in a folder outside any run is written');
   assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label), ['allowed']);
+});
+
+test('T-023 P4: tools/station-marker.mjs check-result checks a --result without any edit, its exit code naming the reason', async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-station-marker-check-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  await mkdir(join(parent, 'ordinary'));
+  const check = (result) => tool(['check-result', '--run-folder', run.runDir, '--station-root', args.stationRoot, '--result', result]);
+  const before = await treeDigest(parent);
+  for (const [result, code, where] of [
+    [join(parent, 'ordinary', 'result.txt'), 0, 'an ordinary folder'],
+    [join(run.runDir, 'result.txt'), RESULT_EXIT['run-folder'], 'the run folder'],
+    [join(args.stationRoot, 'result.txt'), RESULT_EXIT['station-root'], 'the station root'],
+    [join(parent, 'missing', 'result.txt'), RESULT_EXIT['no-folder'], 'a missing folder'],
+  ]) {
+    const child = check(result);
+    assert.equal(child.status, code, `${where}: ${child.stderr}`);
+    assert.deepEqual(await treeDigest(parent), before, `${where}: nothing is written, the checked file included`);
+  }
+
+  await t.test('a folder where no file can be written', async (st) => {
+    if (process.platform === 'win32') {
+      st.skip('a folder that the owner cannot write needs an ACL on Windows; CI on Linux runs it');
+      return;
+    }
+    const locked = join(parent, 'locked');
+    await mkdir(locked);
+    await chmod(locked, 0o555);
+    st.after(() => chmod(locked, 0o755));
+    const child = check(join(locked, 'result.txt'));
+    if (process.getuid?.() === 0) {
+      st.skip('root writes any folder');
+      return;
+    }
+    assert.equal(child.status, RESULT_EXIT['not-writable'], child.stderr);
+    assert.match(child.stderr, /^Give --result in a folder where a file can be written; nothing was saved\.$/m);
+    assert.deepEqual(await readdir(locked), []);
+  });
 });
 
 test('T-023 P4: a station marker step keeps the sidecar lock until its run.tdms is published, so a later step\'s set wins', async (t) => {
@@ -475,12 +513,16 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     [select('frame:sideways'), message('Step to the first, previous, next or last written frame.')],
     [['select', hex('other/frame:next')], ''],
   ]) ops.push({ line: ['X', ...line], value: '', log, ...at() });
+  // The README gives the unit the VISA prompt asks for, as above: milliseconds.
+  const readme = await readFile(join(TOOLS, '..', 'README.md'), 'utf8');
+  assert.match(readme, /\*\*Next VISA call slower than\.\.\.\*\* \(E2\)\.\s+DIAdem asks for the type number and the VI \([^)]*\), or for the duration in milliseconds, such as 12\.5\./);
 
-  // P4 through tools/station-marker.mjs: the review closes, Node.js saves and converts, the review opens again.
+  // P4 through tools/station-marker.mjs: Node.js checks where its result goes, the review closes, Node.js saves and
+  // converts, the review opens again.
   await set(0.25);
   const kept = at();
   const p4 = (line, expected) => ops.push({ line: ['X', ...line], instantS: kept.instantS, value: '', log: '', ...expected });
-  const reopened = 'close;node;open';
+  const reopened = 'check;close;node;open';
   const addedLabel = `a\u00f1adido \u2713`;
   p4(select('marker-add', [hex(addedLabel)]), { log: `defaults:;${reopened}`, note: ['Station marker added at the cursor.'] });
   p4(['add', hex('\u2713'.repeat(80))], { value: /^s-[0-9a-f-]{36}$/, log: reopened, note: ['Station marker added at the cursor.'] });
@@ -506,14 +548,40 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   p4(['remove', hex('s-fixture-station')], {
     error: /^That station marker is no longer in the station's markers; nothing was removed\.$/, log: reopened });
   p4(['remove-added'], { value: 'added', log: reopened, note: ['Station marker removed.'] });
+  // Node.js that cannot start or cannot check the result file is found before the review closes, so it stays open.
   p4(['nodefail', 'on'], {});
-  p4(['add', hex('unsaved')], {
-    error: /gave no result \(exit code -1\)\. Node\.js could not be started from DIAdem: Permission denied \(test\)\./, log: reopened });
+  p4(['add', hex('unsaved')], { error: exactly('Node.js could not be started from DIAdem: Permission denied (test). '
+    + 'Check that Node.js 24 or later is on PATH. Nothing was saved.'), log: 'check' });
+  p4(['nodefail', 'step'], {});
+  p4(['add', hex('unsaved')], { error: exactly('Node.js could not be started from DIAdem: Permission denied (test). '
+    + 'Check that Node.js 24 or later is on PATH. Nothing was saved; the run was opened again as it was.'), log: reopened });
   p4(['nodefail', 'off'], {});
+  p4(['checkcode', '1'], {});
+  p4(['add', hex('unsaved')], { error: exactly('tools\\station-marker.mjs could not check where to write its result (exit code 1). '
+    + 'Check that Node.js 24 or later is on PATH. Nothing was saved.'), log: 'check' });
+  p4(['checkcode', 'off'], {});
+  // A result file refused by the step itself, its folder gone after the check, is named with the reason its exit code
+  // gives, not as a Node.js problem.
+  p4(['hidefolder', 'on'], {});
+  p4(['add', hex('unsaved')], {
+    error: /^The station marker step refused its result file .*\\drs-station-marker-[^\\]+, which is in a folder that does not exist; nothing was saved, and the run was opened again as it was\.$/,
+    log: reopened });
+  p4(['hidefolder', 'off'], {});
+  // A step that wrote no result after it ran may have saved the change, so the review says to check.
+  for (const [code, error] of [
+    [RESULT_EXIT.changed, /^The station marker step ran, but its result file .*\\drs-station-marker-[^\\]+ changed meanwhile, so it wrote none\. /],
+    [1, /^The station marker step gave no result \(exit code 1\)\. /],
+  ]) {
+    p4(['stepcode', String(code)], {});
+    p4(['add', hex('unsaved')], {
+      error: new RegExp(`${error.source}The change may have been saved: check the station markers at the cursor before you try again\\.$`),
+      log: reopened });
+  }
+  p4(['stepcode', 'off'], {});
   p4(['closefail'], {});
   p4(['add', hex('unsaved')], {
     error: /^The review could not be closed to save the station marker; nothing was saved\..*Callback removal refused \(test\)\.$/,
-    log: 'close' });
+    log: 'check;close' });
   p4(['add', hex('unsaved')], { error: /^This review was not opened by DRS\./ });
 
   // The review refuses a label DIAdem 2026 cannot read before it closes: Node.js never runs and the sidecar is byte-identical.
@@ -538,17 +606,17 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   }
 
   // A run converted with the operator's UTC offset is converted again with it: the review passes the offset its run.tdms
-  // records. Node.js is kept from running (nodefail), so nothing is written.
+  // records. The step is kept from running (nodefail step), so nothing is written.
   const withOffset = (source, minutes) => lines.map((line) => (line[0] !== 'P' ? line
     : line[1] === hex('utc_offset_source') ? ['P', line[1], token(source)]
       : line[1] === hex('utc_offset_minutes') ? ['P', line[1], token(minutes)] : line));
   for (const [source, minutes, log, error] of [
-    ['operator', -300, 'close;node --utc-offset=-05:00;open', /gave no result/],
-    ['operator', 330, 'close;node --utc-offset=+05:30;open', /gave no result/],
-    ['dett-pair', 120, 'close;node;open', /gave no result/],
+    ['operator', -300, 'check;close;node --utc-offset=-05:00;open', /^Node\.js could not be started/],
+    ['operator', 330, 'check;close;node --utc-offset=+05:30;open', /^Node\.js could not be started/],
+    ['dett-pair', 120, 'check;close;node;open', /^Node\.js could not be started/],
     ['operator', 2.5, '', /^This run's recorded UTC offset is not a whole number of minutes from -12:00 to \+14:00, .*Nothing was saved\.$/],
   ]) {
-    const [, outcome] = runScript([...withOffset(source, minutes), ['X', 'nodefail', 'on'], ['X', 'add', hex('offset')]], env).slice(1);
+    const [, outcome] = runScript([...withOffset(source, minutes), ['X', 'nodefail', 'step'], ['X', 'add', hex('offset')]], env).slice(1);
     assert.deepEqual([outcome[2], unhex(outcome[6])], ['error', log], `${source} ${minutes}`);
     assert.match(unhex(outcome[3]), error, `${source} ${minutes}`);
   }
@@ -693,6 +761,58 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   assert.deepEqual((await tdmsMarkers(stationRunDir)).filter((m) => m.kind === 'station-marker').map((m) => [m.label, m.instantS]),
     [[readableLabel, 0.2], ['tied', 0.2], [addedLabel, 0.25]]);
   assert.deepEqual(await readdir(temp), [], 'every result file is removed');
+  assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
+
+  const esc = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const resultFile = (folder) => `${esc(folder)}\\\\drs-station-marker-[^\\\\]+`;
+  const outcome = ([, , status, value, x, caption, log]) => ({ status, value: unhex(value), x: Number(x), caption: unhex(caption), log: unhex(log) });
+
+  // A station root that holds the temporary folder: the result file goes to the first folder tools/station-marker.mjs
+  // accepts, here %LOCALAPPDATA%, checked before the review closes.
+  const local = join(parent, 'local');
+  await mkdir(local);
+  const rootListing = await readdir(args.stationRoot);
+  const fallback = outcome(runScript([...lines, ['X', 'set', token(0.25)], ['X', 'add', hex('fallback')]],
+    { ...env, TEMP: args.stationRoot, TMP: args.stationRoot, LOCALAPPDATA: local }).slice(1)[1]);
+  assert.deepEqual([fallback.status, fallback.log, fallback.x], ['ok', 'check;check;close;node;open', 0.25e9], fallback.value);
+  assert.match(fallback.value, /^s-[0-9a-f-]{36}$/);
+  assert.ok(fallback.caption.includes('Station marker added at the cursor.'), fallback.caption);
+  assert.deepEqual((await readdir(local)).filter((name) => name.startsWith('drs-station-marker-')), [],
+    'the result file in %LOCALAPPDATA% is removed');
+  assert.deepEqual(await readdir(args.stationRoot), rootListing, 'nothing is written to the station root');
+
+  // No folder outside the run folder, any LBA run and the station root: the review refuses before it closes, naming each
+  // folder tried and its reason, and stays open at the cursor. Here the station root's parent holds an LBA run file.
+  const holder = join(parent, 'holder');
+  const heldRoot = join(holder, 'station');
+  await mkdir(join(heldRoot, basename(run.runDir)), { recursive: true });
+  await writeFile(join(holder, 'capture.json'), await readFile(join(run.runDir, 'capture.json')));
+  const held = lines.map((line) => (line[0] === 'REVIEW' ? ['REVIEW', hex(join(heldRoot, basename(run.runDir), RUN_FILE)), hex(TOOLS)] : line));
+  const nowhere = outcome(runScript([...held, ['X', 'set', token(0.25)], ['X', 'add', hex('nowhere')]],
+    { ...env, TEMP: heldRoot, TMP: heldRoot, LOCALAPPDATA: run.runDir }).slice(1)[1]);
+  assert.deepEqual([nowhere.status, nowhere.log, nowhere.x], ['error', 'check;check;check', 0.25e9], nowhere.value);
+  assert.match(nowhere.value, new RegExp('^DRS found no folder for the station marker step\'s result outside the run folder, any LBA run '
+    + `and the station root: ${resultFile(heldRoot)} is in an LBA run folder; ${resultFile(run.runDir)} is in the LBA run folder; `
+    + `${resultFile(holder)} is in an LBA run folder\\. Set TEMP to a folder outside them\\. Nothing was saved\\.$`));
+  assert.deepEqual([await readdir(holder), await readdir(join(heldRoot, basename(run.runDir)))], [['capture.json', 'station'], []]);
+  assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
+
+  // The result file cannot be read, or deleted, after the step: the review still opens again at the cursor. An unread
+  // result may hide a saved change, as here, so the review says to check; an undeleted one is named.
+  const [, , unread, , undeleted] = runScript([...lines, ['X', 'set', token(0.25)], ['X', 'resultfail', 'read'], ['X', 'add', hex('unread')],
+    ['X', 'resultfail', 'delete'], ['X', 'add', hex('undeleted')]], env).slice(1).map(outcome);
+  assert.deepEqual([unread.status, unread.log, unread.x], ['error', reopened, 0.25e9], unread.value);
+  assert.match(unread.value, new RegExp(`^DRS could not read the station marker step's result file ${resultFile(temp)}: `
+    + 'Permission denied \\(test\\)\\. The change may have been saved: check the station markers at the cursor before you try again\\.$'));
+  assert.ok(unread.caption.endsWith(`\r\n${unread.value}`), unread.caption);
+  assert.deepEqual([undeleted.status, undeleted.log, undeleted.x], ['ok', reopened, 0.25e9], undeleted.value);
+  assert.match(undeleted.caption, new RegExp(`\r\nStation marker added at the cursor\\. DRS could not delete its result file ${resultFile(temp)}: `
+    + 'Permission denied \\(test\\)\\.$'));
+  const left = await readdir(temp);
+  assert.equal(left.length, 1, 'the undeleted result file');
+  await rm(join(temp, left[0]));
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label).slice(-3), ['fallback', 'unread', 'undeleted'],
+    'each change was saved');
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
 });
 

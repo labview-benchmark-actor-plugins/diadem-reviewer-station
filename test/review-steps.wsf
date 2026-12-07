@@ -294,24 +294,29 @@ End Class
 
 Dim Data, View, eRefTypeNameName, DataTypeChnFloat64, fso, librarySource, libraryFile, testLog, answers, nodeFails
 Dim closeFailure, reviewSheet, reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks, sequence, answerIndex, failure
-Dim added, displaced, originalValue
+Dim added, displaced, originalValue, checkCode, stepCode, hideFolder, resultFails
 eRefTypeNameName = 3
 DataTypeChnFloat64 = 8
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set libraryFile = fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\review.vbs"), 1)
 librarySource = libraryFile.ReadAll
 libraryFile.Close
-' Keep every step, caption, menu and station marker procedure real; record the review's close, Node.js run and
-' reopen around them. Node.js runs for real.
+' Keep every step, caption, menu and station marker procedure real; record the review's close, Node.js runs and
+' reopen around them, and fail the result file's read or delete on request. Node.js runs for real.
 Dim seam
 For Each seam In Array("Sub DrsOpenReview(tdms)", "Function DrsCloseReview(groupCount, rootValues, callbacks)", "Function DrsRunNode(command)", _
-                       "  DrsRunNode = CreateObject(")
+                       "  DrsRunNode = CreateObject(", "Function DrsReadResult(fso, file)", "  DrsReadResult = Empty", _
+                       "Then DrsReadResult = Array(", "Sub DrsDeleteResult(fso, file)")
   If UBound(Split(librarySource, seam)) <> 1 Then Err.Raise 1515, "Test", "Expected one " & seam & " in review.vbs."
 Next
 librarySource = Replace(librarySource, "Sub DrsOpenReview(tdms)", "Sub DrsOpenReviewUnderTest(tdms)")
 librarySource = Replace(librarySource, "Function DrsCloseReview(groupCount, rootValues, callbacks)", "Function DrsCloseReviewUnderTest(groupCount, rootValues, callbacks)")
 librarySource = Replace(librarySource, "Function DrsRunNode(command)", "Function DrsRunNodeUnderTest(command)")
 librarySource = Replace(librarySource, "  DrsRunNode = CreateObject(", "  DrsRunNodeUnderTest = CreateObject(")
+librarySource = Replace(librarySource, "Function DrsReadResult(fso, file)", "Function DrsReadResultUnderTest(fso, file)")
+librarySource = Replace(librarySource, "  DrsReadResult = Empty", "  DrsReadResultUnderTest = Empty")
+librarySource = Replace(librarySource, "Then DrsReadResult = Array(", "Then DrsReadResultUnderTest = Array(")
+librarySource = Replace(librarySource, "Sub DrsDeleteResult(fso, file)", "Sub DrsDeleteResultUnderTest(fso, file)")
 ExecuteGlobal librarySource
 
 Sub Note(entry)
@@ -325,14 +330,45 @@ Function DrsCloseReview(groupCount, rootValues, callbacks)
   DrsCloseReview = closeFailure
 End Function
 
+' nodeFails "on" fails every Node.js start, "step" only the station marker step's, after its result file is checked.
 Function DrsRunNode(command)
-  Dim at
+  Dim at, file, folder
+  If InStr(command, " check-result ") > 0 Then
+    Call Note("check")
+    If nodeFails = "on" Then Err.Raise 70, "Test", "Permission denied (test)."
+    If IsEmpty(checkCode) Then DrsRunNode = DrsRunNodeUnderTest(command) Else DrsRunNode = checkCode
+    Exit Function
+  End If
   ' The UTC offset passed to tools/station-marker.mjs, if any, is logged with the run.
   at = InStr(command, " --utc-offset=")
   If at > 0 Then Call Note("node" & Mid(command, at, Len(" --utc-offset=+00:00"))) Else Call Note("node")
-  If nodeFails Then Err.Raise 70, "Test", "Permission denied (test)."
+  If nodeFails <> "off" Then Err.Raise 70, "Test", "Permission denied (test)."
+  If Not IsEmpty(stepCode) Then
+    DrsRunNode = stepCode
+    Exit Function
+  End If
+  If Not hideFolder Then
+    DrsRunNode = DrsRunNodeUnderTest(command)
+    Exit Function
+  End If
+  ' The result file's folder is away while the step runs, as if it changed after the check.
+  at = InStrRev(command, " --result ")
+  file = Mid(command, at + Len(" --result ") + 1, Len(command) - at - Len(" --result ") - 1)
+  folder = fso.GetParentFolderName(file)
+  Call fso.MoveFolder(folder, folder & "-away")
   DrsRunNode = DrsRunNodeUnderTest(command)
+  Call fso.MoveFolder(folder & "-away", folder)
 End Function
+
+Function DrsReadResult(fso, file)
+  If resultFails = "read" Then Err.Raise 70, "Test", "Permission denied (test)."
+  DrsReadResult = DrsReadResultUnderTest(fso, file)
+End Function
+
+Sub DrsDeleteResult(fso, file)
+  If resultFails = "delete" Then Err.Raise 70, "Test", "Permission denied (test)."
+  Call DrsDeleteResultUnderTest(fso, file)
+End Sub
 
 Sub DrsOpenReview(tdms)
   Call Note("open")
@@ -490,7 +526,11 @@ Sub OpenTestReview(fields)
   reviewCallbacks = Array("", "", "")
   View.Events.OnCursorChanged = ""
   closeFailure = ""
-  nodeFails = False
+  nodeFails = "off"
+  checkCode = Empty
+  stepCode = Empty
+  hideFolder = False
+  resultFails = "off"
   reviewSheet.Cursor.X1 = 0
   Call DrsReviewOpened(reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks)
   reviewSheet.Cursor.Events = True
@@ -593,7 +633,15 @@ Sub Run(fields)
           Err.Raise 1515, "Test", "Unknown property operation " & fields(2)
       End Select
     Case "nodefail"
-      nodeFails = (fields(2) = "on")
+      nodeFails = fields(2)
+    Case "checkcode"
+      If fields(2) = "off" Then checkCode = Empty Else checkCode = CLng(fields(2))
+    Case "stepcode"
+      If fields(2) = "off" Then stepCode = Empty Else stepCode = CLng(fields(2))
+    Case "hidefolder"
+      hideFolder = (fields(2) = "on")
+    Case "resultfail"
+      resultFails = fields(2)
     Case "closefail"
       closeFailure = "[1520] Callback removal refused (test)."
     Case "callback"

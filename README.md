@@ -123,11 +123,15 @@ later, as CI runs.
   `not-converted` or `failed`), the marker id and a message; only `ok` exits 0. `refused` and `failed` saved nothing;
   `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`: the message says so, and the change
   is kept for the run's next conversion, which merges the sidecar. `--result` is checked before any
-  edit, and again before the result is written, and the step exits 2 with the reason on stderr and writes nothing
-  when it is in the run folder, in any other LBA run (a `captures\run-*` folder, or a folder at or above it holding
-  an LBA run file such as `capture.json`, found as for the station root) or in the station root (each as given, or
-  once links on its path are resolved), in a folder that does not exist, or is itself a link or a folder. The result
-  is written as a new file renamed over that name, so it never writes through a link.
+  edit, and again before the result is written, and the step writes nothing and exits with the reason on stderr and
+  as its exit code (`RESULT_EXIT`, which the review names, as DIAdem runs the step without a console) when it is
+  missing (2), in the run folder (3), in any other LBA run (4: a `captures\run-*` folder, or a folder at or above it
+  holding an LBA run file such as `capture.json`, found as for the station root) or in the station root (5), each as
+  given or once links on its path are resolved, in a folder that does not exist (6), or is itself a link or a folder
+  (7). A `--result` that changed during the step gets no result (9), though the change may be saved. The result is
+  written as a new file renamed over that name, so it never writes through a link. `check-result`, with
+  `--run-folder`, `--station-root` and `--result`, only checks a `--result` so, and that a file can be written in
+  its folder (8 otherwise), and leaves no file: the review runs it before it closes.
 - `src/uniform.mjs`: the `Uniform` group
   ([ADR-0010](docs/architecture/adr/ADR-0010-sv-analyses-that-fit.md)): each CPU, RAM, disk and GPU curve on a
   0.1 s grid by linear interpolation, NaN before the first sample, after the last and in a gap of more than 0.5 s;
@@ -223,7 +227,7 @@ its text box and every chart follow (DRS-REQ-023, [ADR-0019](docs/architecture/a
   median written interval (E3); exactly twice is not a gap.
 - **Previous** and **Next DETT event of a type or VI...**, and **Previous** and **Next VISA call slower than...** (E2).
   DIAdem asks for the type number and the VI (empty matches any; it offers those of the first DETT event at the
-  shown frame), or for the duration in seconds.
+  shown frame), or for the duration in milliseconds, such as 12.5.
 - **Add station marker at cursor...**, with a plain-text label of at most 80 characters, and **Remove station marker
   '&lt;label&gt;'** for a station marker at the cursor (P4).
 
@@ -257,7 +261,15 @@ stays, in order; if one of DRS's names is listed twice, or the lists cannot be r
 is saved and DIAdem shows the reason. Only a failed open restores those events as they were before it. A run
 converted with the operator's UTC offset
 (`--utc-offset`) is converted again with the offset its `run.tdms` records. Node.js 24 or later on DIAdem's `PATH` is a precondition:
-if DIAdem cannot start it, nothing is saved, the review opens again and DIAdem shows the reason. A refused change,
+if DIAdem cannot start it, nothing is saved and DIAdem shows the reason, with the review still open, or opened again
+if the review had closed. Before the review closes, DRS chooses where the step writes its result: a new file in the
+first of the temporary folder (`TEMP`), `%LOCALAPPDATA%` and the station root's parent folder that
+`tools\station-marker.mjs check-result` accepts, so outside the run folder, any LBA run and the station root, and
+writable. If none is, nothing is saved, the review stays open, and DIAdem names each file tried and why. A result
+file that the step itself refuses is named with its reason. If the step ran but its result cannot be read, or it
+wrote none, the review still opens again at the cursor, and DIAdem says that the change may have been saved: check
+the station markers at the cursor before you try again. A result file that cannot be deleted afterwards is named in
+the text box. A refused change,
 such as a longer label, a label with a character that DIAdem 2026 cannot read (use plain text) or an unknown id,
 leaves the sidecar as it was and the review open, and DIAdem shows the reason.
 

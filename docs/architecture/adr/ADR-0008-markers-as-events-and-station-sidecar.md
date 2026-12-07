@@ -65,7 +65,14 @@ a list of start and end positions
    events, by name, so another script's stay in order; it refuses the edit
    when it cannot tell its own entry. Only a failed open restores those events
    as they were. The step's result file must lie outside every LBA run and the
-   station root.
+   station root. The review chooses it before it closes, with the step's own
+   check (`check-result`): the first writable one in the temporary folder,
+   `%LOCALAPPDATA%` or the station root's parent; with none, it refuses the
+   edit and stays open. The step's exit code names a refused result file,
+   since DIAdem runs it without a console. Once the review has closed, it
+   opens again at the cursor whatever happens to the result file; one that
+   cannot be read, or is missing after the step ran, may hide a saved change,
+   so the review says to check before trying again.
 4. **Events.** The layout script offers searches over the shared time base:
    markers by kind or label text, and windows around a marker in which DETT
    events, VISA calls or curves meet a condition. Results become status

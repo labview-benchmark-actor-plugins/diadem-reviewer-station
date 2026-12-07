@@ -4,6 +4,10 @@
 //
 //   node tools/station-marker.mjs add --instant-ns=<ns> --label-hex=<hex> [--utc-offset=<+hh:mm>] --run-folder <dir> --station-root <dir> --result <file>
 //   node tools/station-marker.mjs remove --id-hex=<hex> [--utc-offset=<+hh:mm>] --run-folder <dir> --station-root <dir> --result <file>
+//   node tools/station-marker.mjs check-result --run-folder <dir> --station-root <dir> --result <file>
+//
+// check-result only checks --result, as below, and that a file can be written beside it, then exits 0 without leaving
+// one: the review runs it before it closes, to choose where the step's result goes (ADR-0008 decision 3).
 //
 // --instant-ns is the cursor in whole nanoseconds after the run's first frame. Text arrives as UTF-16 code units of
 // four hex digits each, so neither quoting nor a code page applies on the command line. The result file is UTF-16
@@ -24,7 +28,8 @@
 // a folder at or above it that holds an LBA run marker, as checkStationRoot finds one) and outside the station root,
 // which holds each run's station markers, both as given and once links on its path are resolved; and not itself a link
 // or anything but a file. It is written as a new file renamed over that name, so a link put there meanwhile is
-// replaced, never followed. A refused --result exits 2 with the reason on stderr and writes nothing.
+// replaced, never followed. A refused --result writes nothing and exits with its reason's code in RESULT_EXIT, the
+// reason also on stderr: DIAdem runs the step without a console, so the review names the reason from the code.
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -50,6 +55,11 @@ const OPTIONS = {
 const REOPEN = 'Close DIAdem without saving and open the run again with tools\\open-review.ps1';
 // A second step on the same run waits this long for the first, which keeps the lock while it converts the run.
 export const TOOL_LOCK_TIMEOUT_MS = 30000;
+// The exit code of each refused --result, which diadem/review.vbs names (DrsResultReason); changed is a result that the
+// step, having run, did not write because --result changed meanwhile, so the step's change may be saved.
+export const RESULT_EXIT = Object.freeze({
+  missing: 2, 'run-folder': 3, 'lba-run': 4, 'station-root': 5, 'no-folder': 6, 'not-file': 7, 'not-writable': 8, changed: 9,
+});
 
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 const clause = (text) => oneLine(text).replace(/[\s.]+$/, '');
@@ -136,49 +146,67 @@ export async function stationMarkerStep(args, { convertFs, markerFs, lockTimeout
   }
 }
 
+const refuse = (reason, refusal) => ({ reason, refusal });
+
 /**
  * Where the result is written, checked before any edit: { path, folder } with the folder's links resolved, or
- * { refusal } when --result is missing, in the run folder, in any other LBA run or in the station root (each as given
- * or once links are resolved), in a folder that does not exist, or names a link or anything but a regular file.
+ * { reason, refusal } when --result is missing, in the run folder, in any other LBA run or in the station root (each
+ * as given or once links are resolved), in a folder that does not exist, or names a link or anything but a regular
+ * file. The reason is a key of RESULT_EXIT.
  */
 export async function resultTarget(args) {
   const { values } = parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: false });
-  if (typeof values.result !== 'string' || values.result === '') return { refusal: 'Give --result' };
+  if (typeof values.result !== 'string' || values.result === '') return refuse('missing', 'Give --result');
   const given = resolve(values.result);
   const runFolder = typeof values['run-folder'] === 'string' && values['run-folder'] !== '' ? resolve(values['run-folder']) : null;
-  const inRun = { refusal: 'Give --result outside the LBA run folder' };
+  const inRun = refuse('run-folder', 'Give --result outside the LBA run folder');
   if (runFolder !== null && isWithin(given, runFolder)) return inRun;
   let folder;
   try {
     folder = await realpath(dirname(given));
   } catch {
-    return { refusal: 'Give --result in a folder that exists' };
+    return refuse('no-folder', 'Give --result in a folder that exists');
   }
   const path = join(folder, basename(given));
   if (runFolder !== null && isWithin(path, await realpathOfExisting(runFolder))) return inRun;
   // Any other run is LBA's too: found as checkStationRoot finds one, failing closed on a folder it cannot read.
   for (const candidate of new Set([given, path])) {
-    if (insideCapturesRun(candidate)) return { refusal: `Give --result outside any LBA run folder (${candidate} is in a captures\\run-* folder)` };
+    if (insideCapturesRun(candidate)) return refuse('lba-run', `Give --result outside any LBA run folder (${candidate} is in a captures\\run-* folder)`);
   }
   for (const dir of new Set([dirname(given), folder])) {
     const run = await enclosingLbaRun(dir);
-    if (run !== null) return { refusal: `Give --result outside any LBA run folder (${run.dir} holds ${run.marker})` };
+    if (run !== null) return refuse('lba-run', `Give --result outside any LBA run folder (${run.dir} holds ${run.marker})`);
   }
   const stationRoot = typeof values['station-root'] === 'string' && values['station-root'] !== '' ? resolve(values['station-root']) : null;
   if (stationRoot !== null) {
     const roots = [stationRoot, await realpathOfExisting(stationRoot)];
     if ([given, path].some((candidate) => roots.some((root) => isWithin(candidate, root)))) {
-      return { refusal: 'Give --result outside the station root, which holds the station markers of each run' };
+      return refuse('station-root', 'Give --result outside the station root, which holds the station markers of each run');
     }
   }
   const leaf = await lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
-  if (leaf !== null && !leaf.isFile()) return { refusal: 'Give --result as a new or regular file, not a link or a folder' };
+  if (leaf !== null && !leaf.isFile()) return refuse('not-file', 'Give --result as a new or regular file, not a link or a folder');
   return { path, folder };
 }
 
+const besideResult = ({ path, folder }) => join(folder, `.${basename(path)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+
+// check-result: a new file can be written beside the result; it is removed again.
+async function writable(target) {
+  const temp = besideResult(target);
+  try {
+    await writeFile(temp, '', { flag: 'wx' });
+  } catch {
+    return false;
+  }
+  await rm(temp, { force: true });
+  return true;
+}
+
 // A new file beside the result, renamed over its name: a link at that name is replaced, never followed.
-async function writeResult({ path, folder }, text) {
-  const temp = join(folder, `.${basename(path)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+async function writeResult(target, text) {
+  const { path } = target;
+  const temp = besideResult(target);
   await writeFile(temp, text, { encoding: 'utf16le', flag: 'wx' });
   try {
     await rename(temp, path);
@@ -192,14 +220,19 @@ async function main(args) {
   const target = await resultTarget(args);
   if (target.refusal) {
     process.stderr.write(`${target.refusal}; nothing was saved.\n`);
-    return 2;
+    return RESULT_EXIT[target.reason];
+  }
+  if (parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: false }).positionals[0] === 'check-result') {
+    if (await writable(target)) return 0;
+    process.stderr.write('Give --result in a folder where a file can be written; nothing was saved.\n');
+    return RESULT_EXIT['not-writable'];
   }
   const [status, id, message] = await stationMarkerStep(args);
   // The result's folder is checked again: one swapped for a link during the step gets no result.
   const again = await resultTarget(args);
   if (again.refusal || again.path !== target.path) {
     process.stderr.write(`The station marker step ended with ${status}, but --result changed during it, so no result was written.\n`);
-    return 2;
+    return RESULT_EXIT.changed;
   }
   await writeResult(target, `\uFEFF${status}\r\n${oneLine(id)}\r\n${oneLine(message)}\r\n`);
   return status === 'ok' ? 0 : 1;

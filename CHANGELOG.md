@@ -26,13 +26,19 @@ All notable changes to this repository are recorded here. The format follows
   as the review opened them, else nothing is saved or removed. `tools/station-marker.mjs` keeps the sidecar's lock
   until it has published `run.tdms`, so the later of two steps' marker sets is published, and refuses before any edit
   a `--result` that is a link or a folder, or lies in the run folder, in any other LBA run or in the station root,
-  as given or once links are resolved; it writes the result as a new file renamed into place. The review closes for a
+  as given or once links are resolved; it writes the result as a new file renamed into place, and its exit code names
+  the reason it refused one. Before it closes, the review chooses the result file with `tools/station-marker.mjs
+  check-result`: in the temporary folder, `%LOCALAPPDATA%` or the station root's parent, whichever is first outside
+  the run, any LBA run and the station root, and writable; with none, it refuses and stays open. After the step, the
+  review opens again at the cursor even when its result file cannot be read or deleted, and says when the change may
+  have been saved. The review closes for a
   station marker by removing only the user commands it added to VIEW's events, by name, so another script's stay in
   order, and refuses the edit when it cannot tell its own; only a failed open restores the events as they were. It converts a run whose conversion used the operator's UTC offset again with the
   offset `run.tdms` records, which the review passes as `--utc-offset`; when the conversion is still refused, it
   reports `not-converted`: `run.tdms` was not updated and the change is kept for the run's next conversion. A repeated
   step visits rows at one instant in row order only while the cursor stays where the step left it; after the cursor
-  moves, even back to the same instant, the step starts from the cursor, and a step's note is gone for good. Host-free regressions run
+  moves, even back to the same instant, the step starts from the cursor, and a step's note is gone for good. The VISA
+  step's duration is entered in milliseconds. Host-free regressions run
   `diadem/review.vbs` against DIAdem stand-ins and the agent stub's known answers; native acceptance remains #35's.
 - A trace check before DIAdem (#73, DRS-REQ-024): `tools/check-traces.ps1`
   checks a run's DETT and NI I/O Trace files and their timing against the

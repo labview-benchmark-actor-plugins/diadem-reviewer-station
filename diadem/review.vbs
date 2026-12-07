@@ -1042,6 +1042,7 @@ End Function
 ' and root properties hold just this review, so no data of the operator's is removed.
 Function DrsEditStationMarkers(x, args, done)
   Dim fso, tdms, stationRunDir, runFolder, result, command, code, outcome, failures, message, sheet, shape, offset, refusal
+  Dim script, places, started, unread, undeleted
   Call DrsRequire(Not IsEmpty(DrsReviewTdms), "This review was not opened by DRS. Open the run with tools\open-review.ps1.")
   Call DrsRequire(Len("" & DrsReviewTools) > 0, "Station markers need the station's tools folder. Open the run with tools\open-review.ps1.")
   shape = DrsPortalShape()
@@ -1068,34 +1069,42 @@ Function DrsEditStationMarkers(x, args, done)
       "so the run cannot be converted again with it. Open the run again with tools\open-review.ps1. Nothing was saved.")
     offset = " --utc-offset=" & offset
   End If
-  result = fso.BuildPath(fso.GetSpecialFolder(2), "drs-station-marker-" & fso.GetTempName())
-  command = """node"" " & DrsArg(fso.BuildPath(DrsReviewTools, "station-marker.mjs")) & " " & args & offset & _
-    " --run-folder " & DrsArg(runFolder) & " --station-root " & DrsArg(fso.GetParentFolderName(stationRunDir)) & _
-    " --result " & DrsArg(result)
+  script = fso.BuildPath(DrsReviewTools, "station-marker.mjs")
+  places = " --run-folder " & DrsArg(runFolder) & " --station-root " & DrsArg(fso.GetParentFolderName(stationRunDir))
+  result = DrsResultFile(fso, script, places, fso.GetParentFolderName(stationRunDir))
+  command = """node"" " & DrsArg(script) & " " & args & offset & places & " --result " & DrsArg(result)
   failures = DrsCloseReview(DrsReviewGroupCount, DrsReviewRootValues, DrsReviewCallbacks)
   DrsReviewTdms = Empty
   Call DrsRequire(Len(failures) = 0, "The review could not be closed to save the station marker; nothing was saved. " & _
     "Close DIAdem without saving and open the run again. " & failures)
+  ' Once the review is closed, nothing here raises before it opens again at the cursor.
   On Error Resume Next
   code = DrsRunNode(command)
-  If Err.Number <> 0 Then
-    code = -1
-    message = " Node.js could not be started from DIAdem: " & Err.Description
-  End If
-  On Error GoTo 0
+  If Err.Number <> 0 Then started = DrsClause(Err.Description)
+  Err.Clear
   outcome = DrsReadResult(fso, result)
-  If IsEmpty(outcome) Then
-    outcome = Array("failed", "", "The station marker step gave no result (exit code " & code & ")." & message & _
-      " Check that Node.js 24 or later is on PATH; the run was opened again as it was.")
+  If Err.Number <> 0 Then unread = DrsClause(Err.Description)
+  Err.Clear
+  Call DrsDeleteResult(fso, result)
+  If Err.Number <> 0 Then undeleted = " DRS could not delete its result file " & result & ": " & DrsClause(Err.Description) & "."
+  On Error GoTo 0
+  If Len(started) > 0 Then
+    outcome = Array("failed", "", "Node.js could not be started from DIAdem: " & started & ". Check that Node.js 24 or later " & _
+      "is on PATH. Nothing was saved; the run was opened again as it was.")
+  ElseIf Len(unread) > 0 Then
+    outcome = Array("failed", "", "DRS could not read the station marker step's result file " & result & ": " & unread & _
+      ". " & DrsMaybeSaved())
+  ElseIf IsEmpty(outcome) Then
+    outcome = Array("failed", "", DrsNoResult(code, result))
   ElseIf code <> 0 And outcome(0) = "ok" Then
     outcome(0) = "failed"
-    outcome(2) = "The station marker step reported the change saved but ended with exit code " & code & "." & message & _
+    outcome(2) = "The station marker step reported the change saved but ended with exit code " & code & "." & _
       " Close DIAdem without saving and open the run again with tools\open-review.ps1."
   End If
   Call DrsOpenReview(tdms)
   Set sheet = DrsActiveReview()
   sheet.Cursor.X1 = x
-  If outcome(0) = "ok" Then message = done Else message = outcome(2)
+  If outcome(0) = "ok" Then message = done & undeleted Else message = outcome(2) & undeleted
   Call DrsShowNote(sheet, message)
   If outcome(0) <> "ok" Then Err.Raise vbObjectError + 1515, "DRS Review", message
   DrsEditStationMarkers = outcome(1)
@@ -1107,7 +1116,99 @@ Function DrsRunNode(command)
   DrsRunNode = CreateObject("WScript.Shell").Run(command, 0, True)
 End Function
 
-' tools/station-marker.mjs writes status, marker id and message as lines of UTF-16 text.
+' A step that ran but gave no readable result may still have saved the change.
+Function DrsMaybeSaved()
+  DrsMaybeSaved = "The change may have been saved: check the station markers at the cursor before you try again."
+End Function
+
+' Where tools/station-marker.mjs writes its result, chosen before the review closes: a new file in the first of the
+' temporary folder, %LOCALAPPDATA% and the station root's parent folder that the tool's check-result accepts, so
+' outside the run folder, any LBA run and the station root, and writable. When none is, or Node.js cannot check, it
+' raises the reason, so the review stays open and nothing is saved.
+Function DrsResultFile(fso, script, places, stationRoot)
+  Dim folder, seen, file, code, started, reason, tried
+  Set seen = CreateObject("Scripting.Dictionary")
+  seen.CompareMode = vbTextCompare
+  tried = ""
+  For Each folder In Array(DrsTempFolder(fso), CreateObject("WScript.Shell").Environment("Process")("LOCALAPPDATA"), _
+                           fso.GetParentFolderName(stationRoot))
+    If Len(folder) > 0 Then
+      folder = fso.GetAbsolutePathName(folder)
+      If Not seen.Exists(folder) Then
+        seen.Add folder, True
+        file = fso.BuildPath(folder, "drs-station-marker-" & fso.GetTempName())
+        started = ""
+        On Error Resume Next
+        code = DrsRunNode("""node"" " & DrsArg(script) & " check-result" & places & " --result " & DrsArg(file))
+        If Err.Number <> 0 Then started = DrsClause(Err.Description)
+        On Error GoTo 0
+        Call DrsRequire(Len(started) = 0, "Node.js could not be started from DIAdem: " & started & _
+          ". Check that Node.js 24 or later is on PATH. Nothing was saved.")
+        If code = 0 Then
+          DrsResultFile = file
+          Exit Function
+        End If
+        reason = DrsResultReason(code)
+        Call DrsRequire(Len(reason) > 0, "tools\station-marker.mjs could not check where to write its result (exit code " & code & _
+          "). Check that Node.js 24 or later is on PATH. Nothing was saved.")
+        If Len(tried) > 0 Then tried = tried & ";"
+        tried = tried & " " & file & " " & reason
+      End If
+    End If
+  Next
+  Err.Raise vbObjectError + 1515, "DRS Review", "DRS found no folder for the station marker step's result outside the run " & _
+    "folder, any LBA run and the station root:" & tried & ". Set TEMP to a folder outside them. Nothing was saved."
+End Function
+
+Function DrsTempFolder(fso)
+  On Error Resume Next
+  DrsTempFolder = ""
+  DrsTempFolder = fso.GetSpecialFolder(2).Path
+  Err.Clear
+End Function
+
+' The reason of a --result that tools/station-marker.mjs refused, from its exit code (RESULT_EXIT); "" for another code.
+Function DrsResultReason(code)
+  DrsResultReason = ""
+  Select Case code
+    Case 3
+      DrsResultReason = "is in the LBA run folder"
+    Case 4
+      DrsResultReason = "is in an LBA run folder"
+    Case 5
+      DrsResultReason = "is in the station root"
+    Case 6
+      DrsResultReason = "is in a folder that does not exist"
+    Case 7
+      DrsResultReason = "is a link or a folder"
+    Case 8
+      DrsResultReason = "is in a folder where no file can be written"
+  End Select
+End Function
+
+' Why the station marker step wrote no result, from its exit code.
+Function DrsNoResult(code, file)
+  Dim reason
+  reason = DrsResultReason(code)
+  If Len(reason) > 0 Then
+    DrsNoResult = "The station marker step refused its result file " & file & ", which " & reason & _
+      "; nothing was saved, and the run was opened again as it was."
+  ElseIf code = 9 Then
+    DrsNoResult = "The station marker step ran, but its result file " & file & " changed meanwhile, so it wrote none. " & DrsMaybeSaved()
+  Else
+    DrsNoResult = "The station marker step gave no result (exit code " & code & "). " & DrsMaybeSaved()
+  End If
+End Function
+
+' An error description as a clause, without its closing full stop.
+Function DrsClause(text)
+  DrsClause = Trim(text)
+  Do While Right(DrsClause, 1) = "."
+    DrsClause = Left(DrsClause, Len(DrsClause) - 1)
+  Loop
+End Function
+
+' tools/station-marker.mjs writes status, marker id and message as lines of UTF-16 text; Empty when it wrote none.
 Function DrsReadResult(fso, file)
   Dim stream, lines
   DrsReadResult = Empty
@@ -1115,9 +1216,12 @@ Function DrsReadResult(fso, file)
   Set stream = fso.OpenTextFile(file, 1, False, -1)
   lines = Split(stream.ReadAll(), vbCrLf)
   stream.Close
-  Call fso.DeleteFile(file)
   If UBound(lines) >= 2 Then DrsReadResult = Array(lines(0), lines(1), lines(2))
 End Function
+
+Sub DrsDeleteResult(fso, file)
+  If fso.FileExists(file) Then Call fso.DeleteFile(file)
+End Sub
 
 ' The operator's UTC offset as +hh:mm or -hh:mm, as tools/station-marker.mjs takes it; "" for anything but a whole
 ' number of minutes from -12:00 to +14:00.
