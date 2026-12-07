@@ -828,6 +828,149 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
 });
 
+// E6 (#77): a run long enough that a scan would show. Frames 10 ms apart, all written, with gaps at rows 5001 and 15001; a
+// DETT event 1 ms into each frame, rows 3 and 4 tied and one VI DIAdem cannot read; 1000 VISA calls; 10 markers.
+test('E6: a cursor step updates the review once and reads only a few rows of each channel', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-e6-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  for (const image of ['big-0.png', 'big-1.png']) await writeFile(join(parent, image), placeholderPng(4, 4));
+  const n = 20000;
+  const lin = (a, b, count) => Array.from({ length: count }, (_, i) => a + i * b);
+  const times = { Frames: lin(0, 0.01, n), DettEvents: lin(0.001, 0.01, n), VisaCalls: lin(0.005, 0.2, 1000), Markers: lin(10.005, 20, 10) };
+  times.DettEvents[3] = times.DettEvents[2];
+  const lines = [['P', hex('lba_run_dir'), token(parent)], ['P', hex('absent_inputs'), token('')]];
+  const fill = (group, name, kind, count, ...values) => lines.push(['F', group, name, kind, String(count), ...values.map(token)]);
+  const put = (group, name, rows, value) => rows.forEach((row) => lines.push(['O', group, name, String(row), token(value)]));
+  fill('Frames', 'Time_s', 'lin', n, 0, 0.01);
+  fill('Frames', 'FrameIndex', 'lin', n, 0, 1);
+  fill('Frames', 'Image', 'cycle', n, 'big-0.png', 'big-1.png');
+  for (const name of ['Written', 'ArrivalTimed', 'DettCount']) fill('Frames', name, 'const', n, 1);
+  for (const name of ['VisaCount', 'MarkerCount', 'FirstVisaRow']) fill('Frames', name, 'const', n, 0);
+  fill('Frames', 'ShownRow', 'lin', n, 1, 1);
+  fill('Frames', 'FirstDettRow', 'lin', n, 1, 1);
+  fill('Frames', 'NextWrittenRow', 'lin', n, 2, 1);
+  put('Frames', 'NextWrittenRow', [n], 0);
+  fill('Frames', 'PrevWrittenRow', 'lin', n, 0, 1);
+  fill('Frames', 'Interval_s', 'const', n, 0.01);
+  put('Frames', 'Interval_s', [1], null);
+  fill('Frames', 'Gap', 'const', n, 0);
+  put('Frames', 'Gap', [5001, 15001], 1);
+  fill('DettEvents', 'Time_s', 'lin', n, 0.001, 0.01);
+  put('DettEvents', 'Time_s', [4], times.DettEvents[3]);
+  fill('DettEvents', 'EventType', 'const', n, 26);
+  put('DettEvents', 'EventType', [777, 7777, 9999], 27);
+  fill('DettEvents', 'VI', 'const', n, 'Main.vi');
+  put('DettEvents', 'VI', [777, 7777], 'Rare.vi');
+  put('DettEvents', 'VI', [12345], `Emoji ${EMOJI}.vi`);
+  fill('DettEvents', 'Event', 'const', n, 'Value Change');
+  fill('VisaCalls', 'Time_s', 'lin', 1000, 0.005, 0.2);
+  fill('VisaCalls', 'Duration_s', 'const', 1000, 0.001);
+  put('VisaCalls', 'Duration_s', [100, 500, 900], 0.5);
+  fill('VisaCalls', 'Call', 'const', 1000, 'viRead');
+  fill('Markers', 'Time_s', 'lin', 10, 10.005, 20);
+  for (const name of ['Kind', 'Id', 'Label']) fill('Markers', name, 'const', 10, name === 'Kind' ? 'user-marker' : 'x');
+  lines.push(['REVIEW', hex(join(parent, RUN_FILE)), hex(TOOLS)]);
+
+  // The rows each step goes to, as in E2: strictly after or before the cursor, or the next matching row from where the
+  // same step left the cursor.
+  const rows = (count, keep = () => true) => Array.from({ length: count }, (_, i) => i + 1).filter(keep);
+  const lists = {
+    marker: ['Markers', rows(10)],
+    gap: ['Frames', [5001, 15001]],
+    rare: ['DettEvents', [777, 7777]],
+    type26: ['DettEvents', rows(n, (row) => ![777, 7777, 9999].includes(row))],
+    main: ['DettEvents', rows(n, (row) => ![777, 7777, 12345].includes(row))],
+    visa: ['VisaCalls', [100, 500, 900]],
+  };
+  let x = 0;
+  let place = null;
+  const expectStep = (key, direction) => {
+    const [group, list] = lists[key];
+    const at = (row) => times[group][row - 1];
+    let index;
+    if (place?.key === key && place.x === x) index = place.index + (direction === 'next' ? 1 : -1);
+    else index = direction === 'next' ? list.filter((row) => at(row) <= x).length : list.filter((row) => at(row) < x).length - 1;
+    if (index < 0 || index >= list.length) return 0;
+    x = at(list[index]);
+    place = { key, index, x };
+    return list[index];
+  };
+  const expectFrame = (direction) => {
+    const packet = times.Frames.filter((time) => time <= x).length;
+    const row = { first: 1, last: n, next: packet + 1, previous: packet - 1 }[direction];
+    x = times.Frames[row - 1];
+    place = { key: 'frame' };
+    return row;
+  };
+  const script = [];
+  const set = (to) => {
+    x = to;
+    place = null;
+    script.push({ line: ['set', token(to)] });
+  };
+  const step = (line, row, first = false) => script.push({ line, row, x, direction: line[1], first });
+  const frame = (direction) => step(['frame', direction], expectFrame(direction));
+  const event = (line, key, first) => step(line, expectStep(key, line[1]), first);
+
+  set(100.004);
+  ['next', 'next', 'previous', 'first', 'last'].forEach(frame);
+  set(100.004);
+  ['next', 'next', 'previous'].forEach((direction, i) => event(['marker', direction], 'marker', i === 0));
+  set(100.004);
+  ['next', 'next', 'previous'].forEach((direction, i) => event(['gap', direction], 'gap', i === 0));
+  set(100.004);
+  ['next', 'previous', 'previous', 'previous'].forEach((direction, i) => event(['dett', direction, token(27), token('Rare.vi')], 'rare', i === 0));
+  // VIEW may not call the callback for a cursor set to where it is, as for the tied rows 3 and 4: the step calls it.
+  script.push({ line: ['cursorevents', 'change'] });
+  set(0.0205);
+  ['next', 'next', 'next'].forEach((direction, i) => event(['dett', direction, token(26), '*'], 'type26', i === 0));
+  script.push({ line: ['cursorevents', 'always'] });
+  // A block with a VI DIAdem cannot read is read row by row once; that VI matches none.
+  set(123.44);
+  ['next', 'next'].forEach((direction, i) => event(['dett', direction, '*', token('Main.vi')], 'main', i === 0));
+  set(100.004);
+  ['next', 'next', 'previous', 'previous'].forEach((direction, i) => event(['visa', direction, token(0.1)], 'visa', i === 0));
+  assert.deepEqual(script.filter((op) => op.row !== undefined).map((op) => op.row),
+    [10002, 10003, 10002, 1, n, 6, 7, 6, 15001, 0, 5001, 0, 7777, 777, 0, 3, 4, 5, 12346, 12347, 900, 0, 500, 100], 'the model');
+
+  const output = runScript([...lines, ...script.flatMap((op) => [['X', ...op.line], ['X', 'counts']])], process.env);
+  assert.equal(output.length, 2 * script.length);
+  // A binary search over the run's frames reads about log2(n) times; a step reads at most three such searches' worth.
+  const limit = 32 + 3 * Math.ceil(Math.log2(n + 1));
+  for (const [i, op] of script.entries()) {
+    const [[, , status, value, cursor, caption], [, , , counts]] = [output[2 * i], output[2 * i + 1]];
+    const where = `step ${i + 1}: ${op.line.join(' ')}`;
+    assert.equal(status, 'ok', `${where}: ${unhex(value)}`);
+    if (op.row === undefined) continue;
+    assert.equal(unhex(value), String(op.row), where);
+    assert.ok(Math.abs(Number(cursor) - op.x * 1e9) <= 1, `${where}: cursor at ${cursor} ns, expected ${op.x} s`);
+    const shown = unhex(caption);
+    for (const part of op.row ? [`Stepped to the ${op.direction} `, `, row ${op.row}.`] : [`No ${op.direction} `, '; the cursor stays.']) {
+      assert.ok(shown.includes(part), `${where}: ${JSON.stringify(shown)}`);
+    }
+    const [callbacks, refreshes, deadRefreshes, captions, liveCaptions, pictures, reads, blocks, autoRefresh] = unhex(counts).split(',');
+    assert.deepEqual({ callbacks, refreshes, deadRefreshes, captions, liveCaptions, autoRefresh },
+      { callbacks: '1', refreshes: '1', deadRefreshes: '0', captions: '1', liveCaptions: '0', autoRefresh: 'True' },
+      `${where}: one callback, one caption written while VIEW waits, then one effective refresh`);
+    assert.ok(Number(pictures) <= 1, `${where}: ${pictures} picture writes`);
+    // The first step of a filter lists its rows from blocks; the VI block that DIAdem cannot read is read row by row.
+    const listed = op.first && op.line[0] === 'dett' && op.line[2] === '*' ? n : 0;
+    assert.ok(Number(reads) <= limit + listed, `${where}: ${reads} values read, at most ${limit + listed}`);
+    assert.ok(Number(blocks) <= (op.first ? 3 : 0), `${where}: ${blocks} blocks read`);
+  }
+
+  // The native E6 timing: 20 steps of each kind that moved the cursor, the cursor back where it was, and only times and
+  // counts in its report. Here every sample takes 1 ms.
+  const [timed, after] = runScript([...lines, ['X', 'set', token(100.004)], ['X', 'timesteps'], ['X', 'counts']], process.env).slice(1);
+  assert.deepEqual([timed[2], Number(timed[4]), unhex(timed[6])], ['ok', 100.004e9, 'logfile'], unhex(timed[3]));
+  const kinds = ['frame', 'marker', 'gap', 'dett', 'visa'].map((kind) => `; ${kind} n=20 median_ms=1; max_ms=1`).join('');
+  assert.match(unhex(timed[3]), new RegExp(`^E6: 100 cursor steps with E1 shown; median_ms=1; max_ms=1; boundary steps \\d+ median_ms=1; max_ms=1${kinds}; `
+    + 'callback without redraw n=20 median_ms=1; max_ms=1$'));
+  assert.equal(unhex(after[3]).split(',').at(-1), 'True', 'VIEW refreshes itself again afterwards');
+});
+
 test('E3: a run without a median written interval gets the timing sheet without a histogram', {
   skip: process.platform !== 'win32',
 }, () => {

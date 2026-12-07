@@ -62,6 +62,11 @@ All notable changes to this repository are recorded here. The format follows
 - The station marker step's result-file refusal codes are now 64 to 71, outside the exit codes Node.js uses itself
   (#78). Before, a Node.js failure after the step saved its edit, such as 5 for a fatal V8 error, read as a refused
   result file, and the review said nothing was saved; it now says the change may have been saved.
+- A step of the review's context menu stays within the E6 budget (#77): each step builds the list of rows it can stop
+  at once per review open and finds its place by binary search, instead of reading a channel from the cursor (a gap
+  step read every frame); the cursor callback reads each channel once; and VIEW redraws once per step, with its
+  `AutoRefresh` off while the cursor, picture and text box change, instead of once for each. `DrsTimeSteps` times the
+  100 steps of E6 with E1 shown.
 
 ## [0.1.0] - 2026-12-06
 

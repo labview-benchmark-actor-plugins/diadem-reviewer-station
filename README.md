@@ -205,7 +205,9 @@ that counts as loaded channels, so the launcher refuses until the portal is empt
 If there is other work open, leave it alone and defer the trial.
 No Python or PyWin32 is needed for this VBScript route. Once the review is open,
 move the VIEW crosshair; in SCRIPT, `Call DrsTimeCursorSteps()` runs the 100-step
-measurement of T-015.
+measurement of T-015, and `Call DrsTimeSteps()` the 100 context menu steps of E6 with
+E1 shown (limit: median at most 1000 ms, maximum at most 2000 ms, #48). Both write the
+median and maximum to the DIAdem logfile.
 
 The entire launch is serialized by a Windows-session mutex, including the
 input variables and the result read. A concurrent launch is refused before
@@ -237,7 +239,10 @@ At a boundary, or with no match, the cursor stays and the text box says so. Repe
 step visits rows at one instant in row order while the cursor stays where the step left it; once the cursor moves,
 even away and back to the same instant, the next step starts strictly after (or before) the cursor. A step's or a
 station marker's note in the text box goes once the cursor leaves its instant, and does not come back with the
-cursor. Besides the frame,
+cursor. A step finds its place in a list of the rows it can stop at, which it builds on its first use after the
+review opens (for a DETT or VISA step, the first use with that type, VI or duration); it follows a change in a channel's
+length, but a value edited by hand in the review's channels only after the review is opened again. Each step redraws
+VIEW once (E6, #77). Besides the frame,
 the text box shows
 the written frame nearest the cursor and its distance (P5), and the shown frame's interval and whether it is a gap,
 with the DETT events and NI I/O Trace calls from it up to the next written frame: their counts, the first VI and
