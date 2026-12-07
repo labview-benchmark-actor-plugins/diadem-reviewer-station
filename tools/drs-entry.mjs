@@ -9,6 +9,11 @@
 //   {"action":"requirements","snapshotPath":<file>,"stationRoot":<dir>}           the station root, supported
 //                                                                                 DIAdem, then the snapshot
 //                                                                                 converted under the root
+//   {"action":"check-traces","runFolder":<dir>,"expectUtcOffset":"+hh:mm"?}       the run's traces checked as
+//                                                                                 conversion reads them
+//                                                                                 (DRS-REQ-024): {"code":0,"check":
+//                                                                                 {...}}; nothing is written and
+//                                                                                 DIAdem is not detected
 //
 // Nothing is written before the station root and the DIAdem release are accepted. The DIAdem check reads the 64-bit
 // registration only; it never starts DIAdem or inspects its license. DRS_DIADEM_STUB (tests only) names a folder
@@ -135,6 +140,40 @@ async function requirements({ snapshotPath, stationRoot }) {
   }
 }
 
+// The trace check (DRS-REQ-024) reads the run folder only: no station root, and no DIAdem detection or contact.
+async function checkTracesAction({ runFolder, expectUtcOffset }) {
+  const [{ stat }, { isAbsolute, resolve }, { ConvertRefusal }, { parseUtcOffset }, { checkTraces }] = await Promise.all([
+    import('node:fs/promises'), import('node:path'), import('../src/refusal.mjs'), import('../src/text-exports.mjs'), import('../src/trace-check.mjs'),
+  ]);
+  if (typeof runFolder === 'string' && (/^[\\/]{2}/.test(runFolder)
+    || (process.platform === 'win32' && isAbsolute(runFolder) && !/^[A-Za-z]:\\/.test(resolve(runFolder))))) {
+    return failure(CODE.arguments, `The run folder ${runFolder} is not on a local drive. Give -RunFolder as a drive-letter path on this laptop; nothing was checked or written.`);
+  }
+  if (typeof runFolder !== 'string' || !isAbsolute(runFolder)) {
+    return failure(CODE.arguments, 'Give -RunFolder as an absolute path. Nothing was checked or written.');
+  }
+  let expected;
+  if (expectUtcOffset !== undefined && expectUtcOffset !== null) {
+    try {
+      expected = parseUtcOffset(expectUtcOffset);
+    } catch {
+      return failure(CODE.arguments, 'Give -ExpectUtcOffset as +hh:mm or -hh:mm, from -12:00 to +14:00. Nothing was checked or written.');
+    }
+  }
+  if (!(await stat(runFolder).catch(() => null))?.isDirectory()) {
+    return failure(CODE.arguments, `The run folder ${runFolder} is not a folder. Select a finished LBA run folder; nothing was checked or written.`);
+  }
+  try {
+    return { code: 0, check: await checkTraces({ runDir: runFolder, expectUtcOffset: expected }) };
+  } catch (error) {
+    if (error instanceof ConvertRefusal || (typeof error?.code === 'string' && typeof error?.syscall === 'string')) {
+      const cause = error instanceof ConvertRefusal ? error.message : `the run folder could not be read (${error.code})`;
+      return failure(CODE.conversion, `The traces were not checked: ${clause(cause)}. Select a finished LBA run folder; nothing was written and DIAdem was not contacted.`);
+    }
+    throw error;
+  }
+}
+
 async function main() {
   const version = process.versions.node;
   if (!(Number(version.split('.')[0]) >= MINIMUM_NODE)) {
@@ -150,6 +189,7 @@ async function main() {
     if (request?.action === 'detect') return (await checkDIAdem()) ?? { code: 0 };
     if (request?.action === 'review') return await review(request);
     if (request?.action === 'requirements') return await requirements(request);
+    if (request?.action === 'check-traces') return await checkTracesAction(request);
     return failure(CODE.station, 'The station entry received an unknown request. Run a tools/open-*.ps1 entry rather than this file.');
   } catch (error) {
     return failure(CODE.station, `The station failed unexpectedly: ${clause(error?.message)}. Reinstall the pinned station release and retry.`);
@@ -157,5 +197,8 @@ async function main() {
 }
 
 const result = await main();
-process.stdout.write(`${JSON.stringify(result)}\n`);
+const line = JSON.stringify(result);
+// The check's line is ASCII only, so it reads the same in any console code page; JSON readers decode the \u escapes.
+const ascii = (text) => text.replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+process.stdout.write(`${result.check ? ascii(line) : line}\n`);
 process.exitCode = result.code;

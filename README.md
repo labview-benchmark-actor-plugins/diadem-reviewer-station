@@ -237,6 +237,57 @@ The tests run `tools/open-review.ps1` and `tools/open-requirements.ps1` against 
 DIAdem stub on every platform with PowerShell (T-018, T-019, T-022). Stubbed
 results are not native acceptance; the laptop trials remain separate.
 
+## Check a run's traces before DIAdem (Windows laptop)
+
+After the developer saves the DETT and NI I/O Trace files into a finished run's
+`NITraces` folder ([ADR-0014](docs/architecture/adr/ADR-0014-trace-recording-convention.md)),
+LBA checks them before it opens the run, with Node.js 24+ on `PATH` (DRS-REQ-024):
+
+```powershell
+powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File '<station>\tools\check-traces.ps1' -RunFolder '<finished LBA run folder>' -ExpectUtcOffset:+01:00
+```
+
+`-ExpectUtcOffset` is optional: the host's UTC offset at the capture start, `+hh:mm` or
+`-hh:mm`. A negative offset may be given as `-ExpectUtcOffset:-05:00` or
+`-ExpectUtcOffset -05:00`. The check reads the traces with the converter's own rules,
+through the `inspectTraces()` that `convertRun` calls, so a result with no `fail`
+finding means that `tools/open-review.ps1` will not refuse the run for a trace reason.
+It only reads the run folder, writes nothing, takes no station root, and neither
+detects nor contacts DIAdem. On exit 0 it prints one ASCII line,
+`{"code":0,"check":{...}}`, whose `check` is a `drs-trace-check@1` result of
+aggregates only: counts, seconds from the capture start and UTC offsets, never a path,
+a file name or trace content. Otherwise it prints one line, `<cause>. <fix hint>`, to
+stderr and exits with a code from the table under
+[DRS-REQ-024](docs/requirements/srs.md#drs-req-024-trace-check-before-diadem).
+
+| Verdict | Meaning | LBA |
+| --- | --- | --- |
+| `fail` | Conversion would refuse the run, or the traces cannot be used with this run. | Blocks the review. |
+| `warn` | The traces are usable, with caveats. | Asks the developer to confirm. |
+| `pass` | No finding. | Opens the review. |
+
+LBA also opens the review without asking when the verdict is `warn` and `no-traces`
+is the only finding: a run without trace files. Each finding has an `id`, a `level`, the converter's refusal code as
+`reason` (or `null`), a one-sentence `message` and a one-sentence `fix`:
+
+| Finding `id` | Level | When |
+| --- | --- | --- |
+| `nitraces`, `dett-det`, `dett-txt`, `utc-offset`, `iotrace-export` | `fail` | Conversion refuses the run at that step of reading the traces. |
+| `utc-offset-expected` | `fail` | The DETT pair's UTC offset differs from `-ExpectUtcOffset` modulo 24 hours (`utc-offset-mismatch`). |
+| `dett-no-events`, `iotrace-no-calls` | `fail` | The trace has no events or calls. |
+| `dett-no-overlap`, `iotrace-no-overlap` | `fail` | The trace's span does not overlap the capture's. |
+| `trace-span-limit` | `fail` | The traces span so long a time that the converter refuses the `Uniform` group. |
+| `dett-before-start`, `dett-after-stop`, `iotrace-before-start`, `iotrace-after-stop` | `warn` | The trace extends more than 2 s before the capture start or after its stop. |
+| `iotrace-history-depth` | `warn` | The I/O Trace export holds exactly 1000 calls, NI I/O Trace's default Call history depth (NI I/O Trace help, Capture Options), and its first call is more than 2 s after the capture start, so earlier calls were probably dropped. Raise Call history depth before the next capture. |
+| `capture-span` | `warn` | `capture.json` gives no duration, so the timing was not checked. |
+| `dett-txt-missing` | `warn` | A `.det` without its `.txt` export. |
+| `iotrace-export-missing` | `warn` | A `.nitrace` without an `.xml` or `.csv` export. |
+| `no-traces` | `warn` | `NITraces` is absent or holds no trace file. Never beside a `fail` finding. |
+
+The tests run `tools/check-traces.ps1` with LBA's command line on synthetic runs, on
+every platform with PowerShell, with a DIAdem stub whose detection would fail the case
+(T-024). Synthetic results are not native acceptance.
+
 ## Open an ecosystem requirements snapshot in DIAdem VIEW
 
 With Node.js 24+ on `PATH` and a supported 64-bit DIAdem installed, LBA can open a
