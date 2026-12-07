@@ -57,6 +57,12 @@ All notable changes to this repository are recorded here. The format follows
   on that exact commit, and `tools/package_release.py` builds no archive for such a commit. The real statuses are first
   posted by the laptop layout run (#55).
 
+### Fixed
+
+- The station marker step's result-file refusal codes are now 64 to 71, outside the exit codes Node.js uses itself
+  (#78). Before, a Node.js failure after the step saved its edit, such as 5 for a fatal V8 error, read as a refused
+  result file, and the review said nothing was saved; it now says the change may have been saved.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

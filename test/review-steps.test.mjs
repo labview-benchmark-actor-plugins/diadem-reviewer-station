@@ -94,8 +94,8 @@ test('T-023 P4: tools/station-marker.mjs saves a station marker beside the run a
 
   const inRun = join(run.runDir, 'result.txt');
   for (const [argv, message, code] of [
-    [['--result', inRun], /Give --result outside the LBA run folder; nothing was saved\./, 3],
-    [[], /Give --result; nothing was saved\./, 2],
+    [['--result', inRun], /Give --result outside the LBA run folder; nothing was saved\./, RESULT_EXIT['run-folder']],
+    [[], /Give --result; nothing was saved\./, RESULT_EXIT.missing],
   ]) {
     child = tool(['add', '--instant-ns=0', '--run-folder', run.runDir, '--station-root', args.stationRoot, ...argv]);
     assert.equal(child.status, code);
@@ -126,9 +126,9 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result that is a link or le
   // A folder link (a junction on Windows) to the run folder: outside it as given, inside it once resolved.
   const runLink = join(parent, 'run-link');
   await symlink(run.runDir, runLink, 'junction');
-  await refused(join(runLink, 'capture.json'), /^Give --result outside the LBA run folder; nothing was saved\.$/m, 'through a folder link', 3);
-  await refused(runLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a folder link', 7);
-  await refused(join(parent, 'missing', 'result.txt'), /^Give --result in a folder that exists; nothing was saved\.$/m, 'a missing folder', 6);
+  await refused(join(runLink, 'capture.json'), /^Give --result outside the LBA run folder; nothing was saved\.$/m, 'through a folder link', RESULT_EXIT['run-folder']);
+  await refused(runLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a folder link', RESULT_EXIT['not-file']);
+  await refused(join(parent, 'missing', 'result.txt'), /^Give --result in a folder that exists; nothing was saved\.$/m, 'a missing folder', RESULT_EXIT['no-folder']);
 
   await t.test('a file link to capture.json', async (st) => {
     const fileLink = join(parent, 'result-link.txt');
@@ -141,7 +141,7 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result that is a link or le
       }
       throw error;
     }
-    await refused(fileLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a file link', 7);
+    await refused(fileLink, /^Give --result as a new or regular file, not a link or a folder; nothing was saved\.$/m, 'a file link', RESULT_EXIT['not-file']);
   });
 
   // A hard link is a regular file: the result replaces the name, so capture.json keeps its bytes.
@@ -174,13 +174,13 @@ test('T-023 P4: tools/station-marker.mjs refuses a --result in any other LBA run
   const before = await treeDigest(parent);
   const inCaptures = /^Give --result outside any LBA run folder \(.* is in a captures\\run-\* folder\); nothing was saved\.$/m;
   for (const [label, result, message, where, code] of [
-    ['kept out', siblingCapture, inCaptures, "a sibling run's capture.json", 4],
-    ['kept out', join(sibling.runDir, 'sub', 'result.txt'), inCaptures, "a sibling run's sub-folder", 4],
+    ['kept out', siblingCapture, inCaptures, "a sibling run's capture.json", RESULT_EXIT['lba-run']],
+    ['kept out', join(sibling.runDir, 'sub', 'result.txt'), inCaptures, "a sibling run's sub-folder", RESULT_EXIT['lba-run']],
     ['kept out', join(copied, 'sub', 'result.txt'),
-      /^Give --result outside any LBA run folder \(.*copied run holds capture\.json\); nothing was saved\.$/m, "a copied run's sub-folder", 4],
+      /^Give --result outside any LBA run folder \(.*copied run holds capture\.json\); nothing was saved\.$/m, "a copied run's sub-folder", RESULT_EXIT['lba-run']],
     ['kept out', join(args.stationRoot, 'result.txt'),
-      /^Give --result outside the station root, which holds the station markers of each run; nothing was saved\.$/m, 'the station root', 5],
-    [`a${EMOJI}`, siblingCapture, inCaptures, 'a refused marker with a result in a sibling run', 4],
+      /^Give --result outside the station root, which holds the station markers of each run; nothing was saved\.$/m, 'the station root', RESULT_EXIT['station-root']],
+    [`a${EMOJI}`, siblingCapture, inCaptures, 'a refused marker with a result in a sibling run', RESULT_EXIT['lba-run']],
   ]) {
     const child = add(label, result);
     assert.equal(child.status, code, where);
@@ -567,10 +567,13 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     error: /^The station marker step refused its result file .*\\drs-station-marker-[^\\]+, which is in a folder that does not exist; nothing was saved, and the run was opened again as it was\.$/,
     log: reopened });
   p4(['hidefolder', 'off'], {});
-  // A step that wrote no result after it ran may have saved the change, so the review says to check.
+  // A step that wrote no result after it ran may have saved the change, so the review says to check: Node.js's own
+  // failures, such as 5 for a fatal V8 error, are never taken for a refused result file (#78).
   for (const [code, error] of [
     [RESULT_EXIT.changed, /^The station marker step ran, but its result file .*\\drs-station-marker-[^\\]+ changed meanwhile, so it wrote none\. /],
     [1, /^The station marker step gave no result \(exit code 1\)\. /],
+    [5, /^The station marker step gave no result \(exit code 5\)\. /],
+    [9, /^The station marker step gave no result \(exit code 9\)\. /],
   ]) {
     p4(['stepcode', String(code)], {});
     p4(['add', hex('unsaved')], {
@@ -811,7 +814,16 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   const left = await readdir(temp);
   assert.equal(left.length, 1, 'the undeleted result file');
   await rm(join(temp, left[0]));
-  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label).slice(-3), ['fallback', 'unread', 'undeleted'],
+
+  // Node.js fails with one of its own exit codes, 5 for a fatal V8 error, after the step saved its edit (#78): the review
+  // says the change may have been saved, as it was, and never that nothing was saved.
+  const crashed = outcome(runScript([...lines, ['X', 'set', token(0.25)], ['X', 'stepcode', '5', 'after-edit'], ['X', 'add', hex('crashed')]],
+    env).slice(1)[2]);
+  assert.deepEqual([crashed.status, crashed.log, crashed.x], ['error', reopened, 0.25e9], crashed.value);
+  assert.equal(crashed.value, 'The station marker step gave no result (exit code 5). '
+    + 'The change may have been saved: check the station markers at the cursor before you try again.');
+  assert.deepEqual(await readdir(temp), [], 'no result file is left');
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label).slice(-4), ['fallback', 'unread', 'undeleted', 'crashed'],
     'each change was saved');
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
 });

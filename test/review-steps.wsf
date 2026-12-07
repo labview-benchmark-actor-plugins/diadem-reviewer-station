@@ -294,7 +294,7 @@ End Class
 
 Dim Data, View, eRefTypeNameName, DataTypeChnFloat64, fso, librarySource, libraryFile, testLog, answers, nodeFails
 Dim closeFailure, reviewSheet, reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks, sequence, answerIndex, failure
-Dim added, displaced, originalValue, checkCode, stepCode, hideFolder, resultFails
+Dim added, displaced, originalValue, checkCode, stepCode, stepRuns, hideFolder, resultFails
 eRefTypeNameName = 3
 DataTypeChnFloat64 = 8
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -343,7 +343,14 @@ Function DrsRunNode(command)
   at = InStr(command, " --utc-offset=")
   If at > 0 Then Call Note("node" & Mid(command, at, Len(" --utc-offset=+00:00"))) Else Call Note("node")
   If nodeFails <> "off" Then Err.Raise 70, "Test", "Permission denied (test)."
+  at = InStrRev(command, " --result ")
+  file = Mid(command, at + Len(" --result ") + 1, Len(command) - at - Len(" --result ") - 1)
   If Not IsEmpty(stepCode) Then
+    ' stepRuns: the step runs for real and saves its edit, then Node.js fails before it writes the result.
+    If stepRuns Then
+      Call DrsRunNodeUnderTest(command)
+      If fso.FileExists(file) Then Call fso.DeleteFile(file)
+    End If
     DrsRunNode = stepCode
     Exit Function
   End If
@@ -352,8 +359,6 @@ Function DrsRunNode(command)
     Exit Function
   End If
   ' The result file's folder is away while the step runs, as if it changed after the check.
-  at = InStrRev(command, " --result ")
-  file = Mid(command, at + Len(" --result ") + 1, Len(command) - at - Len(" --result ") - 1)
   folder = fso.GetParentFolderName(file)
   Call fso.MoveFolder(folder, folder & "-away")
   DrsRunNode = DrsRunNodeUnderTest(command)
@@ -529,6 +534,7 @@ Sub OpenTestReview(fields)
   nodeFails = "off"
   checkCode = Empty
   stepCode = Empty
+  stepRuns = False
   hideFolder = False
   resultFails = "off"
   reviewSheet.Cursor.X1 = 0
@@ -638,6 +644,7 @@ Sub Run(fields)
       If fields(2) = "off" Then checkCode = Empty Else checkCode = CLng(fields(2))
     Case "stepcode"
       If fields(2) = "off" Then stepCode = Empty Else stepCode = CLng(fields(2))
+      stepRuns = (UBound(fields) >= 3)
     Case "hidefolder"
       hideFolder = (fields(2) = "on")
     Case "resultfail"

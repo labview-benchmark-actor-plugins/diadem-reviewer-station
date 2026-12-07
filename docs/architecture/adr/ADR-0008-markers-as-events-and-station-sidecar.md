@@ -69,7 +69,9 @@ a list of start and end positions
    check (`check-result`): the first writable one in the temporary folder,
    `%LOCALAPPDATA%` or the station root's parent; with none, it refuses the
    edit and stays open. The step's exit code names a refused result file,
-   since DIAdem runs it without a console. Once the review has closed, it
+   since DIAdem runs it without a console; those codes (64 to 71) lie outside
+   the ones Node.js exits with itself, so a Node.js failure after the edit is
+   never read as a refusal that saved nothing (#78). Once the review has closed, it
    opens again at the cursor whatever happens to the result file; one that
    cannot be read, or is missing after the step ran, may hide a saved change,
    so the review says to check before trying again.

@@ -125,13 +125,15 @@ later, as CI runs.
   is kept for the run's next conversion, which merges the sidecar. `--result` is checked before any
   edit, and again before the result is written, and the step writes nothing and exits with the reason on stderr and
   as its exit code (`RESULT_EXIT`, which the review names, as DIAdem runs the step without a console) when it is
-  missing (2), in the run folder (3), in any other LBA run (4: a `captures\run-*` folder, or a folder at or above it
-  holding an LBA run file such as `capture.json`, found as for the station root) or in the station root (5), each as
-  given or once links on its path are resolved, in a folder that does not exist (6), or is itself a link or a folder
-  (7). A `--result` that changed during the step gets no result (9), though the change may be saved. The result is
+  missing (64), in the run folder (65), in any other LBA run (66: a `captures\run-*` folder, or a folder at or above it
+  holding an LBA run file such as `capture.json`, found as for the station root) or in the station root (67), each as
+  given or once links on its path are resolved, in a folder that does not exist (68), or is itself a link or a folder
+  (69). A `--result` that changed during the step gets no result (71), though the change may be saved. The codes are
+  outside those Node.js exits with itself (1 to 14), so the review reports any other code after the step, such as 5 for
+  a fatal V8 error, as a change that may have been saved, never as nothing saved (#78). The result is
   written as a new file renamed over that name, so it never writes through a link. `check-result`, with
   `--run-folder`, `--station-root` and `--result`, only checks a `--result` so, and that a file can be written in
-  its folder (8 otherwise), and leaves no file: the review runs it before it closes.
+  its folder (70 otherwise), and leaves no file: the review runs it before it closes.
 - `src/uniform.mjs`: the `Uniform` group
   ([ADR-0010](docs/architecture/adr/ADR-0010-sv-analyses-that-fit.md)): each CPU, RAM, disk and GPU curve on a
   0.1 s grid by linear interpolation, NaN before the first sample, after the last and in a gap of more than 0.5 s;

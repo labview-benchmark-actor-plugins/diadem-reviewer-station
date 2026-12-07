@@ -1167,33 +1167,35 @@ Function DrsTempFolder(fso)
   Err.Clear
 End Function
 
-' The reason of a --result that tools/station-marker.mjs refused, from its exit code (RESULT_EXIT); "" for another code.
+' The reason of a --result that tools/station-marker.mjs refused, from its exit code (RESULT_EXIT, 64 to 71, outside
+' the codes Node.js exits with itself, #78); "" for another code.
 Function DrsResultReason(code)
   DrsResultReason = ""
   Select Case code
-    Case 3
+    Case 65
       DrsResultReason = "is in the LBA run folder"
-    Case 4
+    Case 66
       DrsResultReason = "is in an LBA run folder"
-    Case 5
+    Case 67
       DrsResultReason = "is in the station root"
-    Case 6
+    Case 68
       DrsResultReason = "is in a folder that does not exist"
-    Case 7
+    Case 69
       DrsResultReason = "is a link or a folder"
-    Case 8
+    Case 70
       DrsResultReason = "is in a folder where no file can be written"
   End Select
 End Function
 
-' Why the station marker step wrote no result, from its exit code.
+' Why the station marker step wrote no result, from its exit code. Only a refused --result saved nothing; any other
+' code, a Node.js failure such as 5 included, may come after the edit was saved.
 Function DrsNoResult(code, file)
   Dim reason
   reason = DrsResultReason(code)
   If Len(reason) > 0 Then
     DrsNoResult = "The station marker step refused its result file " & file & ", which " & reason & _
       "; nothing was saved, and the run was opened again as it was."
-  ElseIf code = 9 Then
+  ElseIf code = 71 Then
     DrsNoResult = "The station marker step ran, but its result file " & file & " changed meanwhile, so it wrote none. " & DrsMaybeSaved()
   Else
     DrsNoResult = "The station marker step gave no result (exit code " & code & "). " & DrsMaybeSaved()
