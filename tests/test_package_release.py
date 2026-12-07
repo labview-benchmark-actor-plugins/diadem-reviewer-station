@@ -128,7 +128,7 @@ class PackageReleaseTest(unittest.TestCase):
     def test_every_script_launch_vbs_loads_is_released_and_preflighted(self) -> None:
         launch = (REPO / "diadem" / "launch.vbs").read_text(encoding="utf-8")
         loaded = set(re.findall(r'BuildPath\(folder, "([^"]+\.vbs)"\)', launch))
-        self.assertTrue({"review.vbs", "report.vbs", "requirements.vbs"} <= loaded)
+        self.assertLessEqual({"review.vbs", "report.vbs", "requirements.vbs"}, loaded)
         self.assertEqual({f"diadem/{name}" for name in loaded} - set(FILES), set())
         entry = (REPO / "tools" / "drs-entry.ps1").read_text(encoding="utf-8")
         preflight = entry[entry.index("function Get-DrsLaunchScript"):]

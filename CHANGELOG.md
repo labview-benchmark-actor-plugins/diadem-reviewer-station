@@ -46,9 +46,11 @@ All notable changes to this repository are recorded here. The format follows
   DIAdem REPORT under `<stationRoot>\run-<uuid>\reports\`. A page holds the frame and its picture, every curve's value
   and the E1 trace at its instant, with missing pictures, unsampled curves and empty or absent traces stated. A clip
   has one page per written frame between two markers, both included, at most 200 pages; the same marker twice, a
-  reversed pair, an unknown or empty marker id, no markers, no frame between them and a longer clip are refused with
+  reversed pair, an unknown, empty or ambiguous (shared) marker id, no markers, no frame between them and a longer clip are refused with
   `[DRS-REPORT:<code>]` before any page is made. Every line is on the page: a dense page uses smaller text and columns,
-  down to 1 % of the page height, and is refused (`report-too-dense`) if it still does not fit. A report never replaces a file and never writes in the LBA run folder
+  down to 1 % of the page height, and is refused (`report-too-dense`) if it still does not fit. Lines are in Courier
+  New on a landscape sheet, wrapped and cut by bounded character widths (0.6 em, 1.2 em for East Asian wide
+  characters) so none passes its column. The clip prompt takes a row as `#<row>` and anything else as an id. A report never replaces a file and never writes in the LBA run folder
   or `run.tdms`. `DrsReportCursor`, `DrsReportClip` and `DrsReportClipByIds` return the path, pages and elapsed ms
   for the E7 DIAdem driver. Host-free regressions run `diadem/report.vbs` against REPORT stand-ins
   (`test/review-report.test.mjs`); native acceptance remains #35's.

@@ -56,15 +56,16 @@ function runScript(lines) {
   });
 }
 
-// The stand-in writes a page as PAGE, then a T line per text and an I line per image, in the order they were added.
+// The stand-in writes a page as PAGE and its ratio of height to width, then a T line per text and an I line per image,
+// in the order they were added.
 async function readPages(file) {
   const pages = [];
   for (const line of (await readFile(file, 'utf8')).split(/\r?\n/).filter(Boolean)) {
     const fields = line.split('\t');
-    if (fields[0] === 'PAGE') pages.push({ texts: [], images: [] });
+    if (fields[0] === 'PAGE') pages.push({ ratio: Number(fields[1]), texts: [], images: [] });
     else if (fields[0] === 'T') {
-      const [, name, x, y, anchor, size, text] = fields;
-      pages.at(-1).texts.push({ name, x: Number(x), y: Number(y), anchor: Number(anchor), size: Number(size), text: unhex(text) });
+      const [, name, x, y, anchor, size, text, font] = fields;
+      pages.at(-1).texts.push({ name, x: Number(x), y: Number(y), anchor: Number(anchor), size: Number(size), text: unhex(text), font: unhex(font) });
     } else if (fields[0] === 'I') {
       const [, name, x1, x2, y1, y2, file] = fields;
       pages.at(-1).images.push({ name, box: [x1, x2, y1, y2].map(Number), file: unhex(file) });
@@ -76,13 +77,28 @@ async function readPages(file) {
 // DIAdem shows one @ for three in a REPORT text, so the page's text as a reader sees it.
 const shown = (text) => text.replaceAll('@@@', '@');
 
+// The width of a text in em, in Courier New (ADR-0019 decision 6): 0.6 em a character, and 1.2 em for an East Asian
+// wide or fullwidth character or each half of a surrogate pair.
+const WIDE = [[0x1100, 0x115f], [0x2e80, 0xa4cf], [0xac00, 0xd7a3], [0xd800, 0xdfff], [0xf900, 0xfaff], [0xfe30, 0xfe4f], [0xff00, 0xff60], [0xffe0, 0xffe6]];
+const ems = (text) => Array.from({ length: text.length }, (_, i) => text.charCodeAt(i))
+  .reduce((sum, code) => sum + (WIDE.some(([low, high]) => code >= low && code <= high) ? 1.2 : 0.6), 0);
+// The letter landscape page of the stand-in: 8.5 / 11 of the width is the page height.
+const LETTER_LANDSCAPE = 8.5 / 11;
+
 // A page's lines, a long line put back together from the lines it goes on in (indented by four spaces). Every line
-// stays on the page and off the picture: at most 0.29 times its size wide per character (report.vbs, DrsReportCharWidth).
+// is in Courier New, landscape, and stays on the page, off the picture and clear of the next column: an em is its size
+// times the page's height-to-width ratio in percent of the page width.
 function pageLines(page) {
   const lines = [];
+  assert.ok(Math.abs(page.ratio - LETTER_LANDSCAPE) < 1e-9, `a landscape page: ${page.ratio}`);
+  assert.equal(page.texts[0].font, '', 'the title keeps REPORT\'s font');
+  const halves = page.texts.some((text) => text.x === 72.5);
   for (const text of page.texts.slice(1)) {
-    const width = shown(text.text).length * 0.29 * text.size;
-    assert.ok(text.size >= 1 && text.x + width <= 96.0001 && text.y >= 3 - 0.0001, `off the page: ${text.size} ${text.x} ${text.y} ${text.text}`);
+    assert.equal(text.font, 'Courier New', text.text);
+    const width = ems(shown(text.text)) * text.size * page.ratio;
+    // Columns: below the picture 3 to 45, beside it 48 to 96, or in two halves 48 to 71.5 and 72.5 to 96.
+    const right = text.x === 3 ? 45 : text.x === 48 && halves ? 71.5 : 96;
+    assert.ok(text.size >= 1 && text.x + width <= right + 0.0001 && text.y >= 3 - 0.0001, `off its column: ${text.size} ${text.x} ${text.y} ${text.text}`);
     assert.ok(text.x >= 45 || text.y <= 27.0001, `on the picture: ${text.text}`);
     assert.ok(!page.texts.some((other) => other.x > text.x && other.x < text.x + width && Math.abs(other.y - text.y) < 0.0001),
       `runs into the next column: ${text.text}`);
@@ -239,6 +255,8 @@ test('T-023 E5, P7: REPORT pages at the cursor and between two markers agree wit
   const nanCurve = { channel: 'CpuPct', instantS: column('Resources', 'Time_s')[1] };
   load.push(['O', 'Resources', 'CpuPct', '2', 'M']);
   load.push(['O', 'Markers', 'Id', '5', token('')]);
+  // Marker 1's Id is "2", which is also a row; markers 2 and 4 share the Id fixture-middle, so it names neither.
+  load.push(['O', 'Markers', 'Id', '1', token('2')], ['O', 'Markers', 'Id', '4', token('fixture-middle')]);
 
   const driver = new StubDriver();
   await driver.open({}, { ...args, stationRunDir, matches: (value, selector) => value === selector });
@@ -262,18 +280,20 @@ test('T-023 E5, P7: REPORT pages at the cursor and between two markers agree wit
       title: ['Clip from marker 1 at 0.1 s to marker 5 at 0.7 s', 'From: marker 1, user-marker \'invented clip start\'', 'To: marker 5, user-marker \'invented clip end\''] }],
     [['X', 'clip', token(2), token(3)], { report: 'clip-+0.200000s-to-+0.600000s.pdf', pages: [[3, 0.2], [4, 0.2], [6, 0.6]],
       title: ['Clip from marker 2 at 0.2 s to marker 3 at 0.6 s', 'From: marker 2, user-marker \'invented middle marker\'', 'To: marker 3, station-marker \'at @@Now@@\''] }],
-    [['X', 'clipids', token('fixture-middle'), token('s-at')], { report: 'clip-+0.200000s-to-+0.600000s-2.pdf', pages: [[3, 0.2], [4, 0.2], [6, 0.6]],
-      title: ['Clip from marker 2 at 0.2 s to marker 3 at 0.6 s', 'From: marker 2, user-marker \'invented middle marker\'', 'To: marker 3, station-marker \'at @@Now@@\''] }],
+    [['X', 'clipids', token('2'), token('s-at')], { report: 'clip-+0.100000s-to-+0.600000s.pdf', pages: [[2, 0.1], [3, 0.2], [4, 0.2], [6, 0.6]],
+      title: ['Clip from marker 1 at 0.1 s to marker 3 at 0.6 s', 'From: marker 1, user-marker \'invented clip start\'', 'To: marker 3, station-marker \'at @@Now@@\''] }],
     [['X', 'clip', token(3), token(2)], { code: 'clip-order' }],
     [['X', 'clip', token(2), token(2)], { code: 'clip-same-marker' }],
     [['X', 'clip', token(4), token(5)], { code: 'empty-clip' }],
     [['X', 'clip', token(0), token(2)], { code: 'marker-not-found' }],
     [['X', 'clip', token(1), token(6)], { code: 'marker-not-found' }],
     [['X', 'clip', token(1.5), token(2)], { code: 'marker-not-found' }],
-    [['X', 'clipids', token('fixture-start'), token('nope')], { code: 'marker-not-found' }],
+    [['X', 'clipids', token('2'), token('nope')], { code: 'marker-not-found', match: /No marker of this run has that Id/ }],
+    // An Id two markers have names neither of them.
+    [['X', 'clipids', token('fixture-middle'), token('s-at')], { code: 'marker-not-found', match: /2 markers of this run have that Id, so the Id is ambiguous/ }],
     // Marker 5's Id is empty, as convertRun writes for an LBA marker without one: an empty Id names no marker.
-    [['X', 'clipids', token('fixture-middle'), token('')], { code: 'marker-not-found' }],
-    [select('report-clip', [hex('2| ')]), { log: () => `defaults:${hex('2|3')};message:${hex('[DRS-REPORT:marker-not-found] Give a marker Id that is not empty; nothing was saved.')}` }],
+    [['X', 'clipids', token('2'), token('')], { code: 'marker-not-found' }],
+    [select('report-clip', [hex('#2|')]), { log: () => `defaults:${hex('#2|#3')};message:${hex('[DRS-REPORT:marker-not-found] Give a marker Id that is not empty; nothing was saved.')}` }],
     // A DRS Report sheet left in REPORT is not the operator's to lose.
     [['X', 'busy', 'on'], { sheets: 'Operator sheet|Operator sheet|DRS Report' }],
     [['X', 'cursor'], { code: 'report-busy', sheets: 'Operator sheet|Operator sheet|DRS Report' }],
@@ -284,9 +304,14 @@ test('T-023 E5, P7: REPORT pages at the cursor and between two markers agree wit
     [['X', 'exportfail', '0']],
     // The context menu: a saved report's path, or the refusal; a cancelled prompt does nothing.
     [select('report-cursor'), { log: (dir) => `message:${hex(`Report saved: ${join(dir, 'cursor-at-+0.200000s-3.pdf')} (1 page).`)}` }],
-    [select('report-clip', [hex('2|s-at')]), { log: (dir) => `defaults:${hex('2|3')};message:${hex(`Report saved: ${join(dir, 'clip-+0.200000s-to-+0.600000s-3.pdf')} (3 pages).`)}` }],
-    [select('report-clip', ['N']), { log: () => `defaults:${hex('2|3')}` }],
-    [select('report-clip', [hex('3|2')]), { log: () => `defaults:${hex('2|3')};message:${hex('[DRS-REPORT:clip-order] The first marker is after the second; give the earlier marker first. Nothing was saved.')}` }],
+    [select('report-clip', [hex('#2|s-at')]), { log: (dir) => `defaults:${hex('#2|#3')};message:${hex(`Report saved: ${join(dir, 'clip-+0.200000s-to-+0.600000s-2.pdf')} (3 pages).`)}` }],
+    [select('report-clip', ['N']), { log: () => `defaults:${hex('#2|#3')}` }],
+    [select('report-clip', [hex('#3|#2')]), { log: () => `defaults:${hex('#2|#3')};message:${hex('[DRS-REPORT:clip-order] The first marker is after the second; give the earlier marker first. Nothing was saved.')}` }],
+    // In the menu a row is # and digits, nothing else: "2" is marker 1's Id, "#2" is row 2, and " #2" is an Id no marker has.
+    [select('report-clip', [hex('2|#3')]), { log: (dir) => `defaults:${hex('#2|#3')};message:${hex(`Report saved: ${join(dir, 'clip-+0.100000s-to-+0.600000s-2.pdf')} (4 pages).`)}` }],
+    [select('report-clip', [hex('#2|#3')]), { log: (dir) => `defaults:${hex('#2|#3')};message:${hex(`Report saved: ${join(dir, 'clip-+0.200000s-to-+0.600000s-3.pdf')} (3 pages).`)}` }],
+    [select('report-clip', [hex(' #2|#3')]), { log: () => `defaults:${hex('#2|#3')};message:${hex('[DRS-REPORT:marker-not-found] No marker of this run has that Id; nothing was saved.')}` }],
+    [select('report-clip', [hex('fixture-middle|#3')]), { log: () => `defaults:${hex('#2|#3')};message:${hex('[DRS-REPORT:marker-not-found] 2 markers of this run have that Id, so the Id is ambiguous: choose the marker by its row (#row in the menu) instead. Nothing was saved.')}` }],
     [['X', 'othersheet']],
     [['X', 'cursor'], { error: 'Activate the DRS Review sheet first.' }],
   ];
@@ -308,6 +333,7 @@ test('T-023 E5, P7: REPORT pages at the cursor and between two markers agree wit
       assert.equal(result.status, 'ok', `${where}: ${result.value}`);
     }
     if (expected.log) assert.equal(result.log, expected.log(reports), where);
+    if (expected.match) assert.match(result.value, expected.match, where);
     if (!expected.report) continue;
     const [path, pages, elapsed] = result.value.split('|');
     assert.equal(path, join(reports, expected.report), where);
@@ -328,7 +354,7 @@ test('T-023 E5, P7: REPORT pages at the cursor and between two markers agree wit
   assert.notDeepEqual(traces.get(3), traces.get(4));
   assert.notEqual(traces.get(3).intervalS, traces.get(4).intervalS);
   assert.notEqual(traces.get(3).dettCount, traces.get(4).dettCount);
-  made.push('cursor-at-+0.200000s-3.pdf', 'clip-+0.200000s-to-+0.600000s-3.pdf');
+  made.push('cursor-at-+0.200000s-3.pdf', 'clip-+0.200000s-to-+0.600000s-2.pdf', 'clip-+0.100000s-to-+0.600000s-2.pdf', 'clip-+0.200000s-to-+0.600000s-3.pdf');
   assert.deepEqual((await readdir(reports)).sort(), made.sort(), 'only the reports made, and no partial file');
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
   assert.deepEqual(await readFile(tdms), tdmsBytes, 'run.tdms is never written');
@@ -471,28 +497,28 @@ test('E5, P7: a dense page shows every curve value and every trace row in smalle
     FrameIndex: rows, Image: rows.map(() => ''), ArrivalTimed: rows.map(() => 1), Interval_s: [Number.NaN, 0.1, 0.1], Gap: rows.map(() => 0),
     DettCount: [8, 0, 0], VisaCount: [8, 0, 0], MarkerCount: [0, 0, 0], FirstDettRow: [1, 0, 0], FirstVisaRow: [1, 0, 0], FirstMarkerRow: [0, 0, 0],
   };
-  const long = (what, i) => `${what} ${i} ${'with a long name that goes on and on '.repeat(6)}end ${i}`;
+  const long = (what, i, repeat = 6) => `${what} ${i} ${'with a long name that goes on and on '.repeat(repeat)}end ${i}`;
   const events = Array.from({ length: 8 }, (_, i) => i);
-  const dett = { Time_s: events.map((i) => i / 100), EventType: events.map(() => 1), VI: events.map((i) => long('VI', i)),
-    Event: events.map((i) => long('event', i)) };
-  const visa = { Time_s: events.map((i) => i / 100), Call: events.map((i) => long('viWrite', i)), Duration_s: events.map(() => 0.002),
-    StatusCode: events.map(() => '0') };
   const markers = { Time_s: [0, 0.2], Id: ['a', 'b'], Kind: ['user-marker', 'user-marker'], Label: ['a', 'b'] };
-  const base = [['P', hex('lba_run_dir'), token(join(parent, 'captures', runName))], ['P', hex('absent_inputs'), token('')]];
-  for (const [group, columns] of Object.entries({ Frames: frames, DettEvents: dett, VisaCalls: visa, Markers: markers })) {
-    for (const [name, values] of Object.entries(columns)) base.push(['C', group, name, ...values.map(token)]);
-  }
-  const withCurves = (count) => {
-    const lines = [...base, ['C', 'Resources', 'Time_s', token(0), token(1)]];
+  const withCurves = (count, repeat = 6) => {
+    const dett = { Time_s: events.map((i) => i / 100), EventType: events.map(() => 1), VI: events.map((i) => long('VI', i, repeat)),
+      Event: events.map((i) => long('event', i, repeat)) };
+    const visa = { Time_s: events.map((i) => i / 100), Call: events.map((i) => long('viWrite', i, repeat)), Duration_s: events.map(() => 0.002),
+      StatusCode: events.map(() => '0') };
+    const lines = [['P', hex('lba_run_dir'), token(join(parent, 'captures', runName))], ['P', hex('absent_inputs'), token('')]];
+    for (const [group, columns] of Object.entries({ Frames: frames, DettEvents: dett, VisaCalls: visa, Markers: markers })) {
+      for (const [name, values] of Object.entries(columns)) lines.push(['C', group, name, ...values.map(token)]);
+    }
+    lines.push(['C', 'Resources', 'Time_s', token(0), token(1)]);
     for (let i = 0; i < count; i += 1) {
       lines.push(['C', 'Resources', `Disk${i}ReadMBs`, token(i + 0.5), token(0)], ['U', 'Resources', `Disk${i}ReadMBs`, hex('MB/s')]);
     }
     return [...lines, ['REVIEW', hex(join(stationRunDir, RUN_FILE))], ['X', 'set', token(0.05)]];
   };
 
-  // 40 curves and 16 long trace rows wrap in smaller text; 100 curves fit only with each long line cut to one.
-  for (const [count, name, cut] of [[40, 'cursor-at-+0.050000s.pdf', false], [100, 'cursor-at-+0.050000s-2.pdf', true]]) {
-    const [, made] = runScript([...withCurves(count), ['X', 'cursor']]);
+  // 40 curves and 16 trace rows of about 110 characters wrap in smaller text; 100 curves and trace rows of about 500 fit only with each long line cut to one.
+  for (const [count, name, cut, repeat] of [[40, 'cursor-at-+0.050000s.pdf', false, 1], [100, 'cursor-at-+0.050000s-2.pdf', true, 6]]) {
+    const [, made] = runScript([...withCurves(count, repeat), ['X', 'cursor']]);
     assert.equal(made.status, 'ok', made.value);
     assert.equal(made.value.split('|')[0], join(reports, name));
     const [page] = await readPages(join(reports, name));
@@ -504,21 +530,72 @@ test('E5, P7: a dense page shows every curve value and every trace row in smalle
       || (cut && line.endsWith('...') && line.length > 40 && expected.startsWith(line.slice(0, -3)))), `${count}: ${expected} is on the page`);
     for (let i = 0; i < count; i += 1) shows(`  Resources/Disk${i}ReadMBs: ${i + 0.5} MB/s (sample at 0 s)`);
     shows('Trace from this frame to the next written frame at 0.1 s: 8 DETT events, 8 I/O Trace calls, 0 markers');
-    shows(`First VI: ${long('VI', 0)} (${long('event', 0)})`);
-    shows(`First call: ${long('viWrite', 0)}`);
+    shows(`First VI: ${long('VI', 0, repeat)} (${long('event', 0, repeat)})`);
+    shows(`First call: ${long('viWrite', 0, repeat)}`);
     for (const i of events) {
-      shows(`  ${i / 100} s: type 1, ${long('VI', i)}, ${long('event', i)}`);
-      shows(`  ${i / 100} s: ${long('viWrite', i)}, 2 ms, status 0`);
+      shows(`  ${i / 100} s: type 1, ${long('VI', i, repeat)}, ${long('event', i, repeat)}`);
+      shows(`  ${i / 100} s: ${long('viWrite', i, repeat)}, 2 ms, status 0`);
     }
     shows('Markers in this window: none.');
     assert.ok(!lines.some((line) => /more lines|more not listed/.test(line)), `${count}: nothing left out`);
   }
   assert.equal(await readFile(stale, 'utf8'), 'left by a report that stopped\r\n');
+  // An 80-character CJK marker label goes on in the next lines of its column, all of it on the page.
+  const label = '\u6f22'.repeat(80);
+  const labelled = withCurves(0, 1).map((line) => (line[0] === 'C' && line[2] === 'Label' ? ['C', 'Markers', 'Label', token(label), token('b')] : line));
+  const [, labelClip] = runScript([...labelled, ['X', 'clip', token(1), token(2)]]);
+  assert.equal(labelClip.status, 'ok', labelClip.value);
+  for (const page of await readPages(labelClip.value.split('|')[0])) {
+    pageLines(page);
+    const from = page.texts.slice(1).map((text) => text.text);
+    assert.ok(from.join('').replaceAll('    ', '').includes(`'${label}'`), 'the whole label is on the page');
+    assert.ok(from.filter((text) => text.includes('\u6f22')).length > 1, 'the label goes on in the next lines');
+  }
   // 150 curves do not fit at the smallest size: refused for the cursor and for a clip, with no file left behind.
   const [, cursor, clip] = runScript([...withCurves(150), ['X', 'cursor'], ['X', 'clip', token(1), token(2)]]);
   for (const result of [cursor, clip]) {
     assert.equal(result.status, 'error');
     assert.match(result.value, /^\[DRS-REPORT:report-too-dense\] Page 1 has \d+ lines \(the frame, every curve's value and the trace at [\d.]+ s\), more than fit on one page at the smallest text size DRS writes \(1 % of the page height\)\. Nothing was saved\.$/);
   }
-  assert.deepEqual((await readdir(reports)).sort(), ['cursor-at-+0.050000s-2.pdf', 'cursor-at-+0.050000s.pdf', '~partial-cursor-at-+0.050000s.pdf']);
+  assert.deepEqual((await readdir(reports)).sort(), ['clip-+0.000000s-to-+0.200000s.pdf', 'cursor-at-+0.050000s-2.pdf', 'cursor-at-+0.050000s.pdf', '~partial-cursor-at-+0.050000s.pdf']);
+});
+
+test('E5, P7: a line never passes its column, also in wide letters or CJK characters', {
+  skip: process.platform !== 'win32',
+}, () => {
+  const W = (n) => 'W'.repeat(n);
+  const K = (n) => '\u6f22'.repeat(n);
+  const layout = (lines) => {
+    const [result] = runScript([['X', 'layout', token(8.5 / 11), hex(lines.join('\n'))]]);
+    assert.equal(result.status, 'ok', result.value);
+    if (result.value === 'none') return null;
+    const [size, ...placed] = result.value.split('\n');
+    return { size: Number(size), placed: placed.map((line) => { const [x, y, text] = line.split('\t'); return { x: Number(x), y: Number(y), text }; }) };
+  };
+  // Worked by hand for a letter landscape page (height / width = 8.5 / 11). Courier New is 0.6 em a character and a
+  // CJK character is counted as 1.2 em; an em at size s is s * 8.5 / 11 percent of the page width.
+  // Beside the picture at 1.5: 48 / (1.5 * 8.5 / 11) = 41.41 em, so 69 W (41.4 em; 70 would be 42.0) or 34 CJK
+  // (40.8; 35 would be 42.0). A line that goes on starts with four spaces (2.4 em): 65 W (39.0) or 32 CJK (38.4).
+  const beside = layout([W(150), K(80)]);
+  assert.equal(beside.size, 1.5);
+  assert.deepEqual(beside.placed.map((line) => [line.x, line.text]), [
+    [48, W(69)], [48, `    ${W(65)}`], [48, `    ${W(16)}`],
+    [48, K(34)], [48, `    ${K(32)}`], [48, `    ${K(14)}`],
+  ]);
+  // A half column at the smallest size, 1: 23.5 / (8.5 / 11) = 30.41 em, so 50 W (30.0) or 25 CJK (30.0); going on,
+  // 46 W (2.4 + 27.6) or 23 CJK (2.4 + 27.6). 100 more short lines make the beside and below columns too short:
+  // wrapped at size 1 beside (62.12 em: 103 W, 51 CJK) the page needs 104 lines, and beside and below hold 63 + 18.
+  const half = layout([W(150), K(80), ...Array(100).fill('x')]);
+  assert.equal(half.size, 1);
+  assert.deepEqual(half.placed.slice(0, 8).map((line) => [line.x, line.text]), [
+    [48, W(50)], [48, `    ${W(46)}`], [48, `    ${W(46)}`], [48, `    ${W(8)}`],
+    [48, K(25)], [48, `    ${K(23)}`], [48, `    ${K(23)}`], [48, `    ${K(9)}`],
+  ]);
+  assert.ok(half.placed.some((line) => line.x === 72.5), 'the second half column is used');
+  // With 141 short lines the wrapped page needs 149 lines and two halves and below hold 63 + 63 + 18 = 144, so each
+  // line is cut to one: "..." is 1.8 em, leaving 28.61 em, 47 W (28.2) or 23 CJK (27.6).
+  const cut = layout([W(150), K(80), ...Array(141).fill('x')]);
+  assert.equal(cut.size, 1);
+  assert.deepEqual(cut.placed.slice(0, 2).map((line) => [line.x, line.text]), [[48, `${W(47)}...`], [48, `${K(23)}...`]]);
+  assert.equal(cut.placed.length, 143);
 });

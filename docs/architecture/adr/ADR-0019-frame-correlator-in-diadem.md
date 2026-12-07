@@ -186,8 +186,26 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
      6 pt on the letter landscape page DIAdem 2026 exported on the laptop)
      is the smallest size: a page that still does not fit is refused
      (`report-too-dense`), for E5 and for any P7 page, and nothing is saved.
+   - **Line width.** Every line but the title is in Courier New (installed
+     on every Windows), so its width is bounded, not averaged: a character
+     of the Basic Multilingual Plane outside the East Asian Wide and
+     Fullwidth ranges (U+1100-115F, U+2E80-A4CF, U+AC00-D7A3, U+F900-FAFF,
+     U+FE30-FE4F, U+FF00-FF60, U+FFE0-FFE6) counts 0.6 em, Courier New's
+     fixed advance; a wide character, and each half of a surrogate pair,
+     counts 1.2 em, which also covers a fallback font. Wrapping and the
+     `...` cut both use these bounds. A text size is a percentage of the page
+     height, so a column's width in em is its width in percent of the page
+     width divided by size × height/width. DRS sets each report sheet's own
+     orientation to landscape and reads that sheet's height/width ratio from
+     DIAdem; it does not set the paper size, which DIAdem sets only for all
+     of REPORT, the operator's setting.
    - **Clip ends.** Any two rows of the `Markers` group, LBA's or station
      markers, by row (1-based, as the Data Portal shows them) or by marker id.
+     In the context menu a row is entered as `#` followed by digits only
+     (`#3`), and any other input is an id; a marker whose id itself starts
+     with `#` is chosen by its row. An id must match exactly one marker: an
+     id that two or more markers share is refused as ambiguous
+     (`marker-not-found`), and the operator chooses by row.
      The first marker must be the earlier: the clip is the closed interval
      from its instant to the second's, so a written frame at either marker is
      in it, and each written frame in it, tied frames included, gets its own

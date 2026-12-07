@@ -238,7 +238,8 @@ its text box and every chart follow (DRS-REQ-023, [ADR-0019](docs/architecture/a
 - **Add station marker at cursor...**, with a plain-text label of at most 80 characters, and **Remove station marker
   '&lt;label&gt;'** for a station marker at the cursor (P4).
 - **Report at cursor** (E5) and **Report clip between two markers...** (P7), which asks for the two markers, by row of
-  the `Markers` group or by id, offering the markers around the cursor. Each saves a PDF made in DIAdem REPORT under
+  the `Markers` group as `#<row>` (such as `#3`) or by id, offering the markers around the cursor. An id shared by two
+  markers is refused as ambiguous; choose such a marker, or one whose id starts with `#`, by its row. Each saves a PDF made in DIAdem REPORT under
   `<stationRoot>\run-<uuid>\reports\` and says where, or why it refused (see below).
 
 At a boundary, or with no match, the cursor stays and the text box says so. Repeating a marker, gap, DETT or VISA
@@ -267,7 +268,8 @@ per written frame from the first marker to the second, both included; the first 
 must differ, and at most 200 pages are made: a longer clip is refused before any page, so choose closer markers
 (ADR-0019, decision 6). Every line is on the page: a dense page uses smaller text, the space below the picture and two
 columns, and a page that still does not fit at 1 % of the page height is refused (`report-too-dense`) with nothing
-saved. A report never replaces a file: a taken name gets `-2`, `-3` and so on, and it never writes in
+saved. The lines are in Courier New, sized for the widest characters, so no line runs into the next column; the report
+sheet is landscape, on the paper size of the operator's REPORT settings. A report never replaces a file: a taken name gets `-2`, `-3` and so on, and it never writes in
 the LBA run folder or changes `run.tdms`.
 
 A station marker is written only to the station's `markers.station.json`, never to the run folder (DRS-REQ-014,

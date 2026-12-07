@@ -125,10 +125,25 @@ Class TView
   Public ActiveSheet
 End Class
 
-' REPORT objects as DIAdem 2026's help documents them: a simple text (Text, Font.Size, PositionXY) and an image
-' (FileName, Position.ByCoordinate). DIAdem reads @@expression@@ in a text, so the stand-in keeps the text as set.
+' REPORT objects as DIAdem 2026's help documents them: a simple text (Text, Font.Size, Font.Name, PositionXY), an image
+' (FileName, Position.ByCoordinate) and a sheet's page format (Dimensions). DIAdem reads @@expression@@ in a text, so
+' the stand-in keeps the text as set.
 Class TFont
-  Public Size
+  Public Size, Name
+End Class
+
+' A sheet's own page format: Ratio, height to width, only with UseLocalSettings TRUE, as the help says; the global
+' format is letter (8.5 x 11 in).
+Class TDimensions
+  Public UseLocalSettings, Orientation
+  Private Sub Class_Initialize()
+    UseLocalSettings = False
+    Orientation = 1
+  End Sub
+  Public Property Get Ratio()
+    If Not UseLocalSettings Then Err.Raise 438, "Test", "Ratio needs UseLocalSettings TRUE."
+    If Orientation = ePageOrientationLandscape Then Ratio = 8.5 / 11 Else Ratio = 11 / 8.5
+  End Property
 End Class
 
 Class TPositionXY
@@ -175,9 +190,10 @@ Class TRepObjects
 End Class
 
 Class TRepSheet
-  Public Name, Objects
+  Public Name, Objects, Dimensions
   Private Sub Class_Initialize()
     Set Objects = New TRepObjects
+    Set Dimensions = New TDimensions
   End Sub
   Public Sub Activate()
     Set Report.ActiveSheet = Me
@@ -192,11 +208,11 @@ Class TRepSheet
     ' the file when it is missing.
     If Not append Then Exit Sub
     Set stream = fso.OpenTextFile(file, 8, True)
-    stream.WriteLine "PAGE"
+    stream.WriteLine "PAGE" & vbTab & Dimensions.Ratio
     For Each item In Objects.Items
       If item.Kind = eReportObjectText Then
         stream.WriteLine "T" & vbTab & item.Name & vbTab & item.PositionXY.X & vbTab & item.PositionXY.Y & vbTab & _
-          item.PositionXY.RelativePosition & vbTab & item.Font.Size & vbTab & DrsHex(item.Text)
+          item.PositionXY.RelativePosition & vbTab & item.Font.Size & vbTab & DrsHex(item.Text) & vbTab & DrsHex("" & item.Font.Name)
       Else
         stream.WriteLine "I" & vbTab & item.Name & vbTab & item.Position.ByCoordinate.X1 & vbTab & item.Position.ByCoordinate.X2 & _
           vbTab & item.Position.ByCoordinate.Y1 & vbTab & item.Position.ByCoordinate.Y2 & vbTab & DrsHex(item.FileName)
@@ -238,10 +254,11 @@ Class TReport
 End Class
 
 Dim Data, View, Report, fso, source, testLog, answers, answerIndex, sequence, exported, exportFail
-Dim eReportObjectText, eReportObjectImage, eRelativePositionRightTop
+Dim eReportObjectText, eReportObjectImage, eRelativePositionRightTop, ePageOrientationLandscape
 eReportObjectText = 5
 eReportObjectImage = 7
 eRelativePositionRightTop = 0
+ePageOrientationLandscape = 0
 Set fso = CreateObject("Scripting.FileSystemObject")
 For Each source In Array("review.vbs", "report.vbs")
   ExecuteGlobal fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\" & source), 1).ReadAll
@@ -368,6 +385,8 @@ Sub Run(fields)
     Case "exportfail"
       exported = 0
       exportFail = CLng(fields(2))
+    Case "layout"
+      value = LayoutText(DrsReportLayout(Split(Unhex(fields(3)), vbLf), Decode(fields(2))))
     Case "othersheet"
       Set View.ActiveSheet = New TSheet
       View.ActiveSheet.Name = "Operator VIEW sheet"
@@ -380,6 +399,19 @@ End Sub
 Class TPoint
   Public Tag
 End Class
+
+' A layout as size, then x, y and text of each placed line, separated by vbLf and tabs.
+Function LayoutText(layout)
+  Dim item
+  If IsEmpty(layout(1)) Then
+    LayoutText = "none"
+    Exit Function
+  End If
+  LayoutText = layout(0)
+  For Each item In layout(1)
+    LayoutText = LayoutText & vbLf & item(1) & vbTab & item(2) & vbTab & item(0)
+  Next
+End Function
 
 Class TMenuArea
   Public Sheet

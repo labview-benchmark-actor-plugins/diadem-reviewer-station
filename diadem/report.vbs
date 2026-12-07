@@ -14,12 +14,17 @@ Option Explicit
 Const DrsReportMaxPages = 200
 ' A page lists at most this many rows of each E1 kind, then says how many more there are.
 Const DrsReportMaxRows = 8
-' Text sizes are percent of the page height (DIAdem help, "Property: Size for Font"). A line takes 1.4 times its size
-' in height, and a character at most 0.29 times its size in percent of the page width (measured on the laptop's DIAdem
-' 2026 PDF of a letter landscape page: about 0.28). DrsReportMinFont, about 6 pt on that page, is the smallest size
-' DRS writes: a page whose lines do not fit at that size is refused with report-too-dense (ADR-0019, decision 6).
+' Text sizes are percent of the page height (DIAdem help, "Property: Size for Font"); a line takes 1.4 times its size in
+' height. The page's lines are in Courier New (DIAdem help, "Property: Name for Font"), whose every character is 0.6 em
+' wide; an East Asian wide or fullwidth character, and each half of a surrogate pair, is counted as 1.2 em, a bound
+' that also covers the font Windows falls back to for it. An em is the text size, in percent of the page height,
+' times the sheet's ratio of page height to page width (DrsReportPage) in percent of the page width. DrsReportMinFont,
+' about 6 pt on a letter page, is the smallest size DRS writes: a page whose lines do not fit at that size is refused
+' with report-too-dense (ADR-0019, decision 6).
 Const DrsReportLineStep = 1.4
-Const DrsReportCharWidth = 0.29
+Const DrsReportFont = "Courier New"
+Const DrsReportNarrowEm = 0.6
+Const DrsReportWideEm = 1.2
 Const DrsReportMinFont = 1
 ' What LBA writes into a run folder (RUN_MARKERS in src/convert.mjs): a folder holding any of them is a run.
 Const DrsReportRunMarkers = "capture.json|ring.json|frames.jsonl|resources.jsonl|gpu.jsonl|gpu.json|NITraces"
@@ -100,20 +105,24 @@ Sub DrsReportRequireMarkers()
     "This run has no markers, so there is no clip between two of them; nothing was saved.")
 End Sub
 
-' The Markers row of an Id; an Id DIAdem cannot read never matches, and an empty Id is no marker's (an LBA marker
-' written without an Id has an empty Id in run.tdms).
+' The Markers row of the one marker with this Id, as the agent stub's report.clip requires; an Id DIAdem cannot read
+' never matches, and an empty Id is no marker's (an LBA marker written without an Id has an empty Id in run.tdms).
 Function DrsReportMarkerRow(id)
-  Dim ids, row
+  Dim ids, row, found, matches
   Call DrsReportRequire(VarType(id) = vbString, "marker-not-found", "Give the marker Id as text; nothing was saved.")
   Call DrsReportRequire(Len(id) > 0, "marker-not-found", "Give a marker Id that is not empty; nothing was saved.")
   Set ids = Data.Root.ChannelGroups("Markers").Channels("Id")
+  matches = 0
   For row = 1 To ids.Size
     If DrsText(ids, row, Null) = id Then
-      DrsReportMarkerRow = row
-      Exit Function
+      matches = matches + 1
+      found = row
     End If
   Next
-  Call DrsReportRefuse("marker-not-found", "No marker of this run has that Id; nothing was saved.")
+  Call DrsReportRequire(matches > 0, "marker-not-found", "No marker of this run has that Id; nothing was saved.")
+  Call DrsReportRequire(matches = 1, "marker-not-found", matches & " markers of this run have that Id, so the Id is " & _
+    "ambiguous: choose the marker by its row (#row in the menu) instead. Nothing was saved.")
+  DrsReportMarkerRow = found
 End Function
 
 Function DrsReportIsRow(row, count)
@@ -285,7 +294,7 @@ End Function
 ' the page is refused. The frame, its interval and its trace are the page's own frame row's, also for one of several
 ' frames written at the same instant.
 Sub DrsReportPage(fso, title, page, pageCount, frameRow, x)
-  Dim sheet, lines, frames, times, packet, row, picture, image, placed, i, heading
+  Dim sheet, lines, frames, times, packet, row, picture, image, placed, i, heading, ratio
   Set frames = Data.Root.ChannelGroups("Frames").Channels
   Set times = frames("Time_s")
   row = frameRow
@@ -301,12 +310,21 @@ Sub DrsReportPage(fso, title, page, pageCount, frameRow, x)
   picture = DrsReportFrame(fso, frames, times, row, x, lines)
   Call DrsReportCurves(lines, x)
   Call DrsReportTrace(lines, frames, times, row)
-  placed = DrsReportLayout(lines)
+  ' The sheet's own page format, landscape (DIAdem help, "Property: UseLocalSettings for SheetDimensions", "Property:
+  ' Orientation for SheetDimensions"). The paper size stays the operator's global REPORT page format, which DRS does
+  ' not change; its ratio of height to width is read from the sheet ("Property: Ratio for SheetDimensions") and sets
+  ' how wide a character is.
+  Set sheet = Report.Sheets.Add(DrsReportSheet)
+  sheet.Dimensions.UseLocalSettings = True
+  sheet.Dimensions.Orientation = ePageOrientationLandscape
+  ratio = sheet.Dimensions.Ratio
+  Call DrsReportRequire(DrsIsValue(ratio), "report-failed", "DIAdem REPORT gave no page format for the report; nothing was saved.")
+  Call DrsReportRequire(ratio > 0, "report-failed", "DIAdem REPORT gave no page format for the report; nothing was saved.")
+  placed = DrsReportLayout(lines, ratio)
   If IsEmpty(placed(1)) Then Call DrsReportRefuse("report-too-dense", "Page " & page & " has " & (UBound(lines) + 1) & _
     " lines (the frame, every curve's value and the trace at " & x & " s), more than fit on one page at the smallest " & _
     "text size DRS writes (" & DrsReportMinFont & " % of the page height). Nothing was saved.")
-  Set sheet = Report.Sheets.Add(DrsReportSheet)
-  Call DrsReportText(sheet, "Title", heading(0), 3, 96, 2.2)
+  Call DrsReportText(sheet, "Title", heading(0), 3, 96, 2.2, Empty)
   If Len(picture) > 0 Then
     Set image = sheet.Objects.Add(eReportObjectImage, "Frame")
     With image.Position.ByCoordinate
@@ -318,7 +336,7 @@ Sub DrsReportPage(fso, title, page, pageCount, frameRow, x)
     image.FileName = picture
   End If
   For i = 0 To UBound(placed(1))
-    Call DrsReportText(sheet, "Line " & (i + 1), placed(1)(i)(0), placed(1)(i)(1), placed(1)(i)(2), placed(0))
+    Call DrsReportText(sheet, "Line " & (i + 1), placed(1)(i)(0), placed(1)(i)(1), placed(1)(i)(2), placed(0), DrsReportFont)
   Next
 End Sub
 
@@ -327,7 +345,7 @@ End Sub
 ' sizes, then the right half in two columns. A line too long for its column goes on in the next lines, indented by four
 ' spaces; when no layout holds the wrapped lines, each line is cut to one with "..." at its end, so every line is
 ' still on the page.
-Function DrsReportLayout(lines)
+Function DrsReportLayout(lines, ratio)
   Dim beside, below, half1, half2, layouts, clip, layout, placed
   beside = Array(48, 90, 3, 48)
   below = Array(3, 27, 3, 42)
@@ -337,7 +355,7 @@ Function DrsReportLayout(lines)
     Array(DrsReportMinFont, Array(beside, below)), Array(DrsReportMinFont, Array(half1, half2, below)))
   For Each clip In Array(False, True)
     For Each layout In layouts
-      placed = DrsReportFit(lines, layout(0), layout(1), clip)
+      placed = DrsReportFit(lines, layout(0), ratio, layout(1), clip)
       If Not IsEmpty(placed) Then
         DrsReportLayout = Array(layout(0), placed)
         Exit Function
@@ -347,17 +365,18 @@ Function DrsReportLayout(lines)
   DrsReportLayout = Array(Empty, Empty)
 End Function
 
-' Columns are Array(x, top y, bottom y, width) in percent of the page; a line's lines stay in one column.
-Function DrsReportFit(lines, size, columns, clip)
-  Dim placed, c, y, i, k, parts, chars, last
+' Columns are Array(x, top y, bottom y, width) in percent of the page; a line's lines stay in one column. A column
+' holds width / (size * ratio) em of text.
+Function DrsReportFit(lines, size, ratio, columns, clip)
+  Dim placed, c, y, i, k, parts, ems, last
   DrsReportFit = Empty
   placed = Array()
   c = 0
   y = columns(0)(1)
   For i = 0 To UBound(lines)
     Do
-      chars = Int(columns(c)(3) / (DrsReportCharWidth * size))
-      If clip Then parts = Array(DrsReportCut(lines(i), chars)) Else parts = DrsReportWrap(lines(i), chars)
+      ems = columns(c)(3) / (size * ratio)
+      If clip Then parts = Array(DrsReportCut(lines(i), ems)) Else parts = DrsReportWrap(lines(i), ems)
       last = y - UBound(parts) * DrsReportLineStep * size
       If last >= columns(c)(2) - 0.0001 Then Exit Do
       c = c + 1
@@ -373,11 +392,49 @@ Function DrsReportFit(lines, size, columns, clip)
   DrsReportFit = placed
 End Function
 
-Function DrsReportWrap(text, chars)
-  Dim parts, line, cut
+' The width of one character in em: wide for the East Asian Wide and Fullwidth blocks and each surrogate half.
+Function DrsReportEm(character)
+  Dim code
+  code = AscW(character) And &HFFFF&
+  If (code >= &H1100& And code <= &H115F&) Or (code >= &H2E80& And code <= &HA4CF&) Or (code >= &HAC00& And code <= &HD7A3&) Or _
+    (code >= &HD800& And code <= &HDFFF&) Or (code >= &HF900& And code <= &HFAFF&) Or (code >= &HFE30& And code <= &HFE4F&) Or _
+    (code >= &HFF00& And code <= &HFF60&) Or (code >= &HFFE0& And code <= &HFFE6&) Then
+    DrsReportEm = DrsReportWideEm
+  Else
+    DrsReportEm = DrsReportNarrowEm
+  End If
+End Function
+
+Function DrsReportWidth(text)
+  Dim i
+  DrsReportWidth = 0
+  For i = 1 To Len(text)
+    DrsReportWidth = DrsReportWidth + DrsReportEm(Mid(text, i, 1))
+  Next
+End Function
+
+' How many characters from the start of text fit in ems, never ending between the halves of a surrogate pair.
+Function DrsReportFitChars(text, ems)
+  Dim i, width, code
+  width = 0
+  For i = 1 To Len(text)
+    width = width + DrsReportEm(Mid(text, i, 1))
+    If width > ems + 0.000001 Then Exit For
+  Next
+  i = i - 1
+  If i > 0 And i < Len(text) Then
+    code = AscW(Mid(text, i, 1)) And &HFFFF&
+    If code >= &HD800& And code <= &HDBFF& Then i = i - 1
+  End If
+  DrsReportFitChars = i
+End Function
+
+Function DrsReportWrap(text, ems)
+  Dim parts, line, chars, cut
   parts = Array()
   line = text
-  Do While Len(line) > chars
+  Do While DrsReportWidth(line) > ems + 0.000001
+    chars = DrsReportFitChars(line, ems)
     cut = InStrRev(line, " ", chars + 1)
     If cut <= 8 Then cut = chars + 1
     ReDim Preserve parts(UBound(parts) + 1)
@@ -389,17 +446,22 @@ Function DrsReportWrap(text, chars)
   DrsReportWrap = parts
 End Function
 
-Function DrsReportCut(text, chars)
-  If Len(text) <= chars Then DrsReportCut = text Else DrsReportCut = RTrim(Left(text, chars - 3)) & "..."
+Function DrsReportCut(text, ems)
+  If DrsReportWidth(text) <= ems + 0.000001 Then
+    DrsReportCut = text
+  Else
+    DrsReportCut = RTrim(Left(text, DrsReportFitChars(text, ems - 3 * DrsReportNarrowEm))) & "..."
+  End If
 End Function
 
 ' A simple text: three @ show one @, so text from the run is never read as a DIAdem expression (DIAdem help, "Using the
-' @ Character in DIAdem").
-Sub DrsReportText(sheet, name, text, x, y, size)
+' @ Character in DIAdem"). An Empty font keeps REPORT's default.
+Sub DrsReportText(sheet, name, text, x, y, size, font)
   Dim item
   Set item = sheet.Objects.Add(eReportObjectText, name)
   item.Text = Replace(text, "@", "@@@")
   item.Font.Size = size
+  If Not IsEmpty(font) Then item.Font.Name = font
   item.PositionXY.RelativePosition = eRelativePositionRightTop
   item.PositionXY.X = x
   item.PositionXY.Y = y
@@ -545,17 +607,25 @@ Sub DrsReportClipCommand(sheet)
   If fromRow = 0 Then fromRow = 1
   toRow = fromRow + 1
   If toRow > times.Size Then toRow = times.Size
-  answer = InputBoxDisp(Array("From marker: row 1 to " & times.Size & " of the Markers group, or its Id", _
-    "To marker: row or Id (frames at either marker are included)"), "DRS Review: report a clip between two markers", _
-    Array(CStr(fromRow), CStr(toRow)))
+  answer = InputBoxDisp(Array("From marker: #row (1 to " & times.Size & ") or its Id", _
+    "To marker: #row or its Id (frames at either marker are included)"), "DRS Review: report a clip between two markers", _
+    Array("#" & fromRow, "#" & toRow))
   If IsNull(answer) Then Exit Sub
   result = DrsReportClip(DrsReportMarkerInput(answer(0)), DrsReportMarkerInput(answer(1)))
   Call MsgBoxDisp("Report saved: " & result(0) & " (" & result(1) & " pages).", "MB_OK", "MsgTypeNote")
 End Sub
 
+' "#" and digits, nothing else, is a row of the Markers group; any other text is a marker Id, so an Id that looks like a
+' number is still an Id, and a marker whose Id starts with # is chosen by its row.
 Function DrsReportMarkerInput(text)
   Dim pattern
   Set pattern = New RegExp
-  pattern.Pattern = "^\s*\d{1,9}\s*$"
-  If pattern.Test(text) Then DrsReportMarkerInput = CLng(Trim(text)) Else DrsReportMarkerInput = DrsReportMarkerRow(Trim(text))
+  pattern.Pattern = "^#[0-9]+$"
+  If Not pattern.Test(text) Then
+    DrsReportMarkerInput = DrsReportMarkerRow("" & text)
+  ElseIf Len(text) > 16 Then
+    DrsReportMarkerInput = 0
+  Else
+    DrsReportMarkerInput = CDbl(Mid(text, 2))
+  End If
 End Function
