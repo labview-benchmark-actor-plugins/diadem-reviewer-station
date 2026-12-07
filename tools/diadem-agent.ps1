@@ -3,8 +3,9 @@
 #   powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File <station>\tools\diadem-agent.ps1
 #
 # and writes one JSON request per stdin line; it answers each with one JSON line on stdout and ends at end of input.
-# It reaches DIAdem only through the approved route of DRS-REQ-018 (tools/drs-entry.ps1): 64-bit PowerShell,
-# DIAdem.ToCommand, and ScriptStart of diadem/agent-bridge.vbs, which runs the open review's own user commands. It
+# It reaches DIAdem only through the approved route of DRS-REQ-018 (tools/drs-entry.ps1): the DIAdem support preflight
+# of DRS-REQ-019 (tools/drs-entry.mjs detect), 64-bit PowerShell, DIAdem.ToCommand, and ScriptStart of
+# diadem/agent-bridge.vbs, which runs the open review's own user commands. It
 # never starts DIAdem (DIAdem.ToCommand would start one): with no DIAdem it answers status "absent". It holds the
 # station's launch mutex for each call, so it never runs during a launch. Requests and answers carry only ASCII: text
 # as UTF-16 hex, and doubles as their 64 IEEE 754 bits in hex, so every value crosses exactly.
@@ -23,6 +24,7 @@ try {
 }
 
 $DrsAgentBridge = Join-Path (Split-Path -Parent $PSScriptRoot) 'diadem\agent-bridge.vbs'
+$script:DrsAgentSupported = $false
 
 function Stop-DrsAgent([string] $Code, [string] $Detail) {
     $exception = [InvalidOperationException]::new((Format-DrsLine $Detail))
@@ -61,6 +63,18 @@ function Invoke-DrsAgentScript($Automation, [string] $Procedure) {
 function Invoke-DrsAgentCall($Request) {
     if (-not [Environment]::Is64BitProcess) { Stop-DrsAgent 'diadem-unavailable' '32-bit PowerShell cannot reach the 64-bit DIAdem automation.' }
     if (-not (Test-Path -LiteralPath $DrsAgentBridge -PathType Leaf)) { Stop-DrsAgent 'diadem-failed' 'diadem/agent-bridge.vbs is missing.' }
+    # The support preflight of tools/open-review.ps1 (DRS-REQ-019): a release diadem-support.json does not list for
+    # 64-bit, or none registered, is refused before any DIAdem contact. Its success holds for this child's life.
+    if (-not $script:DrsAgentSupported) {
+        try {
+            $null = Invoke-DrsNode @{ action = 'detect' }
+        } catch {
+            $failure = Get-DrsFailure $_.Exception
+            $code = if ($null -ne $failure -and [int] $failure.Data['DrsExitCode'] -in $DrsExit.Unsupported, $DrsExit.Unregistered) { 'diadem-unavailable' } else { 'diadem-failed' }
+            Stop-DrsAgent $code $_.Exception.Message
+        }
+        $script:DrsAgentSupported = $true
+    }
     if (-not (Test-DrsAutomationRegistered)) { Stop-DrsAgent 'diadem-unavailable' 'DIAdem.ToCommand is not registered.' }
     $mutex = [Threading.Mutex]::new($false, $DrsLaunchMutexName)
     $owns = $false

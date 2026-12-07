@@ -22,7 +22,13 @@ const STEP_GROUPS = { frame: 'Frames', gap: 'Frames', marker: 'Markers', dett: '
 // at about 5 min), and every other call.
 export const DEADLINES_MS = Object.freeze({ open: 120_000, reportClip: 600_000, call: 60_000 });
 
-export const hex = (text) => Array.from(String(text), (unit) => unit.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')).join('');
+// Text as its UTF-16 code units, four hex digits each, so a surrogate pair crosses as the two units VBScript sees.
+export function hex(text) {
+  const value = String(text);
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) out += value.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0');
+  return out;
+}
 export const unhex = (text) => String.fromCharCode(...(String(text).match(/[0-9A-Fa-f]{4}/g) ?? []).map((unit) => Number.parseInt(unit, 16)));
 export function bits(value) {
   const buffer = Buffer.alloc(8);
@@ -60,14 +66,17 @@ export class DiademAutomation {
       stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
     });
     const waiting = [];
+    // Only the current child may fail or answer calls; a superseded child's late exit, error or line is ignored.
     const fail = (code) => {
-      if (this.child === child) this.drop();
+      if (this.child !== child) return;
+      this.drop();
       for (const { reject } of waiting.splice(0)) reject(new AgentError(code));
     };
     child.on('error', (error) => fail(error?.code === 'ENOENT' ? 'diadem-unavailable' : 'diadem-failed'));
     child.on('exit', () => fail('diadem-failed'));
     child.stdin.on('error', () => fail('diadem-failed'));
     createInterface({ input: child.stdout }).on('line', (line) => {
+      if (this.child !== child) return;
       const next = waiting.shift();
       if (!next) return;
       let answer;
@@ -238,8 +247,8 @@ export class DiademDriver {
     const order = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.timeNs < b.timeNs ? -1 : a.timeNs > b.timeNs ? 1 : 0);
     want.sort(order);
     have.sort(order);
-    const near = (a, b) => (a > b ? a - b : b - a) <= 1000n;
-    if (want.length !== have.length || want.some((marker, i) => marker.key !== have[i].key || !near(marker.timeNs, have[i].timeNs))) {
+    // Converter and check share one formula, and a TDMS timestamp round-trips its nanoseconds exactly.
+    if (want.length !== have.length || want.some((marker, i) => marker.key !== have[i].key || marker.timeNs !== have[i].timeNs)) {
       throw new AgentError('review-stale');
     }
   }
@@ -268,6 +277,7 @@ export class DiademDriver {
   }
 
   async setCursor({ instantS, markerId }, deadline) {
+    await this.checkFresh();
     const target = markerId === undefined ? instantS : this.run.marker(markerId).instantS;
     const readout = await this.bridge('set', { x: target }, deadline);
     const state = await this.verify(readout);
@@ -277,6 +287,7 @@ export class DiademDriver {
 
   async cursorStep(args) {
     const { by, direction } = args;
+    await this.checkFresh();
     const run = this.run;
     const options = { direction };
     if (by === 'dett') {

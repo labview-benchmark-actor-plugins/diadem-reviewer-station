@@ -236,9 +236,13 @@ Run it from the station's checkout, on the Windows station with the licensed DIA
   `tools\diadem-agent.ps1` child: 64-bit PowerShell, `DIAdem.ToCommand` through `tools\drs-entry.ps1`, and
   `ScriptStart` of `diadem\agent-bridge.vbs`, which runs the open review's own user commands
   (`DrsSetCursor`, `DrsStepFrame`, `DrsStepMarker`, `DrsStepGap`, `DrsStepDett`, `DrsStepVisa`,
-  `DrsAddStationMarker`, `DrsRemoveStationMarker`). The child holds the launch mutex for each call, never starts
+  `DrsAddStationMarker`, `DrsRemoveStationMarker`). Before its first DIAdem contact the child runs the support
+  preflight of `tools\open-review.ps1` (DRS-REQ-019, `diadem-support.json` through `tools\drs-entry.mjs`): no
+  registered 64-bit DIAdem, or one that a release `diadem-support.json` does not list, is `diadem-unavailable`
+  without contacting DIAdem. The child holds the launch mutex for each call, never starts
   DIAdem (no DIAdem is `absent`), refuses more than one DIAdem or a locked interface with `diadem-busy`, and never
-  saves or closes anything. Text crosses as UTF-16 hex and instants as their IEEE 754 bits, so values are exact.
+  saves or closes anything. Text crosses as hex of its UTF-16 code units (a surrogate pair as its two units) and
+  instants as their IEEE 754 bits, so values are exact.
 - **What it checks.** After every command the bridge reads what VIEW shows: the review's `run.tdms`, the caption's
   shown row, that the caption finished at the cursor, the picture's file name, each group's row count, and the
   FC-INDEX counts and first rows at the shown frame. The driver checks them against `run.tdms` as DIAdem loaded it
@@ -255,8 +259,11 @@ Run it from the station's checkout, on the Windows station with the licensed DIA
   the station sidecar through `tools\station-marker.mjs`, converts the run again and reopens the review at the
   cursor. Labels DIAdem cannot read are refused (`label-unreadable`) and ids that are not one station marker
   (`station-marker-not-found`) before DIAdem is called. Every command first checks that the sidecar's station
-  markers are the ones of the `run.tdms` that DIAdem shows; a sidecar changed outside the review is
-  `review-stale`. Capture and DETT markers are read-only. The run folder is never written.
+  markers are the ones of the `run.tdms` that DIAdem shows: the same ids, and each time to the nanosecond (the
+  converter and the check share `t0 + round(instantMs × 10⁶)` ns, and a TDMS timestamp round-trips its nanoseconds
+  exactly). A sidecar changed outside the review, even a marker moved by 500 ns, is `review-stale`; `cursor.set`
+  and `cursor.step` refuse it before resolving a selector or calling DIAdem, so the cursor and the step selection
+  stay as they were. Capture and DETT markers are read-only. The run folder is never written.
 - **REPORT.** `report.cursor` and `report.clip` fail with `report-unavailable` (exit 1) and write nothing until the
   REPORT functions of slice B1 (E5, P7) are wired into this driver (#55). The stub report is never used for them.
 - **No fallback.** Off Windows, without a registered 64-bit `DIAdem.ToCommand`, or where PowerShell cannot start,
@@ -293,8 +300,12 @@ ownership-safe cleanup when a report path has been replaced.
 same-command parity, malformed/oversized input and transport failures.
 `test/agent-diadem-driver.test.mjs` runs the DIAdem driver against a scripted fake of the automation route that
 records every call: P6, every step kind and direction against the stub's answers, station marker edits in the
-sidecar only, refusals (no DIAdem, automation failure, another sheet or run, mismatch, stale sidecar, unknown id,
-unreadable label, reports), the PowerShell child protocol and `--driver` selection, with unchanged run folder bytes.
+sidecar only, refusals (no DIAdem, automation failure, another sheet or run, mismatch, stale sidecar including a
+500 ns move and before any cursor call, unknown id, unreadable label, reports), exact marker nanoseconds through
+converter, `run.tdms` and reader, deadlines, a superseded child's late exit or line, UTF-16 code units in the hex
+transport, the PowerShell child protocol and `--driver` selection, with unchanged run folder bytes. On Windows it
+also runs the real `tools\diadem-agent.ps1` on the DIAdem stand-ins: one JSON line per request, exact doubles,
+`absent`, `diadem-busy`, an abandoned mutex, and the support preflight refusing without DIAdem contact.
 On Windows, `test/review-steps.test.mjs` also runs `diadem/agent-bridge.vbs` on the VBScript stand-ins of
 `test/review-steps.wsf`: every step kind lands where the stub's does, the readout matches run.tdms, and each refusal
 carries its agent error code.

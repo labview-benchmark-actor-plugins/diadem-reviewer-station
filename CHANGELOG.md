@@ -17,8 +17,10 @@ All notable changes to this repository are recorded here. The format follows
   cursor. As in the stub, `open` without P6 sets the cursor to 0, clearing the review's step selection. New error
   codes `diadem-unavailable`, `diadem-busy`, `diadem-failed`, `diadem-timeout` (a call past its deadline: 120 s for
   `open`, 60 s otherwise; the automation child is stopped and replaced), `not-review-layout`, `diadem-mismatch` and
-  `review-stale`; `report.cursor` and `report.clip` fail with `report-unavailable` until the
-  REPORT slice is wired. Without DIAdem the driver fails explicitly and never falls back to the stub. The release
+  `review-stale` (a station marker's id or exact nanosecond time differs from the shown `run.tdms`, checked before
+  any cursor call); `report.cursor` and `report.clip` fail with `report-unavailable` until the
+  REPORT slice is wired. Without DIAdem the driver fails explicitly and never falls back to the stub; the child runs
+  the `diadem-support.json` preflight of `tools/open-review.ps1` before any DIAdem contact. The release
   archive carries the driver's three files, and `drs-agent` loads the driver only for `--driver=diadem`.
 - Frame correlator commands in the DIAdem review (DRS-REQ-023, ADR-0019, #55), all on the one crosshair cursor: the
   review sheet's context menu steps to the first, previous, next and last written frame (P2), the previous or next

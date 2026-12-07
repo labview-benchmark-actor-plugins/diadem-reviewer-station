@@ -5,8 +5,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { delimiter, dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -18,8 +18,9 @@ import {
 } from '../src/agent-diadem-driver.mjs';
 import { main } from '../src/agent-stdio.mjs';
 import { addStationMarker, readStationMarkers, removeStationMarker, STATION_MARKERS_FILE } from '../src/convert.mjs';
+import { tdmsTimeToUnixNs } from '../src/tdms-reader.mjs';
 import { agentFixture, request, treeDigest } from './helpers/agent-fixture.mjs';
-import { holdMutex, powershell, readCalls, skipWithoutPowerShell, writeStub } from './helpers/open-review.mjs';
+import { holdMutex, powershell, readCalls, skipWithoutPowerShell, supportedRegistration, writeStub } from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
 let work;
@@ -301,6 +302,46 @@ test('T-023 E7 native: a sidecar edited outside the open review is refused as st
   assert.equal(JSON.parse(sidecar).markers.length, 2, 'refusals write nothing');
 });
 
+const EXACT_INSTANTS_MS = [600, 600.0005, 1234.5, 699.9995, 86_399_999.9995];
+
+test('T-023 E7 native: station marker times round-trip converter, run.tdms and reader to the nanosecond', async () => {
+  const stationMarkers = EXACT_INSTANTS_MS.map((instantMs, i) => ({ id: `s-invented-${i}`, instantMs, label: `invented ${i}` }));
+  const f = await agentFixture(join(work.dir, String(++counter)), { stationMarkers });
+  const run = new StubDriver();
+  await run.open({}, { runDir: f.args.runDir, stationRoot: f.args.stationRoot, stationRunDir: f.converted.stationRunDir,
+    matches: (value, selector) => value === selector });
+  const ids = run.values('Markers', 'Id');
+  for (const [i, instantMs] of EXACT_INSTANTS_MS.entries()) {
+    const read = tdmsTimeToUnixNs(run.values('Markers', 'Time')[ids.indexOf(`s-invented-${i}`)]);
+    assert.equal(read - run.t0Ns, BigInt(Math.round(instantMs * 1e6)), String(instantMs));
+  }
+});
+
+test('T-023 E7 native: a station marker moved by 500 ns outside the review is stale', async () => {
+  const { f, ok, fails } = await setup({ stationMarkers: [{ id: 's-invented-old', instantMs: 600, label: 'invented old' }] });
+  await ok('open', f.args);
+  const file = join(f.converted.stationRunDir, STATION_MARKERS_FILE);
+  const sidecar = JSON.parse(await readFile(file, 'utf8'));
+  sidecar.markers[0].instantMs = 600.0005;
+  await writeFile(file, JSON.stringify(sidecar));
+  await fails('state', {}, 'review-stale');
+});
+
+test('T-023 E7 native: a stale sidecar stops cursor.set and cursor.step before DIAdem, keeping cursor and tie place', async () => {
+  const tied = [{ id: 's-invented-a', instantMs: 0, label: 'invented a' }, { id: 's-invented-b', instantMs: 0, label: 'invented b' }];
+  const { f, automation, ok, fails } = await setup({ stationMarkers: tied });
+  await ok('open', { ...f.args, instantS: 0.05 });
+  await ok('cursor.step', { by: 'marker', direction: 'previous' });
+  const place = { x: automation.x, selection: structuredClone(automation.sim.selection), calls: automation.calls.length };
+  await addStationMarker({ runDir: f.args.runDir, stationRoot: f.args.stationRoot, instantMs: 300, label: 'invented outside', id: 's-x' });
+  for (const [command, args] of [['cursor.set', { instantS: 0.6 }], ['cursor.set', { markerId: 'fixture-end' }],
+    ['cursor.step', { by: 'marker', direction: 'previous' }], ['cursor.step', { by: 'frame', direction: 'next' }],
+    ['cursor.step', { by: 'dett', direction: 'next', vi: 'Invented VI 1.vi' }]]) {
+    await fails(command, args, 'review-stale');
+  }
+  assert.deepEqual({ x: automation.x, selection: automation.sim.selection, calls: automation.calls.length }, place);
+});
+
 test('T-023 E7 native: refusals for no DIAdem, automation failure, another layout or run, mismatch and reports', async () => {
   const { f, automation, ok, fails } = await setup();
   const runBefore = await treeDigest(f.run.runDir);
@@ -468,6 +509,35 @@ test('T-023 E7 native: a call past its deadline is diadem-timeout, its child is 
   assert.deepEqual(deadlines, ['open']);
 });
 
+test('T-023 E7 native: a superseded child\'s late exit or line never touches its replacement\'s call', async () => {
+  const children = [];
+  const automation = new DiademAutomation({ platform: 'win32', spawnProcess: () => {
+    const first = children.length === 0;
+    const child = new FakeChild((self) => {
+      if (first) setImmediate(() => self.emit('error', new Error('invented')));
+      else setTimeout(() => self.stdout.write(`${JSON.stringify({ ok: true, status: 'run', out: 'from B' })}\n`), 20);
+    });
+    children.push(child);
+    return child;
+  } });
+  await assert.rejects(automation.call({ op: 'readout' }), { code: 'diadem-failed' });
+  const pending = automation.call({ op: 'readout' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(children.length, 2);
+  children[0].emit('exit', 1);
+  children[0].stdout.write(`${JSON.stringify({ ok: true, status: 'run', out: 'from A' })}\n`);
+  assert.deepEqual(await pending, { ok: true, status: 'run', out: 'from B' });
+  assert.equal(automation.child, children[1]);
+  automation.close();
+});
+
+test('T-023 E7 native: hex sends UTF-16 code units, so a surrogate pair round-trips', () => {
+  const path = 'C:\\invented\\\u{1F600}\\run.tdms';
+  assert.match(hex(path), /D83DDE00/);
+  assert.equal(hex('\u{1F600}'), 'D83DDE00');
+  assert.equal(unhex(hex(path)), path);
+});
+
 test('T-023 E7 native: drs-agent selects the DIAdem driver only with --driver=diadem and never falls back', async () => {
   const f = await agentFixture(join(work.dir, String(++counter)));
   const runBefore = await treeDigest(f.run.runDir);
@@ -514,7 +584,8 @@ test('T-023 E7 native: drs-agent selects the DIAdem driver only with --driver=di
 // The production tools/diadem-agent.ps1 with DIAdem replaced by test/helpers/diadem-stub.ps1 (DRS_DIADEM_STUB).
 function runAgentChild(stub, requests) {
   return new Promise((resolve, reject) => {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^drs_diadem_stub$/i.test(name)));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(drs_diadem_stub|path)$/i.test(name)));
+    env.Path = [dirname(process.execPath), process.env.PATH ?? ''].join(delimiter);
     env.DRS_DIADEM_STUB = stub;
     const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File',
       fileURLToPath(new URL('../tools/diadem-agent.ps1', import.meta.url))], { env, windowsHide: true });
@@ -583,4 +654,12 @@ test('T-023 E7 native: tools/diadem-agent.ps1 answers one JSON line per request,
   const calls = await readCalls(join(folder, 'one'));
   assert.ok(calls.filter((call) => call.startsWith('command ')).every((call) => call.startsWith('command held ')),
     'every DIAdem command runs under the launch mutex');
+
+  // The support preflight of tools/open-review.ps1 refuses before any DIAdem contact.
+  for (const [name, registration] of [['unregistered', null], ['unsupported', { ...supportedRegistration, productVersion: '26.3.0' }]]) {
+    await writeStub(join(folder, name), { instances: 'one', scenario: 'agent', registration });
+    const answers = answersOf(await runAgentChild(join(folder, name), [requests[0], requests[1]]), 2);
+    for (const answer of answers) assert.deepEqual([answer.ok, answer.code], [false, 'diadem-unavailable'], name);
+    assert.deepEqual((await readCalls(join(folder, name))).filter((call) => /^(create|command|instances)/.test(call)), [], name);
+  }
 });
