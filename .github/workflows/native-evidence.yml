@@ -1,4 +1,4 @@
-# DRS-REQ-024 / ADR-0021 (#49): the release gate for the native evidence that only the DIAdem laptop can produce.
+# DRS-REQ-024 / ADR-0022 (#49): the release gate for the native evidence that only the DIAdem laptop can produce.
 # A5 (VIEW and REPORT state) and A6 (screenshots) never run here; the laptop posts their verdicts as the commit
 # statuses drs/A5 and drs/A6 with tools/native-evidence.mjs. This gate fails unless both are success on the exact
 # commit: the head of a release pull request into main, a push to main, or a v* release tag. Missing, failing,

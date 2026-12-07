@@ -66,7 +66,7 @@ GATE = Path(__file__).resolve().with_name("native-evidence-gate.mjs")
 
 
 def require_native_evidence(commit: str) -> None:
-    """Refuse a commit unless drs/A5 and drs/A6 are success statuses on it (DRS-REQ-024, ADR-0021)."""
+    """Refuse a commit unless drs/A5 and drs/A6 are success statuses on it (DRS-REQ-024, ADR-0022)."""
     result = subprocess.run(
         ["node", str(GATE), "--repo", REPOSITORY, "--sha", commit],
         capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,

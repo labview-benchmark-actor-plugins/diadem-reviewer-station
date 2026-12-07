@@ -1,4 +1,4 @@
-# ADR-0021: Gate releases on A5 and A6 verdicts posted as same-commit statuses
+# ADR-0022: Gate releases on A5 and A6 verdicts posted as same-commit statuses
 
 - Status: Proposed
 - Date: 2026-12-07

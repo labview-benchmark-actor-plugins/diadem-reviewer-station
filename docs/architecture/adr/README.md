@@ -28,4 +28,4 @@
 | [ADR-0018](ADR-0018-ecosystem-requirements-review.md) | Review the ecosystem's requirements and API confidence in DIAdem | Proposed | DRS-REQ-020, DRS-REQ-021, DRS-REQ-022 |
 | [ADR-0019](ADR-0019-frame-correlator-in-diadem.md) | The frame correlator in DIAdem | Proposed | DRS-REQ-023 |
 | [ADR-0020](ADR-0020-approve-outputs-against-committed-baselines.md) | Approve the station's outputs against committed baselines | Proposed | DRS-REQ-005, DRS-REQ-007, DRS-REQ-008, DRS-REQ-009, DRS-REQ-010, DRS-REQ-011, DRS-REQ-012, DRS-REQ-013, DRS-REQ-014, DRS-REQ-015, DRS-REQ-016, DRS-REQ-020, DRS-REQ-021, DRS-REQ-023 |
-| [ADR-0021](ADR-0021-native-evidence-as-same-commit-statuses.md) | Gate releases on A5 and A6 verdicts posted as same-commit statuses | Proposed | DRS-REQ-024 |
+| [ADR-0022](ADR-0022-native-evidence-as-same-commit-statuses.md) | Gate releases on A5 and A6 verdicts posted as same-commit statuses | Proposed | DRS-REQ-024 |

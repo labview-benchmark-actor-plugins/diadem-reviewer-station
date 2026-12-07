@@ -21,7 +21,7 @@ ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 (ADR-0002 to ADR-0015). DRS-REQ-018 to DRS-REQ-023 hold the station's part of the
 ecosystem's DIAdem adoption, under the operator's grant G25 (ADR-0017,
 ADR-0018, ADR-0019). DRS-REQ-024 holds the release gate for the evidence that
-only the DIAdem laptop can produce (ADR-0021). DRS-REQ-017 is reserved by
+only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
 [#28](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/28).
 
 ---
@@ -316,7 +316,7 @@ only the DIAdem laptop can produce (ADR-0021). DRS-REQ-017 is reserved by
 
 - Status: Proposed
 - Statement: A station release shall be built only from a commit on which the DIAdem laptop has posted passing verdicts of approval checks A5 and A6 as the commit statuses `drs/A5` and `drs/A6`.
-- Rationale: A5 (the VIEW and REPORT state) and A6 (screenshots of VIEW and the E5 report page) need DIAdem and authorized real data, so they run only on the laptop, and their baselines and outputs stay there (#35, ADR-0020). CI can still require that they passed on the exact commit released, from their verdicts and aggregate numbers alone (ADR-0021, #49).
+- Rationale: A5 (the VIEW and REPORT state) and A6 (screenshots of VIEW and the E5 report page) need DIAdem and authorized real data, so they run only on the laptop, and their baselines and outputs stay there (#35, ADR-0020). CI can still require that they passed on the exact commit released, from their verdicts and aggregate numbers alone (ADR-0022, #49).
 - Acceptance Criteria:
   1. `tools/native-evidence.mjs` posts `drs/A5` and `drs/A6` only from a clean checkout whose HEAD is the commit claimed, with evidence directories outside every git working tree and received files written after that commit was checked out, and never from CI. A5 passes when each received state JSON equals its approved JSON by value. A6 passes when each received image has its approved image's size and at most the differing pixels that the operator's `a6-approval.json` allows for it. The tool never approves a baseline or writes that record.
   2. A posted status holds only the verdict and aggregate numbers (no path, name, file name, run id or log), and its link is empty or the test plan's native evidence section. The tool refuses to post any other. `--dry-run` prints the statuses instead of posting them.

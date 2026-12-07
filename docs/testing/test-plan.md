@@ -141,7 +141,7 @@ stay on the laptop outside the repository. A5 may export only its verdict and
 tested code commit; A6 may additionally report size and pixel difference.
 No real-derived baseline is committed (DRS-REQ-016, ADR-0015). Release CI
 rejects missing, failing or wrong-commit native evidence through the statuses
-below (DRS-REQ-024, ADR-0021, #49); a passing Node test is not a substitute.
+below (DRS-REQ-024, ADR-0022, #49); a passing Node test is not a substitute.
 
 ### Native evidence statuses
 

@@ -63,7 +63,7 @@ baselines and to what may leave that laptop.
    including their approved and received baselines, stay on the laptop outside
    the repository. A5 may export only its verdict and the tested code commit;
    A6 may additionally report size and pixel difference. Missing, failing or
-   wrong-commit evidence cannot satisfy a release gate (#49); ADR-0021
+   wrong-commit evidence cannot satisfy a release gate (#49); ADR-0022
    defines how the laptop reports them and how release CI checks them.
 
 ## Consequences

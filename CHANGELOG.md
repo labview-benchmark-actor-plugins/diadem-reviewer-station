@@ -8,7 +8,7 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
-- A release gate for the native approval checks A5 and A6 (DRS-REQ-024, ADR-0021, #49). On the DIAdem laptop,
+- A release gate for the native approval checks A5 and A6 (DRS-REQ-024, ADR-0022, #49). On the DIAdem laptop,
   `tools/native-evidence.mjs` compares the received VIEW and REPORT state with the approved state, and the received
   screenshots with the operator-approved images, all kept outside the repository. It posts only the verdicts and
   aggregate numbers as the commit statuses `drs/A5` and `drs/A6` on the clean, checked-out commit it tested. The

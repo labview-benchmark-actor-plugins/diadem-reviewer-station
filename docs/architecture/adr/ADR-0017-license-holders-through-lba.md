@@ -61,7 +61,7 @@
      Python and the station's supported Node.js are required: before writing the archive, the builder runs
      that commit's support-manifest validator against that commit's manifest and schema in a temporary directory.
      If a required entrypoint or dependency is not yet committed, packaging must wait for it.
-     It also builds nothing for a commit without passing `drs/A5` and `drs/A6` statuses (ADR-0021).
+     It also builds nothing for a commit without passing `drs/A5` and `drs/A6` statuses (ADR-0022).
    - LBA pins one release by version and SHA-256 (LBA ADR-0097).
    - A station release never waits on LBA, and no LBA release gate needs
      DIAdem.
