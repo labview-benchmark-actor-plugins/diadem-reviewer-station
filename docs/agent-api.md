@@ -332,7 +332,9 @@ The report codes of `diadem/report.vbs` are listed with the commands above.
 
 `test/agent.test.mjs` checks known answers, RFC 4231 HMAC output, privacy including errors,
 operator reveal/revoke, marker boundaries, station I/O failures and unchanged input bytes.
-Its synthetic 2,048-page/2,048-marker regression runs the real producer and store in a
+It checks the stub's reports against `diadem/report.vbs`: names and `-N` suffixes, page rows, `#N` selectors
+and every refusal, with its codes equal to those `report.vbs` raises. Its synthetic 200-page clip over 2,048 markers
+(and a 2,048-frame clip refused as `clip-too-long` before any page) runs the real producer and store in a
 64 MiB-heap Node child, with an allocation-sensitive marker-copy guard that stops the old
 amplification before heap exhaustion; it checks every output page, trace and marker.
 Regressions also check lazy page protection, awaited writes, write/close failures and
@@ -341,10 +343,12 @@ ownership-safe cleanup when a report path has been replaced.
 same-command parity, malformed/oversized input and transport failures.
 `test/agent-diadem-driver.test.mjs` runs the DIAdem driver against a scripted fake of the automation route that
 records every call: P6, every step kind and direction against the stub's answers, station marker edits in the
-sidecar only, refusals (no DIAdem, automation failure, another sheet or run, mismatch, stale sidecar including a
-500 ns move and before any cursor call, unknown id, unreadable label), the REPORT wiring (B1's result, the clip's
+sidecar only, refusals (no DIAdem, each `tools\open-review.ps1` exit code, automation failure, another sheet or run, mismatch,
+stale sidecar including a 500 ns move or two tied markers swapped and before any cursor call, unknown id,
+unreadable label), the REPORT wiring (B1's result, the clip's
 rows and deadline, every B1 refusal code and message, a moved cursor or a PDF outside `reports`), exact marker nanoseconds through
-converter, `run.tdms` and reader, deadlines, a superseded child's late exit or line, UTF-16 code units in the hex
+converter, `run.tdms` and reader, deadlines and the one `diadem-busy` refusal after a timeout or a lost child (also
+in a second session of the same factory, not after an idle exit), a superseded child's late exit or line, UTF-16 code units in the hex
 transport, the PowerShell child protocol and `--driver` selection, with unchanged run folder bytes. On Windows it
 also runs the real `tools\diadem-agent.ps1` on the DIAdem stand-ins: one JSON line per request, exact doubles,
 `absent`, `diadem-busy`, an abandoned mutex refused once as `diadem-busy` without DIAdem contact before the next call proceeds, a child killed at its deadline as the mutex's only holder followed by one `diadem-busy` refusal without contact and then a run, and the support preflight refusing without DIAdem contact.
