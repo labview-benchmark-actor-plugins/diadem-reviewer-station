@@ -154,7 +154,7 @@ const CASES = [
   ['automation that does not start', { stub: { scenario: 'create-threw' }, written: true, code: 8, line: /^DIAdem automation did not start: Stub automation did not start\./, calls: ['registered', 'instances', 'create held'] }],
   // 1: the station cannot run.
   ['Node.js not on PATH', { node: false, code: 1, line: /^Node\.js is not on PATH\. Install Node\.js 24 or later and retry\.$/ }],
-  ...['diadem/launch.vbs', 'diadem/review.vbs', 'tools/diadem-registration.ps1'].map((missing) => [`a station without ${missing}`, {
+  ...['diadem/launch.vbs', 'diadem/review.vbs', 'diadem/report.vbs', 'tools/diadem-registration.ps1'].map((missing) => [`a station without ${missing}`, {
     missing, code: 1, line: new RegExp(`^The station is incomplete: ${missing.replaceAll('.', '\\.')} is missing\\. Reinstall the pinned station release\\.$`),
   }]),
 ];

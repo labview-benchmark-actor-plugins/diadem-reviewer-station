@@ -265,7 +265,9 @@ the E1 trace with up to 8 DETT events, I/O Trace calls and markers of the frame'
 not sampled and an empty or absent trace are stated on the page. The cursor report is one page. A clip has one page
 per written frame from the first marker to the second, both included; the first marker must be the earlier, the two
 must differ, and at most 200 pages are made: a longer clip is refused before any page, so choose closer markers
-(ADR-0019, decision 6). A report never replaces a file: a taken name gets `-2`, `-3` and so on, and it never writes in
+(ADR-0019, decision 6). Every line is on the page: a dense page uses smaller text, the space below the picture and two
+columns, and a page that still does not fit at 1 % of the page height is refused (`report-too-dense`) with nothing
+saved. A report never replaces a file: a taken name gets `-2`, `-3` and so on, and it never writes in
 the LBA run folder or changes `run.tdms`.
 
 A station marker is written only to the station's `markers.station.json`, never to the run folder (DRS-REQ-014,

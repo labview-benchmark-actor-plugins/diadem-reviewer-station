@@ -167,14 +167,25 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    elapsed ms, so the E7 DIAdem driver calls the same code. A refusal raises
    an error whose text starts `[DRS-REPORT:<code>]` and saves nothing.
    - **Page.** The instant, the frame shown there (or for a P7 page, its own
-     written frame) and its picture, every `Resources` and `Gpu` curve's
-     value with its unit and sample instant, and the E1 trace with up to 8
-     DETT events, I/O Trace calls and markers of the frame's window. Each
+     written frame, also one of several written at the same instant) and its
+     picture, every `Resources` and `Gpu` curve's value with its unit and
+     sample instant, and that frame's interval and E1 trace (counts, first VI
+     and first call) with up to 8 rows each of the DETT events, I/O Trace
+     calls and markers of its window, then how many more there are. Each
      missing state is stated on the page, not left out: no written frame yet,
      a picture missing from the capture folder, a curve not sampled (before
      the first sample, after the last or NaN), a trace input not in the run,
      an empty window. Text from the run is shown as text, never evaluated by
      DIAdem.
+   - **Dense pages.** Every line is on the page; none is left out. The
+     lines go beside the picture at 1.5 % of the page height; when they do
+     not fit, also below the picture, at 1.5 %, 1.25 % and then 1 %, and
+     then in two columns beside the picture at 1 %. A line too long for its
+     column goes on in the next lines; when no layout holds the wrapped
+     lines, each long line is cut to one line ending in `...`. 1 % (about
+     6 pt on the letter landscape page DIAdem 2026 exported on the laptop)
+     is the smallest size: a page that still does not fit is refused
+     (`report-too-dense`), for E5 and for any P7 page, and nothing is saved.
    - **Clip ends.** Any two rows of the `Markers` group, LBA's or station
      markers, by row (1-based, as the Data Portal shows them) or by marker id.
      The first marker must be the earlier: the clip is the closed interval
@@ -182,7 +193,9 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
      in it, and each written frame in it, tied frames included, gets its own
      page in time order. The same marker twice (`clip-same-marker`), a first
      marker after the second (`clip-order`), a marker that is not in the run
-     (`marker-not-found`), a run without markers (`no-markers`) and two
+     (`marker-not-found`, also for an empty id, which LBA markers written
+     without an id have), a run without markers (`no-markers`, by row or by
+     id) and two
      markers with no written frame between them (`empty-clip`) are refused.
    - **Page limit.** A clip has at most 200 pages; more written frames are
      refused (`clip-too-long`) before any page is made. DIAdem builds and
@@ -193,8 +206,10 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    - **Files.** The name comes from the instants: `cursor-at-+S.SSSSSSs.pdf`
      and `clip-+S.SSSSSSs-to-+S.SSSSSSs.pdf`. A taken name gets `-2` up to
      `-99`, then the report is refused (`report-exists`); a file is never
-     replaced, as the PDF is written under a new temporary name and moved to
-     its name only when every page is in it. The reports folder must be in
+     replaced, as the PDF is written under a new temporary name
+     (`~partial-<name>.pdf`, or the next free one, so a partial file left by
+     a report that stopped is never appended to) and moved to its name only
+     when every page is in it. The reports folder must be in
      the station's folder for the run (`report-target`): never in a
      `captures\run-*` folder, in the LBA run folder, in any folder holding an
      LBA run file, or through a link or junction (DRS-REQ-014). The report

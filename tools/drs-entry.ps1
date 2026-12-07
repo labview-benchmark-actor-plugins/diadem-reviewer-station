@@ -168,12 +168,13 @@ function Set-DrsVariable($Automation, [string] $Name, [string] $Value) {
     }
 }
 
-# Returns the full path of diadem/launch.vbs once it and diadem/review.vbs, which it loads with ScriptCmdAdd, are
-# both installed; otherwise refuses the incomplete station (code 1) before DIAdem is contacted.
+# Returns the full path of diadem/launch.vbs once it and the layout's scripts, which it loads with ScriptCmdAdd
+# (diadem/review.vbs and diadem/report.vbs, or diadem/requirements.vbs), are all installed; otherwise refuses the
+# incomplete station (code 1) before DIAdem is contacted.
 function Get-DrsLaunchScript([string] $Layout = 'review') {
     $folder = Join-Path (Split-Path -Parent $PSScriptRoot) 'diadem'
-    $layoutScript = if ($Layout -eq 'requirements') { 'requirements.vbs' } else { 'review.vbs' }
-    foreach ($name in 'launch.vbs', $layoutScript) {
+    $layoutScripts = if ($Layout -eq 'requirements') { @('requirements.vbs') } else { @('review.vbs', 'report.vbs') }
+    foreach ($name in @('launch.vbs') + $layoutScripts) {
         if (-not (Test-Path -LiteralPath (Join-Path $folder $name) -PathType Leaf)) {
             Stop-DrsEntry $DrsExit.Station "The station is incomplete: diadem/$name is missing. Reinstall the pinned station release."
         }

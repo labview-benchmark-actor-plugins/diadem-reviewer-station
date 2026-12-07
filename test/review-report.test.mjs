@@ -76,21 +76,45 @@ async function readPages(file) {
 // DIAdem shows one @ for three in a REPORT text, so the page's text as a reader sees it.
 const shown = (text) => text.replaceAll('@@@', '@');
 
-// A page's lines, a long line put back together from the lines it goes on in (indented by four spaces).
+// A page's lines, a long line put back together from the lines it goes on in (indented by four spaces). Every line
+// stays on the page and off the picture: at most 0.29 times its size wide per character (report.vbs, DrsReportCharWidth).
 function pageLines(page) {
   const lines = [];
   for (const text of page.texts.slice(1)) {
-    assert.ok(text.text.length <= 110, text.text);
+    const width = shown(text.text).length * 0.29 * text.size;
+    assert.ok(text.size >= 1 && text.x + width <= 96.0001 && text.y >= 3 - 0.0001, `off the page: ${text.size} ${text.x} ${text.y} ${text.text}`);
+    assert.ok(text.x >= 45 || text.y <= 27.0001, `on the picture: ${text.text}`);
+    assert.ok(!page.texts.some((other) => other.x > text.x && other.x < text.x + width && Math.abs(other.y - text.y) < 0.0001),
+      `runs into the next column: ${text.text}`);
     if (text.text.startsWith('    ')) lines[lines.length - 1] += ` ${text.text.slice(4)}`;
     else lines.push(text.text);
   }
   return lines.map(shown);
 }
 
+// E1 of one frame row, from run.tdms's columns as the converter wrote them: its interval, the window to the next
+// written frame, and that window's DETT events, I/O Trace calls and markers.
+function traceOf(column, row) {
+  const at = (group, name, r) => column(group, name)[r - 1];
+  const finite = (value) => (Number.isFinite(value) ? value : null);
+  const list = (group, countName, firstName, build) => Array.from({ length: at('Frames', countName, row) }, (_, k) => {
+    const r = at('Frames', firstName, row) + k;
+    return { instantS: at(group, 'Time_s', r), ...build(r) };
+  });
+  const next = at('Frames', 'NextWrittenRow', row);
+  const dett = list('DettEvents', 'DettCount', 'FirstDettRow', (r) => ({
+    eventType: at('DettEvents', 'EventType', r), vi: at('DettEvents', 'VI', r), event: at('DettEvents', 'Event', r) }));
+  const visa = list('VisaCalls', 'VisaCount', 'FirstVisaRow', (r) => ({
+    call: at('VisaCalls', 'Call', r), durationS: finite(at('VisaCalls', 'Duration_s', r)), statusCode: Number(at('VisaCalls', 'StatusCode', r)) }));
+  const markers = list('Markers', 'MarkerCount', 'FirstMarkerRow', (r) => ({ kind: at('Markers', 'Kind', r), label: at('Markers', 'Label', r) }));
+  return { intervalS: finite(at('Frames', 'Interval_s', row)), untilS: next ? at('Frames', 'Time_s', next) : null,
+    dettCount: dett.length, visaCount: visa.length, markerCount: markers.length, dett, visa, markers };
+}
+
 const near = (text, value, where) => assert.ok(Math.abs(Number.parseFloat(text) - value) < 0.0006, `${where}: ${text} is not ${value}`);
 
 // What one page holds, against the stub's state at the page's instant and the page's own frame row.
-function checkPage(page, { title, number, count, frameRow, x, state, column, runDir, nanCurve, where }) {
+function checkPage(page, { title, number, count, frameRow, x, state, column, runDir, nanCurve, expectTrace, where }) {
   assert.equal(page.texts[0].name, 'Title', where);
   assert.equal(shown(page.texts[0].text), title[0], where);
   for (const text of page.texts) {
@@ -139,13 +163,23 @@ function checkPage(page, { title, number, count, frameRow, x, state, column, run
       assert.equal(value, `${curve.value} ${curve.unit} (sample at ${curve.sampleInstantS} s)`, where);
     }
   }
-  const { E1 } = state;
-  if (!state.ShownRow) {
+  // The trace is the page's own frame row's; at the shown frame it agrees with the stub's E1.
+  if (!row) {
+    assert.equal(state.ShownRow, 0, where);
     assert.equal(next(), 'Trace: none before the first written frame.', where);
   } else {
+    const E1 = traceOf(column, row);
+    if (row === state.ShownRow) {
+      const pick = ({ intervalS }, e1) => ({ intervalS, untilS: e1.untilS, dettCount: e1.dettCount, visaCount: e1.visaCount,
+        markerCount: e1.markerCount, dett: e1.dett.map(({ instantS, eventType, vi, event }) => ({ instantS, eventType, vi, event })),
+        visa: e1.visa.map(({ instantS, call, durationS, statusCode }) => ({ instantS, call, durationS, statusCode })),
+        markers: e1.markers.map(({ instantS, kind, label }) => ({ instantS, kind, label })) });
+      assert.deepEqual(pick(E1, E1), pick(state.frame, state.E1), `${where}: run.tdms and the stub agree`);
+    }
+    if (expectTrace) expectTrace(row, E1);
     const interval = /^Interval: (none|-?[\d.]+ ms)/.exec(next());
-    if (state.frame.intervalS === null) assert.equal(interval[1], 'none', where);
-    else near(interval[1], state.frame.intervalS * 1000, where);
+    if (E1.intervalS === null) assert.equal(interval[1], 'none', where);
+    else near(interval[1], E1.intervalS * 1000, where);
     assert.equal(next(), `${E1.untilS === null ? 'Trace from this frame to the end of the run: '
       : `Trace from this frame to the next written frame at ${E1.untilS} s: `}${E1.dettCount} DETT events, ${E1.visaCount} I/O Trace calls, ${E1.markerCount} markers`, where);
     if (E1.dett.length) assert.equal(next(), `First VI: ${E1.dett[0].vi} (${E1.dett[0].event})`, where);
@@ -204,6 +238,7 @@ test('T-023 E5, P7: REPORT pages at the cursor and between two markers agree wit
   // A NaN sample: CpuPct at 0.1995 s.
   const nanCurve = { channel: 'CpuPct', instantS: column('Resources', 'Time_s')[1] };
   load.push(['O', 'Resources', 'CpuPct', '2', 'M']);
+  load.push(['O', 'Markers', 'Id', '5', token('')]);
 
   const driver = new StubDriver();
   await driver.open({}, { ...args, stationRunDir, matches: (value, selector) => value === selector });
@@ -236,6 +271,9 @@ test('T-023 E5, P7: REPORT pages at the cursor and between two markers agree wit
     [['X', 'clip', token(1), token(6)], { code: 'marker-not-found' }],
     [['X', 'clip', token(1.5), token(2)], { code: 'marker-not-found' }],
     [['X', 'clipids', token('fixture-start'), token('nope')], { code: 'marker-not-found' }],
+    // Marker 5's Id is empty, as convertRun writes for an LBA marker without one: an empty Id names no marker.
+    [['X', 'clipids', token('fixture-middle'), token('')], { code: 'marker-not-found' }],
+    [select('report-clip', [hex('2| ')]), { log: () => `defaults:${hex('2|3')};message:${hex('[DRS-REPORT:marker-not-found] Give a marker Id that is not empty; nothing was saved.')}` }],
     // A DRS Report sheet left in REPORT is not the operator's to lose.
     [['X', 'busy', 'on'], { sheets: 'Operator sheet|Operator sheet|DRS Report' }],
     [['X', 'cursor'], { code: 'report-busy', sheets: 'Operator sheet|Operator sheet|DRS Report' }],
@@ -255,6 +293,7 @@ test('T-023 E5, P7: REPORT pages at the cursor and between two markers agree wit
   const results = runScript([...load, ['REVIEW', hex(tdms)], ...ops.map(([line]) => line)]);
   assert.equal(results.length, ops.length);
   const made = [];
+  const traces = new Map();
   for (const [i, [line, expected = {}]] of ops.entries()) {
     const result = results[i];
     const where = `operation ${i + 1}: ${line.slice(1).join(' ')}`;
@@ -280,10 +319,15 @@ test('T-023 E5, P7: REPORT pages at the cursor and between two markers agree wit
     for (const [p, [frameRow, x]] of expected.pages.entries()) {
       checkPage(read[p], {
         title: expected.title ?? ['Report at the cursor'], number: p + 1, count: expected.pages.length, frameRow, x, state: stateAt(x),
-        column, runDir: file.properties.lba_run_dir, nanCurve, where: `${where}, page ${p + 1}`,
+        column, runDir: file.properties.lba_run_dir, nanCurve, expectTrace: (row, E1) => traces.set(row, E1), where: `${where}, page ${p + 1}`,
       });
     }
   }
+  // Frames 3 and 4 are both written at 0.2 s; each page has its own frame's interval and window, not frame 4's.
+  assert.equal(column('Frames', 'Time_s')[2], column('Frames', 'Time_s')[3]);
+  assert.notDeepEqual(traces.get(3), traces.get(4));
+  assert.notEqual(traces.get(3).intervalS, traces.get(4).intervalS);
+  assert.notEqual(traces.get(3).dettCount, traces.get(4).dettCount);
   made.push('cursor-at-+0.200000s-3.pdf', 'clip-+0.200000s-to-+0.600000s-3.pdf');
   assert.deepEqual((await readdir(reports)).sort(), made.sort(), 'only the reports made, and no partial file');
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
@@ -399,9 +443,82 @@ test('P7: a clip has at most 200 pages, and one of more is refused before any pa
   // A run without markers has no clip.
   const none = lines.filter((line) => line[1] !== 'Markers' && line[0] !== 'X' && line[0] !== 'REVIEW');
   for (const name of Object.keys(markers)) none.push(['C', 'Markers', name]);
-  none.push(['REVIEW', hex(join(stationRunDir, RUN_FILE))], ['X', 'clip', token(1), token(2)]);
-  const [empty] = runScript(none);
+  none.push(['REVIEW', hex(join(stationRunDir, RUN_FILE))], ['X', 'clip', token(1), token(2)], ['X', 'clipids', token('a'), token('b')]);
+  const [empty, emptyIds] = runScript(none);
   assert.equal(empty.status, 'error');
   assert.match(empty.value, /^\[DRS-REPORT:no-markers\] /);
+  assert.equal(emptyIds.status, 'error');
+  assert.match(emptyIds.value, /^\[DRS-REPORT:no-markers\] /, 'by Id too');
   assert.deepEqual(await readdir(join(stationRunDir, 'reports')), ['clip-+0.000000s-to-+1.990000s.pdf']);
+});
+
+test('E5, P7: a dense page shows every curve value and every trace row in smaller text, or is refused with nothing saved', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-report-dense-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const runName = `run-${randomUUID()}`;
+  const stationRunDir = join(parent, 'station', runName);
+  const reports = join(stationRunDir, 'reports');
+  await mkdir(reports, { recursive: true });
+  // A ~partial file left by a report that stopped is never appended to, nor removed.
+  const stale = join(reports, '~partial-cursor-at-+0.050000s.pdf');
+  await writeFile(stale, 'left by a report that stopped\r\n');
+  // Three written frames; the first one's window holds 8 DETT events and 8 I/O Trace calls with long names.
+  const rows = [0, 1, 2];
+  const frames = {
+    Time_s: [0, 0.1, 0.2], Written: [1, 1, 1], ShownRow: [1, 2, 3], PrevWrittenRow: [0, 1, 2], NextWrittenRow: [2, 3, 0],
+    FrameIndex: rows, Image: rows.map(() => ''), ArrivalTimed: rows.map(() => 1), Interval_s: [Number.NaN, 0.1, 0.1], Gap: rows.map(() => 0),
+    DettCount: [8, 0, 0], VisaCount: [8, 0, 0], MarkerCount: [0, 0, 0], FirstDettRow: [1, 0, 0], FirstVisaRow: [1, 0, 0], FirstMarkerRow: [0, 0, 0],
+  };
+  const long = (what, i) => `${what} ${i} ${'with a long name that goes on and on '.repeat(6)}end ${i}`;
+  const events = Array.from({ length: 8 }, (_, i) => i);
+  const dett = { Time_s: events.map((i) => i / 100), EventType: events.map(() => 1), VI: events.map((i) => long('VI', i)),
+    Event: events.map((i) => long('event', i)) };
+  const visa = { Time_s: events.map((i) => i / 100), Call: events.map((i) => long('viWrite', i)), Duration_s: events.map(() => 0.002),
+    StatusCode: events.map(() => '0') };
+  const markers = { Time_s: [0, 0.2], Id: ['a', 'b'], Kind: ['user-marker', 'user-marker'], Label: ['a', 'b'] };
+  const base = [['P', hex('lba_run_dir'), token(join(parent, 'captures', runName))], ['P', hex('absent_inputs'), token('')]];
+  for (const [group, columns] of Object.entries({ Frames: frames, DettEvents: dett, VisaCalls: visa, Markers: markers })) {
+    for (const [name, values] of Object.entries(columns)) base.push(['C', group, name, ...values.map(token)]);
+  }
+  const withCurves = (count) => {
+    const lines = [...base, ['C', 'Resources', 'Time_s', token(0), token(1)]];
+    for (let i = 0; i < count; i += 1) {
+      lines.push(['C', 'Resources', `Disk${i}ReadMBs`, token(i + 0.5), token(0)], ['U', 'Resources', `Disk${i}ReadMBs`, hex('MB/s')]);
+    }
+    return [...lines, ['REVIEW', hex(join(stationRunDir, RUN_FILE))], ['X', 'set', token(0.05)]];
+  };
+
+  // 40 curves and 16 long trace rows wrap in smaller text; 100 curves fit only with each long line cut to one.
+  for (const [count, name, cut] of [[40, 'cursor-at-+0.050000s.pdf', false], [100, 'cursor-at-+0.050000s-2.pdf', true]]) {
+    const [, made] = runScript([...withCurves(count), ['X', 'cursor']]);
+    assert.equal(made.status, 'ok', made.value);
+    assert.equal(made.value.split('|')[0], join(reports, name));
+    const [page] = await readPages(join(reports, name));
+    assert.ok(page.texts.slice(1).every((text) => text.size < 1.5), `${count}: smaller text`);
+    assert.equal(page.texts.some((text) => text.text.startsWith('    ')), !cut, `${count}: long lines go on in the next`);
+    assert.equal(page.texts.some((text) => text.text.endsWith('...')), cut, `${count}: long lines cut to one`);
+    const lines = pageLines(page);
+    const shows = (expected) => assert.ok(lines.some((line) => line === expected
+      || (cut && line.endsWith('...') && line.length > 40 && expected.startsWith(line.slice(0, -3)))), `${count}: ${expected} is on the page`);
+    for (let i = 0; i < count; i += 1) shows(`  Resources/Disk${i}ReadMBs: ${i + 0.5} MB/s (sample at 0 s)`);
+    shows('Trace from this frame to the next written frame at 0.1 s: 8 DETT events, 8 I/O Trace calls, 0 markers');
+    shows(`First VI: ${long('VI', 0)} (${long('event', 0)})`);
+    shows(`First call: ${long('viWrite', 0)}`);
+    for (const i of events) {
+      shows(`  ${i / 100} s: type 1, ${long('VI', i)}, ${long('event', i)}`);
+      shows(`  ${i / 100} s: ${long('viWrite', i)}, 2 ms, status 0`);
+    }
+    shows('Markers in this window: none.');
+    assert.ok(!lines.some((line) => /more lines|more not listed/.test(line)), `${count}: nothing left out`);
+  }
+  assert.equal(await readFile(stale, 'utf8'), 'left by a report that stopped\r\n');
+  // 150 curves do not fit at the smallest size: refused for the cursor and for a clip, with no file left behind.
+  const [, cursor, clip] = runScript([...withCurves(150), ['X', 'cursor'], ['X', 'clip', token(1), token(2)]]);
+  for (const result of [cursor, clip]) {
+    assert.equal(result.status, 'error');
+    assert.match(result.value, /^\[DRS-REPORT:report-too-dense\] Page 1 has \d+ lines \(the frame, every curve's value and the trace at [\d.]+ s\), more than fit on one page at the smallest text size DRS writes \(1 % of the page height\)\. Nothing was saved\.$/);
+  }
+  assert.deepEqual((await readdir(reports)).sort(), ['cursor-at-+0.050000s-2.pdf', 'cursor-at-+0.050000s.pdf', '~partial-cursor-at-+0.050000s.pdf']);
 });

@@ -14,8 +14,13 @@ Option Explicit
 Const DrsReportMaxPages = 200
 ' A page lists at most this many rows of each E1 kind, then says how many more there are.
 Const DrsReportMaxRows = 8
-' A page line longer than this goes on in the next line, indented by four spaces.
-Const DrsReportLineChars = 110
+' Text sizes are percent of the page height (DIAdem help, "Property: Size for Font"). A line takes 1.4 times its size
+' in height, and a character at most 0.29 times its size in percent of the page width (measured on the laptop's DIAdem
+' 2026 PDF of a letter landscape page: about 0.28). DrsReportMinFont, about 6 pt on that page, is the smallest size
+' DRS writes: a page whose lines do not fit at that size is refused with report-too-dense (ADR-0019, decision 6).
+Const DrsReportLineStep = 1.4
+Const DrsReportCharWidth = 0.29
+Const DrsReportMinFont = 1
 ' What LBA writes into a run folder (RUN_MARKERS in src/convert.mjs): a folder holding any of them is a run.
 Const DrsReportRunMarkers = "capture.json|ring.json|frames.jsonl|resources.jsonl|gpu.jsonl|gpu.json|NITraces"
 Const DrsReportSheet = "DRS Report"
@@ -45,7 +50,7 @@ Function DrsReportClip(fromRow, toRow)
   Set markers = Data.Root.ChannelGroups("Markers").Channels
   Set times = markers("Time_s")
   count = times.Size
-  Call DrsReportRequire(count > 0, "no-markers", "This run has no markers, so there is no clip between two of them; nothing was saved.")
+  Call DrsReportRequireMarkers()
   Call DrsReportRequire(DrsReportIsRow(fromRow, count) And DrsReportIsRow(toRow, count), "marker-not-found", _
     "Give two markers as rows 1 to " & count & " of the Markers group; nothing was saved.")
   Call DrsReportRequire(fromRow <> toRow, "clip-same-marker", "Give two different markers; nothing was saved.")
@@ -85,13 +90,22 @@ Function DrsReportClip(fromRow, toRow)
 End Function
 
 Function DrsReportClipByIds(fromId, toId)
+  Call DrsActiveReview()
+  Call DrsReportRequireMarkers()
   DrsReportClipByIds = DrsReportClip(DrsReportMarkerRow(fromId), DrsReportMarkerRow(toId))
 End Function
 
-' The Markers row of an Id; an Id DIAdem cannot read never matches.
+Sub DrsReportRequireMarkers()
+  Call DrsReportRequire(Data.Root.ChannelGroups("Markers").Channels("Time_s").Size > 0, "no-markers", _
+    "This run has no markers, so there is no clip between two of them; nothing was saved.")
+End Sub
+
+' The Markers row of an Id; an Id DIAdem cannot read never matches, and an empty Id is no marker's (an LBA marker
+' written without an Id has an empty Id in run.tdms).
 Function DrsReportMarkerRow(id)
   Dim ids, row
   Call DrsReportRequire(VarType(id) = vbString, "marker-not-found", "Give the marker Id as text; nothing was saved.")
+  Call DrsReportRequire(Len(id) > 0, "marker-not-found", "Give a marker Id that is not empty; nothing was saved.")
   Set ids = Data.Root.ChannelGroups("Markers").Channels("Id")
   For row = 1 To ids.Size
     If DrsText(ids, row, Null) = id Then
@@ -133,7 +147,9 @@ Function DrsReportWrite(base, title, pages)
   Call DrsReportRequire(Not Report.Sheets.Exists(DrsReportSheet), "report-busy", "A REPORT sheet named " & DrsReportSheet & _
     " exists: another report is being made, or it was left behind. Remove it in REPORT and try again; nothing was saved.")
   target = DrsReportFreeName(fso, folder, base)
-  partial = DrsReportFreeName(fso, folder, "~partial-" & Mid(fso.GetTempName(), 4, 5))
+  ' Every page is appended, so the partial file must be new: a ~partial file left by a report that stopped is kept and
+  ' never appended to, and the next free name is used.
+  partial = DrsReportFreeName(fso, folder, "~partial-" & fso.GetBaseName(target))
   started = Timer
   active = Report.ActiveSheet.Name
   On Error Resume Next
@@ -265,23 +281,30 @@ Function DrsReportFreeName(fso, folder, base)
 End Function
 
 ' One page: the title, the frame and its picture, every curve's value and the E1 trace at the instant. A missing picture,
-' a curve without a value and an empty trace are stated on the page.
+' a curve without a value and an empty trace are stated on the page. Every line is on the page (DrsReportLayout), or
+' the page is refused. The frame, its interval and its trace are the page's own frame row's, also for one of several
+' frames written at the same instant.
 Sub DrsReportPage(fso, title, page, pageCount, frameRow, x)
-  Dim sheet, lines, frames, times, packet, shown, row, picture, image, y, i, last, heading
+  Dim sheet, lines, frames, times, packet, row, picture, image, placed, i, heading
   Set frames = Data.Root.ChannelGroups("Frames").Channels
   Set times = frames("Time_s")
-  packet = DrsUpperBound(times, x, True)
-  shown = 0
-  If packet > 0 Then shown = frames("ShownRow").Values(packet)
   row = frameRow
-  If IsEmpty(row) Then row = shown
+  If IsEmpty(row) Then
+    packet = DrsUpperBound(times, x, True)
+    row = 0
+    If packet > 0 Then row = frames("ShownRow").Values(packet)
+  End If
   lines = Array()
   heading = Split(title, vbLf, 2)
   If UBound(heading) > 0 Then Call DrsReportAdd(lines, heading(1))
   Call DrsReportAdd(lines, "Instant: " & x & " s" & " (page " & page & " of " & pageCount & ")")
   picture = DrsReportFrame(fso, frames, times, row, x, lines)
   Call DrsReportCurves(lines, x)
-  Call DrsReportTrace(lines, frames, times, shown)
+  Call DrsReportTrace(lines, frames, times, row)
+  placed = DrsReportLayout(lines)
+  If IsEmpty(placed(1)) Then Call DrsReportRefuse("report-too-dense", "Page " & page & " has " & (UBound(lines) + 1) & _
+    " lines (the frame, every curve's value and the trace at " & x & " s), more than fit on one page at the smallest " & _
+    "text size DRS writes (" & DrsReportMinFont & " % of the page height). Nothing was saved.")
   Set sheet = Report.Sheets.Add(DrsReportSheet)
   Call DrsReportText(sheet, "Title", heading(0), 3, 96, 2.2)
   If Len(picture) > 0 Then
@@ -294,17 +317,81 @@ Sub DrsReportPage(fso, title, page, pageCount, frameRow, x)
     End With
     image.FileName = picture
   End If
-  ' Text lines from the top of the right half down; the last line that fits says how many more there are.
-  y = 90
-  last = UBound(lines)
-  If last > 41 Then last = 40
-  For i = 0 To last
-    Call DrsReportText(sheet, "Line " & (i + 1), lines(i), 48, y, 1.5)
-    y = y - 2.1
+  For i = 0 To UBound(placed(1))
+    Call DrsReportText(sheet, "Line " & (i + 1), placed(1)(i)(0), placed(1)(i)(1), placed(1)(i)(2), placed(0))
   Next
-  If last < UBound(lines) Then Call DrsReportText(sheet, "Line " & (last + 2), "... " & (UBound(lines) - last) & _
-    " more lines not shown on this page.", 48, y, 1.5)
 End Sub
+
+' Where a page's lines go: Array(size, Array(Array(text, x, y), ...)), or Array(Empty, Empty) when they do not fit.
+' The layouts are tried in order: the right half beside the picture, then also the space below the picture, at smaller
+' sizes, then the right half in two columns. A line too long for its column goes on in the next lines, indented by four
+' spaces; when no layout holds the wrapped lines, each line is cut to one with "..." at its end, so every line is
+' still on the page.
+Function DrsReportLayout(lines)
+  Dim beside, below, half1, half2, layouts, clip, layout, placed
+  beside = Array(48, 90, 3, 48)
+  below = Array(3, 27, 3, 42)
+  half1 = Array(48, 90, 3, 23.5)
+  half2 = Array(72.5, 90, 3, 23.5)
+  layouts = Array(Array(1.5, Array(beside)), Array(1.5, Array(beside, below)), Array(1.25, Array(beside, below)), _
+    Array(DrsReportMinFont, Array(beside, below)), Array(DrsReportMinFont, Array(half1, half2, below)))
+  For Each clip In Array(False, True)
+    For Each layout In layouts
+      placed = DrsReportFit(lines, layout(0), layout(1), clip)
+      If Not IsEmpty(placed) Then
+        DrsReportLayout = Array(layout(0), placed)
+        Exit Function
+      End If
+    Next
+  Next
+  DrsReportLayout = Array(Empty, Empty)
+End Function
+
+' Columns are Array(x, top y, bottom y, width) in percent of the page; a line's lines stay in one column.
+Function DrsReportFit(lines, size, columns, clip)
+  Dim placed, c, y, i, k, parts, chars, last
+  DrsReportFit = Empty
+  placed = Array()
+  c = 0
+  y = columns(0)(1)
+  For i = 0 To UBound(lines)
+    Do
+      chars = Int(columns(c)(3) / (DrsReportCharWidth * size))
+      If clip Then parts = Array(DrsReportCut(lines(i), chars)) Else parts = DrsReportWrap(lines(i), chars)
+      last = y - UBound(parts) * DrsReportLineStep * size
+      If last >= columns(c)(2) - 0.0001 Then Exit Do
+      c = c + 1
+      If c > UBound(columns) Then Exit Function
+      y = columns(c)(1)
+    Loop
+    For k = 0 To UBound(parts)
+      ReDim Preserve placed(UBound(placed) + 1)
+      placed(UBound(placed)) = Array(parts(k), columns(c)(0), y)
+      y = y - DrsReportLineStep * size
+    Next
+  Next
+  DrsReportFit = placed
+End Function
+
+Function DrsReportWrap(text, chars)
+  Dim parts, line, cut
+  parts = Array()
+  line = text
+  Do While Len(line) > chars
+    cut = InStrRev(line, " ", chars + 1)
+    If cut <= 8 Then cut = chars + 1
+    ReDim Preserve parts(UBound(parts) + 1)
+    parts(UBound(parts)) = RTrim(Left(line, cut - 1))
+    line = "    " & LTrim(Mid(line, cut))
+  Loop
+  ReDim Preserve parts(UBound(parts) + 1)
+  parts(UBound(parts)) = line
+  DrsReportWrap = parts
+End Function
+
+Function DrsReportCut(text, chars)
+  If Len(text) <= chars Then DrsReportCut = text Else DrsReportCut = RTrim(Left(text, chars - 3)) & "..."
+End Function
 
 ' A simple text: three @ show one @, so text from the run is never read as a DIAdem expression (DIAdem help, "Using the
 ' @ Character in DIAdem").
@@ -319,15 +406,8 @@ Sub DrsReportText(sheet, name, text, x, y, size)
 End Sub
 
 Sub DrsReportAdd(lines, text)
-  Dim line, cut
+  Dim line
   For Each line In Split(Replace(text, vbCr, ""), vbLf)
-    Do While Len(line) > DrsReportLineChars
-      cut = InStrRev(line, " ", DrsReportLineChars + 1)
-      If cut <= 8 Then cut = DrsReportLineChars + 1
-      ReDim Preserve lines(UBound(lines) + 1)
-      lines(UBound(lines)) = RTrim(Left(line, cut - 1))
-      line = "    " & LTrim(Mid(line, cut))
-    Loop
     ReDim Preserve lines(UBound(lines) + 1)
     lines(UBound(lines)) = line
   Next
@@ -458,7 +538,7 @@ Sub DrsReportClipCommand(sheet)
   Dim answer, markers, times, x, fromRow, toRow, result
   Set markers = Data.Root.ChannelGroups("Markers").Channels
   Set times = markers("Time_s")
-  Call DrsReportRequire(times.Size > 0, "no-markers", "This run has no markers, so there is no clip between two of them; nothing was saved.")
+  Call DrsReportRequireMarkers()
   ' The last marker at or before the cursor and the one after it.
   x = sheet.Cursor.X1
   fromRow = DrsUpperBound(times, x, True)
