@@ -674,6 +674,22 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   agentExpected.push(agentRefused('diadem-failed', 'Unknown agent operation.', agentX));
   agentCalls.push(agentLine('marker-remove', { text: 's-unknown' }));
   agentExpected.push(agentRefused('diadem-failed', 'That station marker is no longer in the station\'s markers; nothing was removed.', agentX));
+  // B1's refusals cross a registered user command, where DIAdem puts its own words first: the bridge finds the
+  // [DRS-REPORT:<code>] marker anywhere (even after a ']' in DIAdem's words) and keeps only B1's code and message.
+  const dimPrefix = 'Incorrect instruction or user command. In <report.vbs> (line: 4, column: 25): ';
+  for (const [op, raised, code, message] of [
+    ['report-clip', `${dimPrefix}[DRS-REPORT:clip-same-marker] Give two different markers; nothing was saved.`,
+      'clip-same-marker', 'Give two different markers; nothing was saved.'],
+    ['report-clip', '[DRS-REPORT:clip-order] The first marker is after the second.', 'clip-order',
+      'The first marker is after the second.'],
+    ['report-cursor', 'Error [42] in <x> (line: 4): [DRS-REPORT:report-busy] Close the DRS Report sheet.', 'report-busy',
+      'Close the DRS Report sheet.'],
+    ['report-clip', `${dimPrefix}[DRS-REPORT:] No code.`, 'diadem-failed', `${dimPrefix}[DRS-REPORT:] No code.`],
+    ['report-clip', `${dimPrefix}[DRS-REPORT:report-failed no end`, 'diadem-failed', `${dimPrefix}[DRS-REPORT:report-failed no end`],
+  ]) {
+    agentCalls.push(['X', 'reportraise', hex(raised)], agentLine(op, { x: 1, number: 1 }));
+    agentExpected.push(['ok', ''], agentRefused(code, message, agentX));
+  }
   agentCalls.push(['X', 'bridge', 'unloaded'], agentLine('readout'));
   agentExpected.push(['ok', ''], ['ok', 'none', 'empty', 'empty']);
   const agentOutput = runScript([...lines, ...agentCalls], env).slice(1);

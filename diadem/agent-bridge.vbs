@@ -24,7 +24,7 @@ Sub DrsAgentInit()
 End Sub
 
 Sub DrsAgentRun()
-  Dim outcome, number, description
+  Dim outcome, number, description, start, finish
   DrsAgentOut = "error" & vbTab & "diadem-failed" & vbTab
   DrsAgentOutX = Empty
   DrsAgentOutX0 = Empty
@@ -37,14 +37,21 @@ Sub DrsAgentRun()
   number = Err.Number
   description = Err.Description
   On Error GoTo 0
+  ' A report refusal crosses a registered user command, and DIAdem puts its own words before the error's text there
+  ' ("Incorrect instruction or user command. In <...> (line: 4, column: 25): "), so its marker is found anywhere and
+  ' DIAdem's words are dropped.
+  start = InStr(1, description, "[DRS-REPORT:", vbBinaryCompare)
+  finish = 0
+  If start > 0 Then finish = InStr(start, description, "]", vbBinaryCompare)
   If number = 0 Then
     DrsAgentOut = outcome
+  ' DrsAgentRefuse raises this in the bridge itself, never across a user command, so it is always first.
   ElseIf Left(description, 11) = "[DRS-AGENT:" And InStr(description, "]") > 12 Then
     DrsAgentOut = "error" & vbTab & Mid(description, 12, InStr(description, "]") - 12) & vbTab & _
       DrsAgentHex(LTrim(Mid(description, InStr(description, "]") + 1)))
-  ElseIf Left(description, 12) = "[DRS-REPORT:" And InStr(description, "]") > 13 Then
-    DrsAgentOut = "error" & vbTab & Mid(description, 13, InStr(description, "]") - 13) & vbTab & _
-      DrsAgentHex(LTrim(Mid(description, InStr(description, "]") + 1)))
+  ElseIf start > 0 And finish > start + 12 Then
+    DrsAgentOut = "error" & vbTab & Mid(description, start + 12, finish - start - 12) & vbTab & _
+      DrsAgentHex(LTrim(Mid(description, finish + 1)))
   Else
     DrsAgentOut = "error" & vbTab & "diadem-failed" & vbTab & DrsAgentHex(description)
   End If

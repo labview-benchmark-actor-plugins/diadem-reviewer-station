@@ -295,6 +295,8 @@ Run it from the station's checkout, on the Windows station with the licensed DIA
   `rendered: true`, `acceptance: false` and B1's `elapsedMs`. The driver resolves the clip's selectors to Markers
   rows as the stub does and sends a selector that names no marker as row 0, so B1 refuses it. Each
   `[DRS-REPORT:<code>]` refusal of B1 is an `AgentError` with that code and B1's message (redacted into `detail`);
+  the bridge finds the marker anywhere in the error text and drops the words DIAdem puts before an error raised in a
+  registered user command;
   a refusal code that is not B1's is `diadem-failed`. After the report the driver checks the readout, that the
   cursor did not move, and that the PDF exists in the station run's `reports` folder; otherwise `diadem-mismatch`.
   The stub report is never used for them.

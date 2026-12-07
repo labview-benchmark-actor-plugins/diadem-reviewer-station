@@ -415,6 +415,16 @@ bridgeSource = libraryFile.ReadAll
 libraryFile.Close
 If UBound(Split(bridgeSource, "  DrsAgentReviewLoaded = ItemInfoGet(""DrsReviewTdms"")")) <> 1 Then Err.Raise 1515, "Test", "Expected the bridge's review check."
 ExecuteGlobal Replace(bridgeSource, "  DrsAgentReviewLoaded = ItemInfoGet(""DrsReviewTdms"")", "  DrsAgentReviewLoaded = bridgeLoaded")
+' Stand-ins for diadem/report.vbs's registered user commands: each raises reportRaise, the error text as DIAdem hands it
+' to the bridge (DIAdem 2026 puts its own words before an error raised in a registered user command).
+Dim reportRaise
+reportRaise = ""
+Function DrsReportCursor()
+  Err.Raise vbObjectError + 1516, "DIAdem", reportRaise
+End Function
+Function DrsReportClip(fromRow, toRow)
+  Err.Raise vbObjectError + 1516, "DIAdem", reportRaise
+End Function
 
 Sub Note(entry)
   If Len(testLog) > 0 Then testLog = testLog & ";"
@@ -866,6 +876,8 @@ Sub Run(fields)
       result = DrsAgentOut & vbTab & DrsAgentNs(DrsAgentOutX0) & vbTab & DrsAgentNs(DrsAgentOutX)
     Case "bridge"
       bridgeLoaded = (fields(2) = "loaded")
+    Case "reportraise"
+      reportRaise = Unhex(fields(2))
     Case "sheettag"
       If fields(2) = "review" Then reviewSheet.TagTemporary = "drs-review/run@1" Else reviewSheet.TagTemporary = "other"
     Case Else

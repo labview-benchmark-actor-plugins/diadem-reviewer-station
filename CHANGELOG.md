@@ -21,7 +21,7 @@ All notable changes to this repository are recorded here. The format follows
   any cursor call). `report.cursor` and `report.clip` run `DrsReportCursor` and `DrsReportClip` of
   `diadem/report.vbs` (slice B1) in the review and return the published PDF's path (redacted), page count and
   milliseconds (`elapsedMs`), with a 600 s deadline for a clip; each `[DRS-REPORT:<code>]` refusal keeps B1's code
-  and message. The stub's reports now follow `diadem/report.vbs`: names `stub-<B1 name>[-N].json` (never replacing a
+  and message, also behind the words DIAdem 2026 puts before an error raised in a registered user command. The stub's reports now follow `diadem/report.vbs`: names `stub-<B1 name>[-N].json` (never replacing a
   file), one page per written frame, at most 200 (`clip-too-long`), `clip-same-marker` before `clip-order`,
   `report-too-dense` past 144 lines, a `#N` selector as a Markers row, and its write failures as `report-failed` and
   `report-target` instead of `io-failed` and `unsafe-path`; a test keeps its codes equal to those `report.vbs`
