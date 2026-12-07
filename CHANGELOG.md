@@ -66,7 +66,8 @@ All notable changes to this repository are recorded here. The format follows
   at once per review open and finds its place by binary search, instead of reading a channel from the cursor (a gap
   step read every frame); the cursor callback reads each channel once; and a step calls no `View.Refresh`, so VIEW,
   with its `AutoRefresh` on, redraws only the cursor, picture and text box as they change, where a refresh redrew the
-  whole layout in about 0.8 s on a real run. `DrsTimeSteps` times the 100 steps of E6 with E1 shown.
+  whole layout in about 0.8 s on a real run. The new `diadem/time-steps.vbs` times the 100 steps of E6 with E1 shown,
+  each as its own call into the review, as the context menu makes it, until VIEW has drawn it.
 
 ## [0.1.0] - 2026-12-06
 

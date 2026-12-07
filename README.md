@@ -205,9 +205,11 @@ that counts as loaded channels, so the launcher refuses until the portal is empt
 If there is other work open, leave it alone and defer the trial.
 No Python or PyWin32 is needed for this VBScript route. Once the review is open,
 move the VIEW crosshair; in SCRIPT, `Call DrsTimeCursorSteps()` runs the 100-step
-measurement of T-015, and `Call DrsTimeSteps()` the 100 context menu steps of E6 with
-E1 shown (limit: median at most 1000 ms, maximum at most 2000 ms, #48). Both write the
-median and maximum to the DIAdem logfile.
+measurement of T-015, and
+`Call ScriptStart("<station>\diadem\time-steps.vbs", "DrsTimeMenuSteps")` the 100
+context menu steps of E6 with E1 shown, each timed until VIEW has drawn it (limit:
+median at most 1000 ms, maximum at most 2000 ms, #48). Both write the median and
+maximum to the DIAdem logfile.
 
 The entire launch is serialized by a Windows-session mutex, including the
 input variables and the result read. A concurrent launch is refused before

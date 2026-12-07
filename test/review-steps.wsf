@@ -177,13 +177,15 @@ Class TCursor
     moved = True
     If Not IsEmpty(position) Then moved = (position <> value)
     position = value
+    If moved And View.AutoRefresh Then viewDirty = True
     If Events Then
       If moved Or Not changeOnly Then Call DrsCursorChanged(Me)
     End If
   End Property
 End Class
 
-' The caption counts its writes, and those made while VIEW refreshes itself (E6).
+' The caption counts its writes, and those made while VIEW refreshes itself (E6). A caption, picture or cursor changed
+' while VIEW refreshes itself waits for VIEW to draw it (viewDirty).
 Class TText
   Private value
   Public Property Get Text()
@@ -192,7 +194,10 @@ Class TText
   Public Property Let Text(newValue)
     value = newValue
     captionWrites = captionWrites + 1
-    If View.AutoRefresh Then liveCaptions = liveCaptions + 1
+    If View.AutoRefresh Then
+      liveCaptions = liveCaptions + 1
+      viewDirty = True
+    End If
   End Property
 End Class
 
@@ -204,6 +209,7 @@ Class TPicture
   Public Property Let FileName(newValue)
     value = newValue
     pictureWrites = pictureWrites + 1
+    If View.AutoRefresh Then viewDirty = True
   End Property
 End Class
 
@@ -317,12 +323,15 @@ Class TView
     AutoRefresh = auto
   End Property
   Public Property Let AutoRefresh(value)
-    If value And Not auto Then refreshes = refreshes + 1
+    If value And Not auto Then
+      refreshes = refreshes + 1
+      Call Draw()
+    End If
     auto = CBool(value)
   End Property
   Public Sub Refresh()
     refreshes = refreshes + 1
-    If Not auto Then deadRefreshes = deadRefreshes + 1
+    If auto Then Call Draw() Else deadRefreshes = deadRefreshes + 1
   End Sub
 End Class
 
@@ -358,6 +367,9 @@ Dim added, displaced, originalValue, checkCode, stepCode, stepRuns, hideFolder, 
 ' What a step costs (E6): cursor callbacks, VIEW refreshes, caption and picture writes, channel values read one by one and
 ' blocks read; changeOnly runs the cursor callback only for a cursor that moves.
 Dim cursorCalls, refreshes, deadRefreshes, captionWrites, liveCaptions, pictureWrites, valueReads, blockReads, changeOnly
+' The test's clock in ms, which moves only when VIEW draws, stopwatch 49's start, a change VIEW has still to draw, and the
+' global variables declared with GlobalDim (E6).
+Dim clockMs, watchStart, viewDirty, globalNames
 eRefTypeNameName = 3
 DataTypeChnFloat64 = 8
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -383,6 +395,9 @@ librarySource = Replace(librarySource, "  DrsReadResult = Empty", "  DrsReadResu
 librarySource = Replace(librarySource, "Then DrsReadResult = Array(", "Then DrsReadResultUnderTest = Array(")
 librarySource = Replace(librarySource, "Sub DrsDeleteResult(fso, file)", "Sub DrsDeleteResultUnderTest(fso, file)")
 ExecuteGlobal librarySource
+Set libraryFile = fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\time-steps.vbs"), 1)
+ExecuteGlobal libraryFile.ReadAll
+libraryFile.Close
 
 Sub Note(entry)
   If Len(testLog) > 0 Then testLog = testLog & ";"
@@ -454,16 +469,38 @@ Sub DrsOpenReview(tdms)
   Call DrsReviewOpened(tdms, reviewGroupCount, reviewRoot, reviewCallbacks)
 End Sub
 
-' DIAdem's window, stopwatch and logfile for DrsTimeSteps: every sample takes 1 ms.
+' DIAdem's window, stopwatch, message queue and global variables for time-steps.vbs. Time passes only when VIEW draws:
+' 1 ms for a refresh, or for the changes it has still to draw when the message queue is processed. A sample that ends
+' before VIEW draws the step is 0 ms.
 Sub WndShow(window, mode)
 End Sub
 
 Sub StopWatchReset(watch)
+  watchStart = clockMs
 End Sub
 
 Function StopWatch(watch)
-  StopWatch = 0.001
+  StopWatch = (clockMs - watchStart) / 1000
 End Function
+
+Sub Draw()
+  clockMs = clockMs + 1
+  viewDirty = False
+End Sub
+
+Sub ProcessMessages()
+  If viewDirty Then Call Draw()
+End Sub
+
+Function ItemInfoGet(name)
+  ItemInfoGet = globalNames.Exists(name)
+End Function
+
+Sub GlobalDim(name)
+  If globalNames.Exists(name) Then Err.Raise 1515, "Test", name & " is declared twice."
+  globalNames(name) = True
+  ExecuteGlobal "Dim " & name
+End Sub
 
 Sub LogFileWrite(text)
   Call Note("logfile")
@@ -744,7 +781,8 @@ Sub Run(fields)
     Case "cursorevents"
       changeOnly = (fields(2) = "change")
     Case "timesteps"
-      result = DrsTimeSteps()
+      Call DrsTimeMenuSteps()
+      result = Eval("DrsTimeStepsReport")
     Case "closefail"
       closeFailure = "[1520] Callback removal refused (test)."
     Case "callback"
@@ -844,6 +882,9 @@ Set View.Events = New TEvents
 Set View.ActiveSheet = Nothing
 answers = Array()
 sequence = 0
+clockMs = 0
+viewDirty = False
+Set globalNames = CreateObject("Scripting.Dictionary")
 Call ResetCounts()
 Call UnitChecks()
 Do Until WScript.StdIn.AtEndOfStream

@@ -962,13 +962,14 @@ test('E6: a cursor step updates the review once, without redrawing all of VIEW, 
     assert.ok(Number(blocks) <= (op.first ? 3 : 0), `${where}: ${blocks} blocks read`);
   }
 
-  // The native E6 timing: 20 steps of each kind that moved the cursor, the cursor back where it was, and only times and
-  // counts in its report. Here every sample takes 1 ms.
+  // The native E6 timing (diadem/time-steps.vbs): 20 steps of each kind that moved the cursor, the cursor back where it
+  // was, and only times and counts in its report. Here time passes only when VIEW draws, 1 ms for a step's changes: each
+  // step's sample must include VIEW drawing it, while the callback without a redraw takes none.
   const [timed, after] = runScript([...lines, ['X', 'set', token(100.004)], ['X', 'timesteps'], ['X', 'counts']], process.env).slice(1);
   assert.deepEqual([timed[2], Number(timed[4]), unhex(timed[6])], ['ok', 100.004e9, 'logfile'], unhex(timed[3]));
   const kinds = ['frame', 'marker', 'gap', 'dett', 'visa'].map((kind) => `; ${kind} n=20 median_ms=1; max_ms=1`).join('');
   assert.match(unhex(timed[3]), new RegExp(`^E6: 100 cursor steps with E1 shown; median_ms=1; max_ms=1; boundary steps \\d+ median_ms=1; max_ms=1${kinds}; `
-    + 'callback without redraw n=20 median_ms=1; max_ms=1$'));
+    + 'callback without redraw n=20 median_ms=0; max_ms=0$'));
   assert.equal(unhex(after[3]).split(',').at(-1), 'True', 'VIEW refreshes itself again afterwards');
 });
 
