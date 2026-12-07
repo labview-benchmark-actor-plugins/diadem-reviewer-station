@@ -24,6 +24,7 @@ FILES = (
     "diadem-support.json",
     "diadem-support.schema.json",
     "diadem/launch.vbs",
+    "diadem/report.vbs",
     "diadem/requirements.vbs",
     "diadem/review.vbs",
     "diadem/time-steps.vbs",

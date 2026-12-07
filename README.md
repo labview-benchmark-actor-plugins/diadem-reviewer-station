@@ -237,6 +237,10 @@ its text box and every chart follow (DRS-REQ-023, [ADR-0019](docs/architecture/a
   shown frame), or for the duration in milliseconds, such as 12.5.
 - **Add station marker at cursor...**, with a plain-text label of at most 80 characters, and **Remove station marker
   '&lt;label&gt;'** for a station marker at the cursor (P4).
+- **Report at cursor** (E5) and **Report clip between two markers...** (P7), which asks for the two markers, by row of
+  the `Markers` group as `#<row>` (such as `#3`) or by id, offering the markers around the cursor. An id shared by two
+  markers is refused as ambiguous; choose such a marker, or one whose id starts with `#`, by its row. Each saves a PDF made in DIAdem REPORT under
+  `<stationRoot>\run-<uuid>\reports\` and says where, or why it refused (see below).
 
 At a boundary, or with no match, the cursor stays and the text box says so. Repeating a marker, gap, DETT or VISA
 step visits rows at one instant in row order while the cursor stays where the step left it; once the cursor moves,
@@ -256,6 +260,17 @@ it. The **DRS Frame timing** sheet holds the histogram of the written frames' `I
 of the median, closed on the right, and an overflow class above four times the median, with the gap threshold drawn
 as a tall line, and counts the gaps (E3). Twice the median is the top of class 20, so an interval of exactly twice
 the median, which is not a gap, is in class 20.
+
+A report page shows the instant, the frame and its picture, every resource and GPU curve's value with its unit, and
+the E1 trace with up to 8 DETT events, I/O Trace calls and markers of the frame's window; a missing picture, a curve
+not sampled and an empty or absent trace are stated on the page. The cursor report is one page. A clip has one page
+per written frame from the first marker to the second, both included; the first marker must be the earlier, the two
+must differ, and at most 200 pages are made: a longer clip is refused before any page, so choose closer markers
+(ADR-0019, decision 6). Every line is on the page: a dense page uses smaller text, the space below the picture and two
+columns, and a page that still does not fit at 1 % of the page height is refused (`report-too-dense`) with nothing
+saved. The lines are in Courier New, sized for the widest characters, so no line runs into the next column; the report
+sheet is landscape, on the paper size of the operator's REPORT settings. A report never replaces a file: a taken name gets `-2`, `-3` and so on, and it never writes in
+the LBA run folder or changes `run.tdms`.
 
 A station marker is written only to the station's `markers.station.json`, never to the run folder (DRS-REQ-014,
 [ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)). DIAdem holds the loaded
