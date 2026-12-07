@@ -626,3 +626,91 @@ test('E5, P7: a 32,768-character line is cut to one, with or without spaces', {
     console.log(`32,768-character ${name} line: ${Date.now() - started} ms`);
   }
 });
+
+test('T-023 E5, P7: the reports folder is checked again before each export, the publish and the removal (T-014.1)', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-report-swap-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const runName = `run-${randomUUID()}`;
+  // The LBA run folder (it holds capture.json) and another LBA run folder holding a decoy.
+  const lbaRun = join(parent, 'lba', runName);
+  await mkdir(lbaRun, { recursive: true });
+  await writeFile(join(lbaRun, 'capture.json'), '{}');
+  const lbaBefore = await treeDigest(lbaRun);
+  const decoyRun = join(parent, 'lba-other', 'run-other');
+  await mkdir(decoyRun, { recursive: true });
+  await writeFile(join(decoyRun, 'capture.json'), '{}');
+  // Three written frames without pictures, curves or trace; markers at the first and the last.
+  const rows = [0, 1, 2];
+  const frames = {
+    Time_s: [0, 0.1, 0.2], Written: [1, 1, 1], ShownRow: [1, 2, 3], PrevWrittenRow: [0, 1, 2], NextWrittenRow: [2, 3, 0],
+    FrameIndex: rows, Image: rows.map(() => ''), ArrivalTimed: rows.map(() => 1), Interval_s: [Number.NaN, 0.1, 0.1], Gap: rows.map(() => 0),
+    DettCount: rows.map(() => 0), VisaCount: rows.map(() => 0), MarkerCount: rows.map(() => 0),
+    FirstDettRow: rows.map(() => 0), FirstVisaRow: rows.map(() => 0), FirstMarkerRow: rows.map(() => 0),
+  };
+  const load = [['P', hex('lba_run_dir'), token(lbaRun)], ['P', hex('absent_inputs'), token('dett-det, iotrace-export')]];
+  for (const [name, values] of Object.entries(frames)) load.push(['C', 'Frames', name, ...values.map(token)]);
+  const markers = { Time_s: [0, 0.2], Id: ['a', 'b'], Kind: ['user-marker', 'user-marker'], Label: ['a', 'b'] };
+  for (const [name, values] of Object.entries(markers)) load.push(['C', 'Markers', name, ...values.map(token)]);
+  const clipName = 'clip-+0.000000s-to-+0.200000s.pdf';
+  const partialName = /^~partial-clip-\+0\.000000s-to-\+0\.200000s-[0-9a-f]{12}\.pdf$/;
+
+  let k = 0;
+  const clipWith = async (swap) => {
+    k += 1;
+    const stationRunDir = join(parent, `station-${k}`, runName);
+    await mkdir(stationRunDir, { recursive: true });
+    const reports = join(stationRunDir, 'reports');
+    const [, made] = runScript([...load, ['REVIEW', hex(join(stationRunDir, RUN_FILE))], ['X', 'swap', ...swap], ['X', 'clip', token(1), token(2)]]);
+    return { made, reports, away: `${reports}-away` };
+  };
+  // The partial file the message names, left in the folder renamed away, holding the pages exported before the swap.
+  const leftIn = async (label, made, reports, away, pages) => {
+    const named = made.value.match(/ The unfinished report (.+) was left in place\.$/);
+    assert.ok(named, `${label}: ${made.value}`);
+    assert.equal(join(named[1], '..'), reports);
+    const name = basename(named[1]);
+    assert.match(name, partialName);
+    assert.deepEqual(await readdir(away), [name], `${label}: nothing published, and the partial file is the one named`);
+    assert.equal((await readPages(join(away, name))).length, pages, label);
+    assert.deepEqual(await treeDigest(lbaRun), lbaBefore, `${label}: nothing written in the LBA run folder`);
+    return name;
+  };
+
+  // (i) After page 1, reports becomes a junction into the LBA run folder: page 2 is never exported.
+  {
+    const { made, reports, away } = await clipWith(['1', 'junction', hex(lbaRun), 'ok']);
+    assert.equal(made.status, 'error');
+    assert.match(made.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under .*reports: it is a link or junction/, '(i)');
+    await leftIn('(i)', made, reports, away, 1);
+  }
+  // (ii) After the last page: the partial file is not moved through the junction.
+  {
+    const { made, reports, away } = await clipWith(['3', 'junction', hex(lbaRun), 'ok']);
+    assert.equal(made.status, 'error');
+    assert.match(made.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under .*reports: it is a link or junction/, '(ii)');
+    await leftIn('(ii)', made, reports, away, 3);
+  }
+  assert.deepEqual(await treeDigest(lbaRun), lbaBefore, 'nothing written in the LBA run folder');
+  // (iii) Page 2's export fails just after the swap, so the removal follows: a file of the partial's name behind the
+  // junction, or in a plain folder put in place of reports, is not this report's and stays.
+  for (const [mode, where] of [['junction-decoy', decoyRun], ['folder-decoy', null]]) {
+    const { made, reports, away } = await clipWith(['2', mode, hex(decoyRun), 'fail']);
+    assert.equal(made.status, 'error');
+    assert.match(made.value, /^\[DRS-REPORT:report-failed\] DIAdem REPORT could not make the report: Export failed \(test\)/, mode);
+    const name = await leftIn(`(iii) ${mode}`, made, reports, away, 2);
+    assert.equal(await readFile(join(where ?? reports, name), 'utf8'), 'decoy', `${mode}: the decoy stays`);
+  }
+  assert.deepEqual((await readdir(decoyRun)).filter((name) => !partialName.test(name)), ['capture.json']);
+  // (iv) Without a swap, the reports are published and no partial file is left.
+  {
+    const stationRunDir = join(parent, 'station-plain', runName);
+    await mkdir(stationRunDir, { recursive: true });
+    const results = runScript([...load, ['REVIEW', hex(join(stationRunDir, RUN_FILE))], ['X', 'set', token(0.1)], ['X', 'cursor'],
+      ['X', 'clip', token(1), token(2)]]);
+    assert.deepEqual(results.map((result) => result.status), ['ok', 'ok', 'ok'], results.map((result) => result.value).join('\n'));
+    assert.deepEqual((await readdir(join(stationRunDir, 'reports'))).sort(), [clipName, 'cursor-at-+0.100000s.pdf']);
+  }
+  assert.deepEqual(await treeDigest(lbaRun), lbaBefore, 'nothing written in the LBA run folder');
+});

@@ -149,25 +149,38 @@ End Function
 
 ' Builds each page on a temporary REPORT sheet and appends it to a new PDF under the station's reports folder, then
 ' gives the PDF its name. pages holds Array(frameRow, instant); an Empty frameRow is the frame shown at the instant.
+' The folder is checked again before each export, the publish and the removal of the partial file, as the converter
+' checks its station root (T-014.1); the window between a check and the DIAdem or file call cannot be closed from VBScript.
 Function DrsReportWrite(base, title, pages)
-  Dim fso, folder, target, partial, started, i, number, source, description, active
+  Dim fso, folder, runFolder, target, partial, started, i, number, source, description, active, size, modified, owned, removed, wrote
   Set fso = DrsFso()
-  folder = DrsReportFolder(fso)
+  folder = DrsReportFolder(fso, runFolder)
   Call DrsReportRequire(Not Report.Sheets.Exists(DrsReportSheet), "report-busy", "A REPORT sheet named " & DrsReportSheet & _
     " exists: another report is being made, or it was left behind. Remove it in REPORT and try again; nothing was saved.")
   target = DrsReportFreeName(fso, folder, base)
-  ' Every page is appended, so the partial file must be new: a ~partial file left by a report that stopped is kept and
-  ' never appended to, and the next free name is used.
-  partial = DrsReportFreeName(fso, folder, "~partial-" & fso.GetBaseName(target))
+  ' Every page is appended, so the partial file must be new: its name is this report's own, and a free one, so a
+  ' ~partial file left by a report that stopped is kept and never appended to.
+  partial = DrsReportFreeName(fso, folder, "~partial-" & fso.GetBaseName(target) & "-" & DrsReportToken(fso))
   started = Timer
   active = Report.ActiveSheet.Name
+  size = Empty
+  wrote = False
   On Error Resume Next
   For i = 0 To UBound(pages)
     Call DrsReportPage(fso, title, i + 1, UBound(pages) + 1, pages(i)(0), pages(i)(1))
     If Err.Number <> 0 Then Exit For
+    Call DrsReportRecheck(fso, folder, runFolder)
+    If Err.Number <> 0 Then Exit For
     ' Always append: the partial file's name is new, and on the laptop's DIAdem 2026 an export with Append FALSE wrote
     ' no file, while TRUE made the file for the first page and appended the rest (FC-LAYOUT slice B1 native smoke).
     Call Report.Sheets(DrsReportSheet).ExportToPDF(partial, True)
+    If Err.Number <> 0 Then Exit For
+    wrote = True
+    ' What this report wrote, so only that file is removed.
+    If fso.FileExists(partial) Then
+      size = fso.GetFile(partial).Size
+      modified = fso.GetFile(partial).DateLastModified
+    End If
     If Err.Number <> 0 Then Exit For
     Call Report.Sheets.Remove(DrsReportSheet)
     If Err.Number <> 0 Then Exit For
@@ -178,8 +191,13 @@ Function DrsReportWrite(base, title, pages)
   Err.Clear
   If Report.Sheets.Exists(DrsReportSheet) Then Call Report.Sheets.Remove(DrsReportSheet)
   If Report.Sheets.Exists(active) Then Call Report.Sheets(active).Activate()
+  Err.Clear
   If number = 0 Then
-    If Not fso.FileExists(partial) Then
+    Call DrsReportRecheck(fso, folder, runFolder)
+    If Err.Number <> 0 Then
+      number = Err.Number
+      description = Err.Description
+    ElseIf Not fso.FileExists(partial) Then
       number = vbObjectError + 1516
       description = "[DRS-REPORT:report-failed] DIAdem REPORT wrote no PDF; nothing was saved."
     Else
@@ -197,22 +215,67 @@ Function DrsReportWrite(base, title, pages)
     number = vbObjectError + 1516
   End If
   Err.Clear
-  If fso.FileExists(partial) Then Call fso.DeleteFile(partial)
+  removed = False
+  If fso.FileExists(partial) Then
+    ' Removed only while the folder still passes its check and the file is the one this report wrote.
+    owned = False
+    Call DrsReportRecheck(fso, folder, runFolder)
+    If Err.Number = 0 And Not IsEmpty(size) Then
+      owned = (fso.GetFile(partial).Size = size And fso.GetFile(partial).DateLastModified = modified)
+      If Err.Number <> 0 Then owned = False
+    End If
+    Err.Clear
+    If owned Then
+      Call fso.DeleteFile(partial)
+      removed = (Err.Number = 0)
+    End If
+    Err.Clear
+  End If
+  ' A partial file this report wrote and did not remove, or one it would not remove, is named; it may have been moved
+  ' away with its folder.
+  If number <> 0 And Not removed And (fso.FileExists(partial) Or wrote) Then description = description & _
+    " The unfinished report " & partial & " was left in place."
+  Err.Clear
   On Error GoTo 0
   If number <> 0 Then Err.Raise number, "DRS Report", description
   DrsReportWrite = Array(target, UBound(pages) + 1, Round((DrsReportSeconds(started) * 1000), 0))
 End Function
+
+' 12 hex digits for a partial file's name, from a random GUID (CoCreateGuid, through Scriptlet.TypeLib), else from two
+' of FileSystemObject's random temporary names; neither is the clock.
+Function DrsReportToken(fso)
+  Dim guid
+  On Error Resume Next
+  guid = CreateObject("Scriptlet.TypeLib").GUID
+  If Err.Number <> 0 Or Len(guid) < 37 Then
+    guid = ""
+    Err.Clear
+  End If
+  On Error GoTo 0
+  If Len(guid) > 0 Then
+    DrsReportToken = LCase(Mid(guid, 26, 12))
+  Else
+    DrsReportToken = LCase(Mid(fso.GetTempName(), 4, 5) & Mid(fso.GetTempName(), 4, 5))
+  End If
+End Function
+
+' The check of DrsReportFolder again, on the same folder and LBA run folder, creating nothing.
+Sub DrsReportRecheck(fso, folder, runFolder)
+  Call DrsReportRequire(StrComp(fso.GetFileName(fso.GetParentFolderName(folder)), fso.GetFileName(runFolder), vbTextCompare) = 0, _
+    "report-target", "The reports folder " & folder & " is not in the station's folder for its run. Nothing was saved.")
+  Call DrsReportCheckTarget(fso, folder, runFolder)
+End Sub
 
 Function DrsReportSeconds(started)
   DrsReportSeconds = Timer - started
   If DrsReportSeconds < 0 Then DrsReportSeconds = DrsReportSeconds + 86400
 End Function
 
-' <stationRoot>\run-<uuid>\reports beside the review's run.tdms, created if missing; refused inside a captures\run-*
+' <stationRoot>\run-<uuid>\reports beside the review's run.tdms, created if missing, with the LBA run folder in runFolder; refused inside a captures\run-*
 ' folder, the LBA run folder or any folder that holds an LBA run marker, and through a link or junction, as
 ' checkStationRoot in src/convert.mjs refuses a station root.
-Function DrsReportFolder(fso)
-  Dim tdms, stationRunDir, runFolder
+Function DrsReportFolder(fso, runFolder)
+  Dim tdms, stationRunDir
   tdms = DrsReviewRunTdms()
   Call DrsReportRequire(Not IsEmpty(tdms), "not-drs-review", "This review was not opened by DRS. Open the run with tools\open-review.ps1; nothing was saved.")
   stationRunDir = fso.GetParentFolderName(fso.GetAbsolutePathName(tdms))

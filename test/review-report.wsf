@@ -219,6 +219,10 @@ Class TRepSheet
       End If
     Next
     stream.Close
+    If exported = swapAt Then
+      Call SwapReports(file)
+      If swapFail Then Err.Raise 1515, "Test", "Export failed (test)."
+    End If
   End Sub
 End Class
 
@@ -253,7 +257,7 @@ Class TReport
   Public Sheets, ActiveSheet
 End Class
 
-Dim Data, View, Report, fso, source, testLog, answers, answerIndex, sequence, exported, exportFail
+Dim Data, View, Report, fso, source, testLog, answers, answerIndex, sequence, exported, exportFail, swapAt, swapMode, swapTarget, swapFail
 Dim eReportObjectText, eReportObjectImage, eRelativePositionRightTop, ePageOrientationLandscape
 eReportObjectText = 5
 eReportObjectImage = 7
@@ -385,6 +389,12 @@ Sub Run(fields)
     Case "exportfail"
       exported = 0
       exportFail = CLng(fields(2))
+    Case "swap"
+      exported = 0
+      swapAt = CLng(fields(2))
+      swapMode = fields(3)
+      swapTarget = Unhex(fields(4))
+      swapFail = (fields(5) = "fail")
     Case "layout"
       value = LayoutText(DrsReportLayout(Split(Unhex(fields(3)), vbLf), Decode(fields(2))))
     Case "em"
@@ -403,6 +413,25 @@ Class TPoint
 End Class
 
 ' A layout as size, then x, y and text of each placed line, separated by vbLf and tabs.
+' Test only: after the export that swapAt names, the reports folder is renamed to reports-away and replaced, as another
+' process could, by a junction to swapTarget ("junction") or by a new folder ("folder"). "decoy" modes also put a file
+' named as the export's file in the new reports folder, which DRS must not remove.
+Sub SwapReports(file)
+  Dim reports, decoy, stream
+  reports = fso.GetParentFolderName(file)
+  Call fso.MoveFolder(reports, reports & "-away")
+  If Left(swapMode, 8) = "junction" Then
+    Call CreateObject("WScript.Shell").Run("cmd /c mklink /J """ & reports & """ """ & swapTarget & """", 0, True)
+    If Not fso.FolderExists(reports) Then Err.Raise 1515, "Test", "No junction made."
+  Else
+    Call fso.CreateFolder(reports)
+  End If
+  If Right(swapMode, 6) = "-decoy" Then
+    Set stream = fso.CreateTextFile(fso.BuildPath(reports, fso.GetFileName(file)))
+    stream.Write "decoy"
+    stream.Close
+  End If
+End Sub
 Function LayoutText(layout)
   Dim item
   If IsEmpty(layout(1)) Then
@@ -455,6 +484,7 @@ answers = Array()
 sequence = 0
 exported = 0
 exportFail = 0
+swapAt = 0
 Call UnitChecks()
 Do Until WScript.StdIn.AtEndOfStream
   line = WScript.StdIn.ReadLine

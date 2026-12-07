@@ -228,9 +228,18 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
      and `clip-+S.SSSSSSs-to-+S.SSSSSSs.pdf`. A taken name gets `-2` up to
      `-99`, then the report is refused (`report-exists`); a file is never
      replaced, as the PDF is written under a new temporary name
-     (`~partial-<name>.pdf`, or the next free one, so a partial file left by
-     a report that stopped is never appended to) and moved to its name only
-     when every page is in it. The reports folder must be in
+     (`~partial-<name>-<token>.pdf`, the token 12 hex digits from a random
+     GUID made by Windows, not from the clock, or the next free name, so a
+     partial file left by a report that stopped is never appended to) and
+     moved to its name only when every page is in it. The reports folder is
+     checked again, creating nothing, against the same run folder before
+     every page's export, before the publish and before the removal of the
+     unfinished file (as T-014.1 asks of the converter): a refusal there is
+     `report-target` and names the unfinished file it left. That file is
+     removed only while its size and last-written time are still those this
+     report recorded after its last export; otherwise it is left and named.
+     The window between a check and DIAdem's own write cannot be closed from
+     VBScript. The reports folder must be in
      the station's folder for the run (`report-target`): never in a
      `captures\run-*` folder, in the LBA run folder, in any folder holding an
      LBA run file, or through a link or junction (DRS-REQ-014). The report
