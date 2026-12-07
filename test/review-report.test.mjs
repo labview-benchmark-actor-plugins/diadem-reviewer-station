@@ -360,6 +360,40 @@ test('T-023 E5, P7: REPORT pages at the cursor and between two markers agree wit
   assert.deepEqual(await readFile(tdms), tdmsBytes, 'run.tdms is never written');
 });
 
+test('T-023 E5, P7: a text value DIAdem cannot read counts as its one-line fallback on the page, as in the agent stub', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-report-fallback-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  // The agent stub's case (test/agent.test.mjs): two station markers at 0.6 s with 79 and 80 lines overflow the page,
+  // unless the first label holds a surrogate and reads as "label not readable in DIAdem".
+  const outcome = async (first) => {
+    const { run, args } = await agentFixture(join(parent, first === 'x' ? 'readable' : 'unreadable'), { stationMarkers: [
+      { id: 'invented-first', instantMs: 600, label: `${first}${'\n'.repeat(78)}` },
+      { id: 'invented-second', instantMs: 600, label: `i${'\n'.repeat(79)}` },
+    ] });
+    const tdms = join(args.stationRoot, basename(run.runDir), RUN_FILE);
+    const file = readTdms(await readFile(tdms));
+    const load = [];
+    for (const [name, value] of Object.entries(file.properties)) {
+      if (typeof value === 'string' || typeof value === 'number') load.push(['P', hex(name), token(value)]);
+    }
+    for (const group of ['Frames', 'DettEvents', 'VisaCalls', 'Markers', 'Resources', 'Gpu']) {
+      for (const [name, channel] of file.groups.get(group).channels) {
+        if (channel.type === 'timestamp') continue;
+        load.push(['C', group, name, ...channel.values.map(token)]);
+        if (channel.properties.unit_string) load.push(['U', group, name, hex(channel.properties.unit_string)]);
+      }
+    }
+    const results = runScript([...load, ['REVIEW', hex(tdms)], ['X', 'set', token(0.6)], ['X', 'cursor'],
+      ['X', 'clipids', token('invented-first'), token('fixture-end')]]);
+    return results.slice(-2).map((result) => (result.status === 'ok' ? Number(result.value.split('|')[1])
+      : /^\[DRS-REPORT:([a-z-]+)\]/.exec(result.value)?.[1] ?? result.value));
+  };
+  assert.deepEqual(await outcome('\u{1F600}'), [1, 1]);
+  assert.deepEqual(await outcome('x'), ['report-too-dense', 'report-too-dense']);
+});
+
 test('T-023 E5, P7: a report never replaces a file, nor writes outside the station run folder for its run', {
   skip: process.platform !== 'win32',
 }, async (t) => {

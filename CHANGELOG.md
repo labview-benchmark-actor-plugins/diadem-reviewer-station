@@ -23,7 +23,7 @@ All notable changes to this repository are recorded here. The format follows
   milliseconds (`elapsedMs`), with a 600 s deadline for a clip; each `[DRS-REPORT:<code>]` refusal keeps B1's code
   and message, also behind the words DIAdem 2026 puts before an error raised in a registered user command. The stub's reports now follow `diadem/report.vbs`: names `stub-<B1 name>[-N].json` (never replacing a
   file), one page per written frame, at most 200 (`clip-too-long`), `clip-same-marker` before `clip-order`,
-  `report-too-dense` past 144 lines, a `#N` selector as a Markers row, and its write failures as `report-failed` and
+  `report-too-dense` past 144 lines (a text value DIAdem 2026 cannot read counting, as in `report.vbs`, as its one-line fallback), a `#N` selector as a Markers row, and its write failures as `report-failed` and
   `report-target` instead of `io-failed` and `unsafe-path`; a test keeps its codes equal to those `report.vbs`
   raises. The A7 approval's two report paths change to these deterministic names. Without DIAdem the driver fails explicitly and never falls back to the stub; the child runs
   the `diadem-support.json` preflight of `tools/open-review.ps1` before any DIAdem contact. The release

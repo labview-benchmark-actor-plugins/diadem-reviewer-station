@@ -757,6 +757,26 @@ test('T-023 E7: the report refusal codes are exactly those diadem/report.vbs rai
   assert.match(source, new RegExp(`Const DrsReportMaxPages = ${REPORT_MAX_PAGES}\\r?\\n`));
 });
 
+test('T-023 E7: in a stub report, a text value DIAdem cannot read counts as its one-line fallback, as in diadem/report.vbs', async () => {
+  // Two station markers at 0.6 s with 79 and 80 lines: together they overflow the page's 144 lines, but DIAdem 2026
+  // reads a label holding a surrogate as "label not readable in DIAdem", one line, and the page fits.
+  const outcome = async (first) => {
+    const f = await agentFixture(join(work.dir, String(++counter)), { stationMarkers: [
+      { id: 'invented-first', instantMs: 600, label: `${first}${'\n'.repeat(78)}` },
+      { id: 'invented-second', instantMs: 600, label: `i${'\n'.repeat(79)}` },
+    ] });
+    await ok(f.agent, 'open', { ...f.args, instantS: 0.6 });
+    const codes = [];
+    for (const [command, args] of [['report.cursor', {}], ['report.clip', { fromMarkerId: 'invented-first', toMarkerId: 'fixture-end' }]]) {
+      const result = await f.agent.execute(request(command, args));
+      codes.push(result.exitCode === 0 ? result.data.pageCount : result.data.code);
+    }
+    return codes;
+  };
+  assert.deepEqual(await outcome('\u{1F600}'), [1, 1]);
+  assert.deepEqual(await outcome('x'), ['report-too-dense', 'report-too-dense']);
+});
+
 test('T-023 E7: stub reports refuse as diadem/report.vbs does and take its names, never replacing a file', async () => {
   const seen = new Set();
   const refuses = async (agent, command, args, code) => {

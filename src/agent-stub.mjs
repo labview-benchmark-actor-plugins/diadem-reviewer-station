@@ -43,6 +43,9 @@ export const REPORT_MAX_LINES = [[90, 3], [90, 3], [27, 3]]
 const REPORT_MAX_ROWS = 8;
 // DrsReportAdd: a text is one page line per line feed-separated part, carriage returns removed.
 const pageLines = (text) => String(text).replaceAll('\r', '').split('\n').length;
+// A text value as diadem/report.vbs reads it (DrsText of diadem/review.vbs): DIAdem 2026 cannot read one holding a
+// UTF-16 surrogate code unit (DrsReadableText), so the page shows the one-line fallback instead.
+const reportText = (text, fallback) => (/[\uD800-\uDFFF]/.test(String(text)) ? fallback : text);
 
 // VBScript's Round, which rounds half to even.
 function roundHalfEven(value) {
@@ -332,16 +335,18 @@ export class StubDriver {
     let lines = heading + 1;
     if (!row) lines += 1;
     else {
-      const image = at('Frames', 'Image', row - 1);
+      const image = reportText(at('Frames', 'Image', row - 1), '');
       lines += 1 + (/[\\/:]/.test(image) || !image.toLowerCase().endsWith('.png') ? 1 : pageLines(image));
     }
     lines += 1 + (curves.length ? curves.reduce((sum, curve) => sum + (curve.availability === 'sampled' ? pageLines(curve.unit) : 1), 0) : 1);
     if (!row) lines += 1;
     else {
       const frame = (name) => at('Frames', name, row - 1);
-      const dett = (i) => pageLines(at('DettEvents', 'VI', i)) + pageLines(at('DettEvents', 'Event', i)) - 1;
-      const visa = (i) => pageLines(at('VisaCalls', 'Call', i));
-      const marker = (i) => pageLines(this.markers[i].kind) + pageLines(this.markers[i].label) - 1;
+      const dett = (i) => pageLines(reportText(at('DettEvents', 'VI', i), '(VI not readable in DIAdem)'))
+        + pageLines(reportText(at('DettEvents', 'Event', i), '(event not readable in DIAdem)')) - 1;
+      const visa = (i) => pageLines(reportText(at('VisaCalls', 'Call', i), '(call not readable in DIAdem)'));
+      const marker = (i) => pageLines(reportText(this.markers[i].kind, 'kind not readable in DIAdem'))
+        + pageLines(reportText(this.markers[i].label, 'label not readable in DIAdem')) - 1;
       lines += 2 + (frame('FirstDettRow') > 0 ? dett(frame('FirstDettRow') - 1) : 0)
         + (frame('FirstVisaRow') > 0 ? visa(frame('FirstVisaRow') - 1) : 0);
       const section = (count, first, rowLines) => {
@@ -390,7 +395,7 @@ export class StubDriver {
       rows.push(i);
     }
     if (!rows.length) throw new AgentError('empty-clip');
-    const name = (marker) => `${marker.kind} '${marker.label}'`;
+    const name = (marker) => `${reportText(marker.kind, 'kind not readable in DIAdem')} '${reportText(marker.label, 'label not readable in DIAdem')}'`;
     const heading = pageLines(`From: marker ${fromRow}, ${name(from)}`) + pageLines(`To: marker ${toRow}, ${name(to)}`);
     function* pages(driver) {
       for (const i of rows) {
