@@ -19,6 +19,11 @@ Sub DrsLaunchOpen()
   On Error Resume Next
   ' Registration keeps DrsCursorChanged and DrsTimeCursorSteps available after this script ends.
   If Not ScriptCmdIsLoaded(library) Then Call ScriptCmdAdd(library, "temporary")
+  ' E5 and P7 (report.vbs) are the review's context menu commands too, and a native driver can call them.
+  library = fso.BuildPath(folder, "report.vbs")
+  If Err.Number = 0 Then
+    If Not ScriptCmdIsLoaded(library) Then Call ScriptCmdAdd(library, "temporary")
+  End If
   ' A DIAdem that the launcher started can load example data at startup; no user data is in it yet.
   If Err.Number = 0 And CStr(DrsLaunchFresh) = "1" Then Call Data.Root.Clear()
   ' Station markers (P4) run tools/station-marker.mjs beside this folder.

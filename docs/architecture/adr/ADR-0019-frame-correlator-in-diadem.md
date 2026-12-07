@@ -158,6 +158,53 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    (DRS-REQ-016). Copilot builds the contract and stub (FC-AGENT-API); the
    laptop builds the DIAdem driver (FC-LAYOUT) (#35).
 
+6. **Reports (E5, P7; #55).** `diadem/report.vbs` makes both reports as PDF
+   files exported from DIAdem REPORT, one page at a time, under
+   `<stationRoot>\run-<uuid>\reports\`. The review's context menu has
+   **Report at cursor** and **Report clip between two markers...**, and the
+   functions `DrsReportCursor`, `DrsReportClip(fromRow, toRow)` and
+   `DrsReportClipByIds(fromId, toId)` return the path, the page count and the
+   elapsed ms, so the E7 DIAdem driver calls the same code. A refusal raises
+   an error whose text starts `[DRS-REPORT:<code>]` and saves nothing.
+   - **Page.** The instant, the frame shown there (or for a P7 page, its own
+     written frame) and its picture, every `Resources` and `Gpu` curve's
+     value with its unit and sample instant, and the E1 trace with up to 8
+     DETT events, I/O Trace calls and markers of the frame's window. Each
+     missing state is stated on the page, not left out: no written frame yet,
+     a picture missing from the capture folder, a curve not sampled (before
+     the first sample, after the last or NaN), a trace input not in the run,
+     an empty window. Text from the run is shown as text, never evaluated by
+     DIAdem.
+   - **Clip ends.** Any two rows of the `Markers` group, LBA's or station
+     markers, by row (1-based, as the Data Portal shows them) or by marker id.
+     The first marker must be the earlier: the clip is the closed interval
+     from its instant to the second's, so a written frame at either marker is
+     in it, and each written frame in it, tied frames included, gets its own
+     page in time order. The same marker twice (`clip-same-marker`), a first
+     marker after the second (`clip-order`), a marker that is not in the run
+     (`marker-not-found`), a run without markers (`no-markers`) and two
+     markers with no written frame between them (`empty-clip`) are refused.
+   - **Page limit.** A clip has at most 200 pages; more written frames are
+     refused (`clip-too-long`) before any page is made. DIAdem builds and
+     exports each page while the review waits: on the laptop's real run a
+     clip took about 1.5 s per page (#55), so 200 pages keep DIAdem busy for
+     about 5 minutes and give a PDF of about 40 MB. The operator chooses
+     closer markers for a longer stretch.
+   - **Files.** The name comes from the instants: `cursor-at-+S.SSSSSSs.pdf`
+     and `clip-+S.SSSSSSs-to-+S.SSSSSSs.pdf`. A taken name gets `-2` up to
+     `-99`, then the report is refused (`report-exists`); a file is never
+     replaced, as the PDF is written under a new temporary name and moved to
+     its name only when every page is in it. The reports folder must be in
+     the station's folder for the run (`report-target`): never in a
+     `captures\run-*` folder, in the LBA run folder, in any folder holding an
+     LBA run file, or through a link or junction (DRS-REQ-014). The report
+     only reads `run.tdms` and the capture's pictures. A review DRS did not
+     open (`not-drs-review`), a cursor without a position (`no-cursor`), a
+     `DRS Report` sheet already in REPORT (`report-busy`) and a failed export
+     (`report-failed`) are refused too; the operator's REPORT sheets are left
+     as they were. Every page is exported with `Append` TRUE: on the laptop's
+     DIAdem 2026 an export with `Append` FALSE wrote no file (#55).
+
 ## Consequences
 
 - Correlation is computed in Node and tested without DIAdem.

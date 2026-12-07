@@ -40,6 +40,16 @@ All notable changes to this repository are recorded here. The format follows
   moves, even back to the same instant, the step starts from the cursor, and a step's note is gone for good. The VISA
   step's duration is entered in milliseconds. Host-free regressions run
   `diadem/review.vbs` against DIAdem stand-ins and the agent stub's known answers; native acceptance remains #35's.
+- Reports from the DIAdem review (DRS-REQ-023, ADR-0019 decision 6, #55): **Report at cursor** (E5) and **Report clip
+  between two markers...** (P7) in the review's context menu, made by the new `diadem/report.vbs` as PDF files from
+  DIAdem REPORT under `<stationRoot>\run-<uuid>\reports\`. A page holds the frame and its picture, every curve's value
+  and the E1 trace at its instant, with missing pictures, unsampled curves and empty or absent traces stated. A clip
+  has one page per written frame between two markers, both included, at most 200 pages; the same marker twice, a
+  reversed pair, an unknown marker, no markers, no frame between them and a longer clip are refused with
+  `[DRS-REPORT:<code>]` before any page is made. A report never replaces a file and never writes in the LBA run folder
+  or `run.tdms`. `DrsReportCursor`, `DrsReportClip` and `DrsReportClipByIds` return the path, pages and elapsed ms
+  for the E7 DIAdem driver. Host-free regressions run `diadem/report.vbs` against REPORT stand-ins
+  (`test/review-report.test.mjs`); native acceptance remains #35's.
 - A trace check before DIAdem (#73, DRS-REQ-024): `tools/check-traces.ps1`
   checks a run's DETT and NI I/O Trace files and their timing against the
   capture, with the trace reading that conversion uses, and prints one

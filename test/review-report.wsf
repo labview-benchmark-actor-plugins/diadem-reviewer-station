@@ -1,0 +1,447 @@
+<?xml version="1.0"?>
+<job id="ReviewReport">
+  <script language="JScript"><![CDATA[
+// A NaN as DIAdem hands one to VBScript: a double that compares unordered.
+function JsNaN() { return NaN; }
+  ]]></script>
+  <script language="VBScript"><![CDATA[
+' Stand-ins for the DIAdem objects that E5 and P7 (diadem/report.vbs) touch; no DIAdem is started. test/review-report.test.mjs
+' writes the run's channels on stdin, then one operation per line. The REPORT stand-in writes each exported page as
+' text lines into the PDF file, so the test reads back what each page held.
+SetLocale 1033
+
+Class TChannel
+  Public Name, UnitSymbol
+  Private items, count
+  Private Sub Class_Initialize()
+    count = 0
+    UnitSymbol = ""
+    ReDim items(15)
+  End Sub
+  Public Property Get Size()
+    Size = count
+  End Property
+  Public Property Get Values(row)
+    Dim i
+    If row < 1 Or row > count Then Err.Raise 9, "Test", "Row " & row & " of " & Name & " is out of range."
+    ' Like DIAdem 2026 (#55), a text value with a character outside the Basic Multilingual Plane does not read.
+    If VarType(items(row - 1)) = vbString Then
+      For i = 1 To Len(items(row - 1))
+        If (AscW(Mid(items(row - 1), i, 1)) And &HF800&) = &HD800& Then Err.Raise 211, "Test", "Unreadable value."
+      Next
+    End If
+    Values = items(row - 1)
+  End Property
+  Public Property Let Values(row, value)
+    If row - 1 > UBound(items) Then ReDim Preserve items(2 * row)
+    items(row - 1) = value
+    If row > count Then count = row
+  End Property
+End Class
+
+Class TNamed
+  Public Name, Value, Channels, Properties
+End Class
+
+Class TList
+  Private items
+  Private Sub Class_Initialize()
+    Set items = CreateObject("Scripting.Dictionary")
+    items.CompareMode = vbTextCompare
+  End Sub
+  Private Function KeyOf(nameOrIndex)
+    If VarType(nameOrIndex) = vbString Then KeyOf = nameOrIndex Else KeyOf = items.Keys()(nameOrIndex - 1)
+    If Not items.Exists(KeyOf) Then Err.Raise 9, "Test", "No item " & nameOrIndex
+  End Function
+  Public Property Get Count()
+    Count = items.Count
+  End Property
+  Public Function Exists(name)
+    Exists = items.Exists(name)
+  End Function
+  Public Default Function Item(nameOrIndex)
+    Set Item = items(KeyOf(nameOrIndex))
+  End Function
+  Public Sub PutObject(name, entry)
+    Set items(name) = entry
+  End Sub
+  Public Function Add(name)
+    Set Add = New TChannel
+    Add.Name = name
+    Call PutObject(name, Add)
+  End Function
+  Public Sub Put(name, value)
+    Dim entry
+    Set entry = New TNamed
+    entry.Name = name
+    entry.Value = value
+    Call PutObject(name, entry)
+  End Sub
+End Class
+
+Class TGroups
+  Public List
+  Private Sub Class_Initialize()
+    Set List = New TList
+  End Sub
+  Public Property Get Count()
+    Count = List.Count
+  End Property
+  Public Default Function Item(nameOrIndex)
+    Set Item = List(nameOrIndex)
+  End Function
+  Public Function Exists(name)
+    Exists = List.Exists(name)
+  End Function
+  Public Function Add(name)
+    Set Add = New TNamed
+    Add.Name = name
+    Set Add.Channels = New TList
+    Set Add.Properties = New TList
+    Call List.PutObject(name, Add)
+  End Function
+End Class
+
+Class TRoot
+  Public ChannelGroups, Properties
+End Class
+
+Class TData
+  Public Root
+End Class
+
+Class TCursor
+  Public X1
+End Class
+
+Class TSheet
+  Public Name, TagTemporary, Cursor
+  Private Sub Class_Initialize()
+    Set Cursor = New TCursor
+  End Sub
+End Class
+
+Class TView
+  Public ActiveSheet
+End Class
+
+' REPORT objects as DIAdem 2026's help documents them: a simple text (Text, Font.Size, PositionXY) and an image
+' (FileName, Position.ByCoordinate). DIAdem reads @@expression@@ in a text, so the stand-in keeps the text as set.
+Class TFont
+  Public Size
+End Class
+
+Class TPositionXY
+  Public X, Y, RelativePosition
+End Class
+
+Class TCoordinates
+  Public X1, X2, Y1, Y2
+End Class
+
+Class TPosition
+  Public ByCoordinate
+  Private Sub Class_Initialize()
+    Set ByCoordinate = New TCoordinates
+  End Sub
+End Class
+
+Class TRepObject
+  Public Kind, Name, Text, Font, PositionXY, Position, FileName
+  Private Sub Class_Initialize()
+    Set Font = New TFont
+    Set PositionXY = New TPositionXY
+    Set Position = New TPosition
+  End Sub
+End Class
+
+Class TRepObjects
+  Public Items
+  Private Sub Class_Initialize()
+    Items = Array()
+  End Sub
+  Public Function Add(kind, name)
+    Dim item
+    For Each item In Items
+      If item.Name = name Then Err.Raise 1515, "Test", "Object " & name & " exists."
+    Next
+    Set item = New TRepObject
+    item.Kind = kind
+    item.Name = name
+    ReDim Preserve Items(UBound(Items) + 1)
+    Set Items(UBound(Items)) = item
+    Set Add = item
+  End Function
+End Class
+
+Class TRepSheet
+  Public Name, Objects
+  Private Sub Class_Initialize()
+    Set Objects = New TRepObjects
+  End Sub
+  Public Sub Activate()
+    Set Report.ActiveSheet = Me
+  End Sub
+  ' Append FALSE starts the file, TRUE adds this sheet as a further page. exportFail fails the given page's export, as
+  ' DIAdem may, after the file was started.
+  Public Sub ExportToPDF(file, append)
+    Dim stream, item
+    exported = exported + 1
+    If exported = exportFail Then Err.Raise 1515, "Test", "Export failed (test)."
+    ' As DIAdem 2026 did on the laptop (FC-LAYOUT slice B1 native smoke): Append FALSE writes no file, and TRUE makes
+    ' the file when it is missing.
+    If Not append Then Exit Sub
+    Set stream = fso.OpenTextFile(file, 8, True)
+    stream.WriteLine "PAGE"
+    For Each item In Objects.Items
+      If item.Kind = eReportObjectText Then
+        stream.WriteLine "T" & vbTab & item.Name & vbTab & item.PositionXY.X & vbTab & item.PositionXY.Y & vbTab & _
+          item.PositionXY.RelativePosition & vbTab & item.Font.Size & vbTab & DrsHex(item.Text)
+      Else
+        stream.WriteLine "I" & vbTab & item.Name & vbTab & item.Position.ByCoordinate.X1 & vbTab & item.Position.ByCoordinate.X2 & _
+          vbTab & item.Position.ByCoordinate.Y1 & vbTab & item.Position.ByCoordinate.Y2 & vbTab & DrsHex(item.FileName)
+      End If
+    Next
+    stream.Close
+  End Sub
+End Class
+
+Class TRepSheets
+  Public List
+  Private Sub Class_Initialize()
+    Set List = CreateObject("Scripting.Dictionary")
+  End Sub
+  Public Function Exists(name)
+    Exists = List.Exists(name)
+  End Function
+  Public Default Function Item(name)
+    If Not List.Exists(name) Then Err.Raise 9, "Test", "No REPORT sheet " & name
+    Set Item = List(name)
+  End Function
+  Public Function Add(name)
+    If List.Exists(name) Then Err.Raise 1515, "Test", "REPORT sheet " & name & " exists."
+    Set Add = New TRepSheet
+    Add.Name = name
+    Set List(name) = Add
+    Set Report.ActiveSheet = Add
+  End Function
+  Public Sub Remove(name)
+    If Not List.Exists(name) Then Err.Raise 9, "Test", "No REPORT sheet " & name
+    If List.Count = 1 Then Err.Raise 1515, "Test", "The last REPORT sheet cannot be removed."
+    List.Remove name
+    If Report.ActiveSheet.Name = name Then Set Report.ActiveSheet = List.Items()(0)
+  End Sub
+End Class
+
+Class TReport
+  Public Sheets, ActiveSheet
+End Class
+
+Dim Data, View, Report, fso, source, testLog, answers, answerIndex, sequence, exported, exportFail
+Dim eReportObjectText, eReportObjectImage, eRelativePositionRightTop
+eReportObjectText = 5
+eReportObjectImage = 7
+eRelativePositionRightTop = 0
+Set fso = CreateObject("Scripting.FileSystemObject")
+For Each source In Array("review.vbs", "report.vbs")
+  ExecuteGlobal fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\" & source), 1).ReadAll
+Next
+
+Sub Note(entry)
+  If Len(testLog) > 0 Then testLog = testLog & ";"
+  testLog = testLog & entry
+End Sub
+
+Function MsgBoxDisp(text, buttons, kind)
+  Call Note("message:" & DrsHex(text))
+  MsgBoxDisp = "IDOk"
+End Function
+
+Function InputBoxDisp(texts, title, defaults)
+  Dim answer
+  Call Note("defaults:" & DrsHex(Join(defaults, "|")))
+  If answerIndex > UBound(answers) Then Err.Raise 1515, "Test", "No answer for " & title
+  answer = answers(answerIndex)
+  answerIndex = answerIndex + 1
+  If answer = "N" Then InputBoxDisp = Null Else InputBoxDisp = Split(Unhex(answer), "|")
+End Function
+
+Function Unhex(text)
+  Dim i
+  Unhex = ""
+  For i = 1 To Len(text) Step 4
+    Unhex = Unhex & ChrW(CLng("&H" & Mid(text, i, 4)))
+  Next
+End Function
+
+' N is NoValue, E an empty value, M is NaN, S<hex> text, D<sign><high>_<low>_<exponent> the double
+' (high * 2^26 + low) * 2^exponent exactly.
+Function Decode(token)
+  Dim parts, value, i
+  Select Case Left(token, 1)
+    Case "N"
+      Decode = Null
+    Case "E"
+      Decode = Empty
+    Case "M"
+      Decode = JsNaN()
+    Case "S"
+      Decode = Unhex(Mid(token, 2))
+    Case "D"
+      parts = Split(Mid(token, 3), "_")
+      value = CDbl(parts(0)) * 67108864 + CDbl(parts(1))
+      For i = 1 To Abs(CLng(parts(2)))
+        If CLng(parts(2)) < 0 Then value = value / 2 Else value = value * 2
+      Next
+      If Mid(token, 2, 1) = "-" Then value = -value
+      Decode = value
+    Case Else
+      Err.Raise 1515, "Test", "Unknown value " & token
+  End Select
+End Function
+
+Sub Check(label, actual, expected)
+  If CStr(actual) <> CStr(expected) Then Err.Raise 1515, "Test", label & ": expected " & expected & "; got " & actual
+End Sub
+
+Sub UnitChecks()
+  Call Check("Instant name", DrsReportInstantName(0.25), "+0.250000s")
+  Call Check("Negative instant name", DrsReportInstantName(-0.000002), "-0.000002s")
+  Call Check("Zero instant name", DrsReportInstantName(-0.0000004), "+0.000000s")
+  Call Check("Large instant name", DrsReportInstantName(86399.9999994), "+86399.999999s")
+  Call Check("Marker row", DrsReportIsRow(2, 3), True)
+  Call Check("Fraction is no marker row", DrsReportIsRow(1.5, 3), False)
+  Call Check("NaN is no marker row", DrsReportIsRow(JsNaN(), 3), False)
+  Call Check("Text is no marker row", DrsReportIsRow("1", 3), False)
+  Call Check("Row past the end", DrsReportIsRow(4, 3), False)
+  WScript.Echo "U" & vbTab & "ok"
+End Sub
+
+Sub OpenTestReview(fields)
+  Dim sheet
+  Set sheet = New TSheet
+  sheet.Name = "DRS Review"
+  sheet.TagTemporary = "drs-review/run@1"
+  sheet.Cursor.X1 = 0
+  Set View.ActiveSheet = sheet
+  If fields(1) = "E" Then DrsReviewTdms = Empty Else DrsReviewTdms = Unhex(fields(1))
+End Sub
+
+' The REPORT sheets, the active one first.
+Function SheetNames()
+  Dim name
+  SheetNames = Report.ActiveSheet.Name
+  For Each name In Report.Sheets.List.Keys
+    SheetNames = SheetNames & "|" & name
+  Next
+End Function
+
+Sub Result(status, value)
+  sequence = sequence + 1
+  WScript.Echo "R" & vbTab & sequence & vbTab & status & vbTab & DrsHex("" & value) & vbTab & DrsHex(SheetNames()) & _
+    vbTab & DrsHex(testLog)
+  testLog = ""
+End Sub
+
+Sub Run(fields)
+  Dim value, point
+  value = ""
+  Select Case fields(1)
+    Case "set"
+      View.ActiveSheet.Cursor.X1 = Decode(fields(2))
+    Case "cursor"
+      value = Join(DrsReportCursor(), "|")
+    Case "clip"
+      value = Join(DrsReportClip(Decode(fields(2)), Decode(fields(3))), "|")
+    Case "clipids"
+      value = Join(DrsReportClipByIds(Decode(fields(2)), Decode(fields(3))), "|")
+    Case "select"
+      answers = Array()
+      answerIndex = 0
+      If UBound(fields) >= 3 Then answers = Split(fields(3), ",")
+      Set point = New TPoint
+      point.Tag = Unhex(fields(2))
+      Call DrsReviewMenuSelected(TArea(), point)
+    Case "busy"
+      If fields(2) = "on" Then Call Report.Sheets.Add("DRS Report") Else Call Report.Sheets.Remove("DRS Report")
+      Call Report.Sheets("Operator sheet").Activate()
+    Case "exportfail"
+      exported = 0
+      exportFail = CLng(fields(2))
+    Case "othersheet"
+      Set View.ActiveSheet = New TSheet
+      View.ActiveSheet.Name = "Operator VIEW sheet"
+    Case Else
+      Err.Raise 1515, "Test", "Unknown operation " & fields(1)
+  End Select
+  Call Result("ok", value)
+End Sub
+
+Class TPoint
+  Public Tag
+End Class
+
+Class TMenuArea
+  Public Sheet
+End Class
+
+Function TArea()
+  Set TArea = New TMenuArea
+  Set TArea.Sheet = View.ActiveSheet
+End Function
+
+Sub Load(fields)
+  Dim channel, i
+  Select Case fields(0)
+    Case "P"
+      Call Data.Root.Properties.Put(Unhex(fields(1)), Decode(fields(2)))
+    Case "C"
+      If Not Data.Root.ChannelGroups.Exists(fields(1)) Then Call Data.Root.ChannelGroups.Add(fields(1))
+      Set channel = Data.Root.ChannelGroups(fields(1)).Channels.Add(fields(2))
+      For i = 3 To UBound(fields)
+        channel.Values(i - 2) = Decode(fields(i))
+      Next
+    Case "U"
+      Data.Root.ChannelGroups(fields(1)).Channels(fields(2)).UnitSymbol = Unhex(fields(3))
+    Case "O"
+      Data.Root.ChannelGroups(fields(1)).Channels(fields(2)).Values(CLng(fields(3))) = Decode(fields(4))
+  End Select
+End Sub
+
+Dim line, fields, failure
+Set Data = New TData
+Set Data.Root = New TRoot
+Set Data.Root.ChannelGroups = New TGroups
+Set Data.Root.Properties = New TList
+Set View = New TView
+Set Report = New TReport
+Set Report.Sheets = New TRepSheets
+Call Report.Sheets.Add("Operator sheet")
+answers = Array()
+sequence = 0
+exported = 0
+exportFail = 0
+Call UnitChecks()
+Do Until WScript.StdIn.AtEndOfStream
+  line = WScript.StdIn.ReadLine
+  If Len(line) > 0 Then
+    fields = Split(line, vbTab)
+    Select Case fields(0)
+      Case "P", "C", "U", "O"
+        Call Load(fields)
+      Case "REVIEW"
+        Call OpenTestReview(fields)
+      Case "X"
+        On Error Resume Next
+        Call Run(fields)
+        If Err.Number <> 0 Then
+          failure = Err.Description
+          On Error GoTo 0
+          Call Result("error", failure)
+        End If
+        On Error GoTo 0
+    End Select
+  End If
+Loop
+  ]]></script>
+</job>
