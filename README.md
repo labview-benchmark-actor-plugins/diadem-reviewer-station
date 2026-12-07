@@ -231,8 +231,8 @@ stderr and exits with a code from the table under
 | `warn` | The traces are usable, with caveats. | Asks the developer to confirm. |
 | `pass` | No finding. | Opens the review. |
 
-A run without traces gives `warn` with the one finding `no-traces`; LBA opens it
-without asking. Each finding has an `id`, a `level`, the converter's refusal code as
+LBA also opens the review without asking when the verdict is `warn` and `no-traces`
+is the only finding: a run without trace files. Each finding has an `id`, a `level`, the converter's refusal code as
 `reason` (or `null`), a one-sentence `message` and a one-sentence `fix`:
 
 | Finding `id` | Level | When |
@@ -247,7 +247,7 @@ without asking. Each finding has an `id`, a `level`, the converter's refusal cod
 | `capture-span` | `warn` | `capture.json` gives no duration, so the timing was not checked. |
 | `dett-txt-missing` | `warn` | A `.det` without its `.txt` export. |
 | `iotrace-export-missing` | `warn` | A `.nitrace` without an `.xml` or `.csv` export. |
-| `no-traces` | `warn` | No trace files. |
+| `no-traces` | `warn` | `NITraces` is absent or holds no trace file. Never beside a `fail` finding. |
 
 The tests run `tools/check-traces.ps1` with LBA's command line on synthetic runs, on
 every platform with PowerShell, with a DIAdem stub whose detection would fail the case

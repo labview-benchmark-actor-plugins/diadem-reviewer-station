@@ -109,6 +109,7 @@ test('T-024.1: each trace refusal of convertRun is a fail finding with its reaso
     if (expected !== undefined) assert.equal(code, expected);
     const result = await check(s, options(s));
     assert.equal(result.verdict, 'fail');
+    assert.ok(!ids(result).includes('no-traces:warn'), `no-traces beside a fail: ${ids(result).join()}`);
     const fail = result.findings.find((f) => f.level === 'fail');
     assert.deepEqual([fail.id, fail.reason], [id, code], fail.message);
   })));

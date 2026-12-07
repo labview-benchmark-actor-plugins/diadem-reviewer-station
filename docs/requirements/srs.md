@@ -348,8 +348,9 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
   | 2 | Bad arguments: no `-RunFolder`, a run folder that is not an absolute path on a local drive or not a folder, or an `-ExpectUtcOffset` that is not `+hh:mm` or `-hh:mm` from -12:00 to +14:00. |
   | 4 | Not a finished LBA run: a folder not named `run-<uuid>`, or a `capture.json` that is missing or refused. |
 
-  LBA blocks the review on `fail`, asks the developer to confirm on `warn`, and opens the review on `pass` or when
-  the run has no traces (the `no-traces` finding, with every `inputs` value false).
+  LBA blocks the review on `fail`, asks the developer to confirm on `warn`, and opens the review without asking on
+  `pass`, or when the verdict is `warn` and `no-traces` is the only finding. The check gives `no-traces` only when
+  `NITraces` is absent or was listed without a trace file, and never beside a `fail` finding.
   PowerShell's `-File` splits a negative offset such as `-05:00` into two arguments, so the entry joins them again;
   `-ExpectUtcOffset:-05:00` arrives whole.
 - Verification: Test (T-024).

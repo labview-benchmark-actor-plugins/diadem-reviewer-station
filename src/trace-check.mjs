@@ -241,7 +241,8 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
       fix: IOTRACE_EXPORT_FIX,
     });
   }
-  if (!Object.values(inputs).some(Boolean)) {
+  // No traces only when NITraces is absent or was listed without a trace file, and never beside a fail.
+  if (progress.nitraceFiles !== undefined && !Object.values(inputs).some(Boolean) && !findings.some((f) => f.level === 'fail')) {
     findings.push({
       id: 'no-traces', level: 'warn', reason: null,
       message: 'The run has no DETT or NI I/O Trace files, so the review has no trace channels.',
