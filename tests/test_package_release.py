@@ -23,7 +23,8 @@ def offline_evidence(commit: str) -> None:
 
 
 class PackageReleaseTest(unittest.TestCase):
-    def fixture(self, missing: str = "", changed: dict[str, bytes] | None = None) -> tuple[Path, Path, str]:
+    def fixture(self, missing: str = "", changed: dict[str, bytes] | None = None,
+                real: bool = False) -> tuple[Path, Path, str]:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name) / "repo"
@@ -32,7 +33,7 @@ class PackageReleaseTest(unittest.TestCase):
         for name in {*FILES, "test/package-only.txt"} - {missing}:
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            data = ((REPO / name).read_bytes() if name in VALIDATION_FILES
+            data = ((REPO / name).read_bytes() if name in VALIDATION_FILES or (real and name in FILES)
                     else b'{"version":"0.1.0"}\n' if name == "package.json" else b"package-only fixture\n")
             path.write_bytes((changed or {}).get(name, data))
         git_fixture(root, "add", "-A")
@@ -50,6 +51,29 @@ class PackageReleaseTest(unittest.TestCase):
         with zipfile.ZipFile(target) as archive:
             self.assertEqual(archive.namelist(), sorted(FILES))
             self.assertEqual(archive.read("README.md"), b"package-only fixture\n")
+
+    def test_unpacked_release_runs_drs_agent(self) -> None:
+        """Every module drs-agent imports, the DIAdem driver's included, is in the archive (#55)."""
+        version = json.loads((REPO / "package.json").read_bytes())["version"]
+        package = json.dumps({"version": version if version != "0.0.0" else "0.1.0"}).encode()
+        root, out, commit = self.fixture(real=True, changed={"package.json": package})
+        target = package_release(root, commit, out, native_evidence=offline_evidence)
+        unpacked = Path(self.enterContext(tempfile.TemporaryDirectory())) / "station"
+        with zipfile.ZipFile(target) as archive:
+            archive.extractall(unpacked)
+        for name in ("src/agent-diadem-driver.mjs", "tools/diadem-agent.ps1", "diadem/agent-bridge.vbs"):
+            self.assertTrue((unpacked / name).is_file(), name)
+        run = lambda *args, stdin="": subprocess.run(  # noqa: E731
+            ["node", *args], cwd=unpacked, input=stdin, capture_output=True, text=True, encoding="utf-8",
+            timeout=60, check=False)
+        result = run("bin/drs-agent.mjs", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("drs-agent [--mcp] [--driver=stub|diadem]"))
+        self.assertEqual(result.stderr, "")
+        for argv in (["bin/drs-agent.mjs"], ["bin/drs-agent.mjs", "--mcp"], ["bin/drs-agent.mjs", "--driver=diadem"]):
+            with self.subTest(argv=argv):
+                result = run(*argv)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
     def test_refuse_a_missing_runtime_file_without_creating_outputs(self) -> None:
         root, out, commit = self.fixture(missing="diadem-support.json")

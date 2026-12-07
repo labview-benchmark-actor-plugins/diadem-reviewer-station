@@ -624,6 +624,82 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     assert.match(unhex(outcome[3]), error, `${source} ${minutes}`);
   }
 
+  // E7 (#55): diadem/agent-bridge.vbs, as tools/diadem-agent.ps1 starts it, runs the review's own user commands and reads
+  // back what VIEW shows; the DIAdem driver compares that readout with run.tdms. Every step kind lands where the stub's
+  // does, and a refusal carries the agent error code.
+  const agentLine = (op, { direction = '', x, number, text, tdms = '=' } = {}) => ['X', 'agent', op, direction,
+    x === undefined ? '*' : token(x), number === undefined ? '*' : token(number), text === undefined ? '*' : hex(text), tdms];
+  const ns = (x) => (x === undefined ? 'empty' : String(Math.round(x * 1e9)));
+  const readoutAt = (x) => {
+    const shown = driver.stateAt(x).ShownRow;
+    const frame = (name) => (shown ? String(column('Frames', name)[shown - 1]) : '0');
+    return [hex(tdms), String(shown), '1', hex(shown ? column('Frames', 'Image')[shown - 1] : ''),
+      ...['Frames', 'Markers', 'DettEvents', 'VisaCalls'].map((group) => String(column(group, 'Time_s').length)),
+      ...['DettCount', 'VisaCount', 'MarkerCount', 'FirstDettRow', 'FirstVisaRow', 'FirstMarkerRow'].map(frame)].join('\t');
+  };
+  const ok = (x0, x, result = '') => ['ok', `ok\t${readoutAt(x)}\t${hex(result)}`, ns(x0), ns(x)];
+  const agentRefused = (code, message, x0) => ['ok', `error\t${code}\t${hex(message)}`, ns(x0), 'empty'];
+  const agentCalls = [];
+  const agentExpected = [];
+  let agentX = 0;
+  const agentSet = (x) => {
+    agentCalls.push(agentLine('set', { x }));
+    agentExpected.push(ok(agentX, x));
+    agentX = x;
+  };
+  for (const [from, args, direction, number] of [
+    [0.15, { by: 'frame', direction: 'next' }, 'next'],
+    [-1, { by: 'frame', direction: 'first' }, 'first'],
+    [0.15, { by: 'frame', direction: 'last' }, 'last'],
+    [0.25, { by: 'marker', direction: 'previous' }, 'previous'],
+    [-0.1, { by: 'gap', direction: 'next' }, 'next'],
+    [-0.1, { by: 'dett', direction: 'next', eventType: 26 }, 'next', 26],
+    [-0.1, { by: 'visa', direction: 'next', minimumDurationS: 0.0015 }, 'next', 0.0015],
+  ]) {
+    agentSet(from);
+    await driver.cursorSet({ instantS: from });
+    const { row } = (await driver.cursorStep(args)).selection;
+    agentCalls.push(agentLine(`step-${args.by}`, { direction, number }));
+    agentExpected.push(ok(from, driver.instantS, String(row)));
+    agentX = driver.instantS;
+  }
+  agentCalls.push(agentLine('readout'));
+  agentExpected.push(ok(agentX, agentX));
+  agentCalls.push(agentLine('set', { x: 0.15, tdms: hex(join(parent, 'other', RUN_FILE)) }));
+  agentExpected.push(agentRefused('not-review-layout', 'DIAdem shows the review of another run.', agentX));
+  agentCalls.push(['X', 'sheettag', 'other'], agentLine('readout'), ['X', 'sheettag', 'review']);
+  agentExpected.push(['ok', ''], ['ok', `error\tnot-review-layout\t${hex('Activate the DRS Review sheet.')}`, 'empty', 'empty'],
+    ['ok', '']);
+  agentCalls.push(agentLine('launch'));
+  agentExpected.push(agentRefused('diadem-failed', 'Unknown agent operation.', agentX));
+  agentCalls.push(agentLine('marker-remove', { text: 's-unknown' }));
+  agentExpected.push(agentRefused('diadem-failed', 'That station marker is no longer in the station\'s markers; nothing was removed.', agentX));
+  // B1's refusals cross a registered user command, where DIAdem puts its own words first: the bridge finds the
+  // [DRS-REPORT:<code>] marker anywhere (even after a ']' in DIAdem's words) and keeps only B1's code and message.
+  const dimPrefix = 'Incorrect instruction or user command. In <report.vbs> (line: 4, column: 25): ';
+  for (const [op, raised, code, message] of [
+    ['report-clip', `${dimPrefix}[DRS-REPORT:clip-same-marker] Give two different markers; nothing was saved.`,
+      'clip-same-marker', 'Give two different markers; nothing was saved.'],
+    ['report-clip', '[DRS-REPORT:clip-order] The first marker is after the second.', 'clip-order',
+      'The first marker is after the second.'],
+    ['report-cursor', 'Error [42] in <x> (line: 4): [DRS-REPORT:report-busy] Close the DRS Report sheet.', 'report-busy',
+      'Close the DRS Report sheet.'],
+    ['report-clip', `${dimPrefix}[DRS-REPORT:] No code.`, 'diadem-failed', `${dimPrefix}[DRS-REPORT:] No code.`],
+    ['report-clip', `${dimPrefix}[DRS-REPORT:report-failed no end`, 'diadem-failed', `${dimPrefix}[DRS-REPORT:report-failed no end`],
+  ]) {
+    agentCalls.push(['X', 'reportraise', hex(raised)], agentLine(op, { x: 1, number: 1 }));
+    agentExpected.push(['ok', ''], agentRefused(code, message, agentX));
+  }
+  agentCalls.push(['X', 'bridge', 'unloaded'], agentLine('readout'));
+  agentExpected.push(['ok', ''], ['ok', 'none', 'empty', 'empty']);
+  const agentOutput = runScript([...lines, ...agentCalls], env).slice(1);
+  assert.equal(agentOutput.length, agentExpected.length);
+  agentOutput.forEach(([, , status, value], i) => {
+    const parts = unhex(value).split('\t');
+    const actual = parts.length > 1 ? [status, parts.slice(0, -2).join('\t'), ...parts.slice(-2)] : [status, ...parts];
+    assert.deepEqual(actual, agentExpected[i], `agent call ${i}: ${agentCalls[i].join(' ')}`);
+  });
+
   const output = runScript([...lines, ...ops.map((op) => op.line)], env);
 
   // E3: the interval histogram, independently binned from the run's Frames.

@@ -158,6 +158,17 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    (DRS-REQ-016). Copilot builds the contract and stub (FC-AGENT-API); the
    laptop builds the DIAdem driver (FC-LAYOUT) (#35).
 
+   The DIAdem driver (`--driver=diadem`, `src/agent-diadem-driver.mjs`)
+   runs every command in the open DRS Review through
+   `diadem/agent-bridge.vbs` and the review's own commands, and checks what
+   VIEW shows against `run.tdms` (#55). Its `report.cursor` and
+   `report.clip` call `DrsReportCursor` and `DrsReportClip(fromRow, toRow)`
+   of decision 6; the driver resolves the clip's selectors to `Markers` rows
+   as the stub does, and their `[DRS-REPORT:<code>]` refusals keep their code
+   and message. The stub follows decision 6 too: the same names (as
+   `stub-<name>.json`), page rows, 200-page limit and refusals, so stub and
+   DIAdem answer the same inputs alike (#55).
+
 6. **Reports (E5, P7; #55).** `diadem/report.vbs` makes both reports as PDF
    files exported from DIAdem REPORT, one page at a time, under
    `<stationRoot>\run-<uuid>\reports\`. The review's context menu has

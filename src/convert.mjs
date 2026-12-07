@@ -231,7 +231,7 @@ const numberOrNaN = (value) => (finite(value) ? value : Number.NaN);
 const fileName = (value) => (typeof value === 'string' ? value.split(/[\\/]/).pop() : '');
 
 /** Stable sort by a numeric or BigInt key: equal keys keep their source order (ADR-0002). */
-function stableByTime(rows, key) {
+export function stableByTime(rows, key) {
   return rows
     .map((row, position) => ({ row, position }))
     .sort((a, b) => {

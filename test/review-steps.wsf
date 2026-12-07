@@ -406,6 +406,25 @@ ExecuteGlobal librarySource
 Set libraryFile = fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\time-steps.vbs"), 1)
 ExecuteGlobal libraryFile.ReadAll
 libraryFile.Close
+' The E7 agent's bridge (#55) runs the same review user commands. Its check that review.vbs is registered, ItemInfoGet of
+' DrsReviewTdms, holds while bridgeLoaded is True.
+Dim bridgeLoaded, bridgeSource
+bridgeLoaded = True
+Set libraryFile = fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\agent-bridge.vbs"), 1)
+bridgeSource = libraryFile.ReadAll
+libraryFile.Close
+If UBound(Split(bridgeSource, "  DrsAgentReviewLoaded = ItemInfoGet(""DrsReviewTdms"")")) <> 1 Then Err.Raise 1515, "Test", "Expected the bridge's review check."
+ExecuteGlobal Replace(bridgeSource, "  DrsAgentReviewLoaded = ItemInfoGet(""DrsReviewTdms"")", "  DrsAgentReviewLoaded = bridgeLoaded")
+' Stand-ins for diadem/report.vbs's registered user commands: each raises reportRaise, the error text as DIAdem hands it
+' to the bridge (DIAdem 2026 puts its own words before an error raised in a registered user command).
+Dim reportRaise
+reportRaise = ""
+Function DrsReportCursor()
+  Err.Raise vbObjectError + 1516, "DIAdem", reportRaise
+End Function
+Function DrsReportClip(fromRow, toRow)
+  Err.Raise vbObjectError + 1516, "DIAdem", reportRaise
+End Function
 
 Sub Note(entry)
   If Len(testLog) > 0 Then testLog = testLog & ";"
@@ -713,6 +732,10 @@ Function DecodeOrAny(token)
   If token = "*" Then DecodeOrAny = Empty Else DecodeOrAny = Decode(token)
 End Function
 
+Function DrsAgentNs(value)
+  If IsEmpty(value) Then DrsAgentNs = "empty" Else DrsAgentNs = CStr(Round(value * 1000000000))
+End Function
+
 Sub Run(fields)
   Dim result, point, entry, tags, i, group
   Select Case fields(1)
@@ -826,6 +849,37 @@ Sub Run(fields)
     Case "callback"
       ' Another script's user command of the same name as DRS's on the cursor event.
       If fields(2) = "twice" Then View.Events.OnCursorChanged = "DrsCursorChanged; DrsCursorChanged" Else View.Events.OnCursorChanged = ""
+    Case "agent"
+      ' diadem/agent-bridge.vbs as tools/diadem-agent.ps1 starts it: DrsAgentInit, the request's variables, DrsAgentRun.
+      ' Fields: operation, direction, x, number, text as hex or * for none, and the run.tdms as hex or = for the review's.
+      Call DrsAgentInit()
+      DrsAgentOp = fields(2)
+      DrsAgentDirection = fields(3)
+      If fields(4) = "*" Then DrsAgentX = 0 Else DrsAgentX = Decode(fields(4))
+      If fields(5) = "*" Then
+        DrsAgentNumber = 0
+        DrsAgentHasNumber = "0"
+      Else
+        DrsAgentNumber = Decode(fields(5))
+        DrsAgentHasNumber = "1"
+      End If
+      If fields(6) = "*" Then
+        DrsAgentText = ""
+        DrsAgentHasText = "0"
+      Else
+        DrsAgentText = fields(6)
+        DrsAgentHasText = "1"
+      End If
+      If fields(7) = "=" Then DrsAgentTdms = DrsHex(reviewTdms) Else DrsAgentTdms = fields(7)
+      DrsAgentOut = "pending"
+      Call DrsAgentRun()
+      result = DrsAgentOut & vbTab & DrsAgentNs(DrsAgentOutX0) & vbTab & DrsAgentNs(DrsAgentOutX)
+    Case "bridge"
+      bridgeLoaded = (fields(2) = "loaded")
+    Case "reportraise"
+      reportRaise = Unhex(fields(2))
+    Case "sheettag"
+      If fields(2) = "review" Then reviewSheet.TagTemporary = "drs-review/run@1" Else reviewSheet.TagTemporary = "other"
     Case Else
       Err.Raise 1515, "Test", "Unknown operation " & fields(1)
   End Select

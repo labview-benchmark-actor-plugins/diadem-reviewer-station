@@ -2,6 +2,9 @@ import { finished } from 'node:stream';
 import { Agent } from './agent.mjs';
 import { COMMAND_NAMES, commandSchema, inputSchema } from './agent-contract.mjs';
 
+// The DIAdem driver is loaded only for --driver=diadem, so the stub, --mcp and --help never depend on it.
+const diademDriverFactory = async () => (await import('./agent-diadem-driver.mjs')).diademDriverFactory();
+
 const MAX_LINE_BYTES = 1024 * 1024;
 const PROTOCOL_VERSIONS = ['2025-06-18', '2024-11-05'];
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -87,7 +90,12 @@ export async function runCli(input, output, agent = new Agent()) {
   return exitCode;
 }
 
-export async function runMcp(input, output, agent = new Agent()) {
+const DESCRIPTIONS = {
+  stub: 'default driver returns stub evidence, not DIAdem acceptance',
+  diadem: 'drives the open DIAdem DRS Review; acceptance is separate',
+};
+
+export async function runMcp(input, output, agent = new Agent(), { driver = 'stub' } = {}) {
   let initialized = false;
   let ready = false;
   const fail = (id, code, message, data) => send(output, {
@@ -136,7 +144,7 @@ export async function runMcp(input, output, agent = new Agent()) {
         continue;
       }
       await reply(id, { tools: COMMAND_NAMES.map((name) => ({
-        name, description: `Local E7 ${name}; default driver returns stub evidence, not DIAdem acceptance.`,
+        name, description: `Local E7 ${name}; ${DESCRIPTIONS[driver]}.`,
         inputSchema: inputSchema(name), outputSchema: commandSchema.$defs.result,
       })) });
     } else if (method === 'tools/call') {
@@ -152,23 +160,47 @@ export async function runMcp(input, output, agent = new Agent()) {
   return 0;
 }
 
-export const HELP = `drs-agent [--mcp]
+export const HELP = `drs-agent [--mcp] [--driver=stub|diadem]
 CLI: one JSON command per stdin line, one JSON result per stdout line.
 MCP: newline-delimited JSON-RPC 2.0 on stdin/stdout, no network listener.
 Commands: ${COMMAND_NAMES.join(', ')}
 Start with {"command":"open","arguments":{"runDir":"<run-folder>","stationRoot":"<station-root>"}}.
-The default driver reads converted run.tdms and returns STUB evidence only.
+The default driver (stub) reads converted run.tdms and returns STUB evidence only.
+--driver=diadem drives the licensed DIAdem 2026 DRS Review on this Windows station; without it every command
+fails with diadem-unavailable, never falling back to the stub. Its report commands publish DIAdem REPORT PDFs.
 Reveal is operator-only: <stationRoot>\\run-<uuid>\\agent\\reveal.json.
 See docs/agent-api.md for arguments, errors, redaction and the driver interface.
 `;
 
-export async function main(argv, { input = process.stdin, output = process.stdout, error = process.stderr, agent = new Agent() } = {}) {
+// argv: optional --mcp and optional --driver=stub|diadem, each at most once, in any order.
+function parseArgs(argv) {
+  let mcp = false;
+  let driver;
+  for (const arg of argv) {
+    if (arg === '--mcp' && !mcp) mcp = true;
+    else if (/^--driver=(stub|diadem)$/.test(arg) && driver === undefined) driver = arg.slice('--driver='.length);
+    else return null;
+  }
+  return { mcp, driver: driver ?? 'stub' };
+}
+
+// diademFactory makes the --driver=diadem factory; tests replace its automation, so no test reaches DIAdem.
+export async function main(argv, {
+  input = process.stdin, output = process.stdout, error = process.stderr, agent, diademFactory = diademDriverFactory,
+} = {}) {
+  let factory;
   try {
     if (argv.length === 1 && argv[0] === '--help') { await write(output, HELP); return 0; }
-    if (argv.length === 0) return await runCli(input, output, agent);
-    if (argv.length === 1 && argv[0] === '--mcp') return await runMcp(input, output, agent);
-    await write(error, 'drs-agent: use no arguments for CLI JSONL, --mcp, or --help; reveal is operator-only\n');
-    return 2;
+    const options = parseArgs(argv);
+    if (!options) {
+      await write(error, 'drs-agent: use no arguments for CLI JSONL, --mcp, --driver=stub|diadem, or --help; reveal is operator-only\n');
+      return 2;
+    }
+    if (!agent) {
+      if (options.driver === 'diadem') factory = await diademFactory();
+      agent = new Agent(factory ? { driverFactory: factory } : {});
+    }
+    return options.mcp ? await runMcp(input, output, agent, options) : await runCli(input, output, agent);
   } catch {
     // Never emit an exception/stack/path on either transport.
     try {
@@ -178,5 +210,7 @@ export async function main(argv, { input = process.stdin, output = process.stdou
       return 1;
     }
     return 1;
+  } finally {
+    factory?.close();
   }
 }

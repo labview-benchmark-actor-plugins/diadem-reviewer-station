@@ -1152,6 +1152,20 @@ Sub DrsMoveCursor(sheet, x, note, stepped)
   End If
 End Sub
 
+' E7 cursor.set (#55, diadem/agent-bridge.vbs): moves the cursor as the operator's move does, so the caption and picture
+' follow and a step after it starts from the cursor, even at the instant where the last step left it.
+Sub DrsSetCursor(x)
+  Dim sheet, calls
+  Set sheet = DrsActiveReview()
+  Call DrsRequire(DrsIsValue(x), "Give the cursor's instant in seconds as a number.")
+  DrsStepKey = Empty
+  DrsStepIndex = Empty
+  DrsStepX = Empty
+  calls = DrsCursorCalls
+  sheet.Cursor.X1 = x
+  If DrsCursorCalls = calls Then Call DrsCursorChanged(sheet.Cursor)
+End Sub
+
 Sub DrsReviewMenuShowing(area, points)
   Dim entry, id, point
   If Not DrsIsReviewSheet(area.Sheet) Then Exit Sub

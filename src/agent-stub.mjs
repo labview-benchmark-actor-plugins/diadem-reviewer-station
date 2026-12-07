@@ -8,7 +8,7 @@ import { correlate } from './correlate.mjs';
 import { readBounded } from './bounded-read.mjs';
 import { readTdms, TdmsReadError, tdmsTimeToUnixNs } from './tdms-reader.mjs';
 import { CURVE_CHANNELS, MIB } from './uniform.mjs';
-import { AgentError, validInstant } from './agent-contract.mjs';
+import { AgentError, REPORT_MAX_PAGES, validInstant } from './agent-contract.mjs';
 
 const INDEX_NAMES = ['ShownRow', 'PrevWrittenRow', 'NextWrittenRow', 'Gap',
   'DettCount', 'VisaCount', 'MarkerCount', 'FirstDettRow', 'FirstVisaRow', 'FirstMarkerRow'];
@@ -32,6 +32,46 @@ function upperBound(times, instantS, includeEqual = true) {
     else hi = mid;
   }
   return lo;
+}
+
+// The most lines a report page holds before diadem/report.vbs refuses it with report-too-dense. Its last layout
+// (DrsReportLayout) cuts every line to one row, at DrsReportMinFont (1 % of the page height) and 1.4 rows per size,
+// in three columns given as (top y, bottom y), and no earlier layout holds more rows; the page's width never decides.
+export const REPORT_MAX_LINES = [[90, 3], [90, 3], [27, 3]]
+  .reduce((sum, [top, bottom]) => sum + Math.floor((top - bottom + 0.0001) / 1.4) + 1, 0);
+// DrsReportMaxRows: a page lists at most this many rows of each E1 kind, then one line saying how many more.
+const REPORT_MAX_ROWS = 8;
+// DrsReportAdd: a text is one page line per line feed-separated part, carriage returns removed.
+const pageLines = (text) => String(text).replaceAll('\r', '').split('\n').length;
+// A text value as diadem/report.vbs reads it (DrsText of diadem/review.vbs): DIAdem 2026 cannot read one holding a
+// UTF-16 surrogate code unit (DrsReadableText), so the page shows the one-line fallback instead.
+const reportText = (text, fallback) => (/[\uD800-\uDFFF]/.test(String(text)) ? fallback : text);
+
+// VBScript's Round, which rounds half to even.
+function roundHalfEven(value) {
+  const floor = Math.floor(value);
+  const rest = value - floor;
+  if (rest !== 0.5) return rest < 0.5 ? floor : floor + 1;
+  return floor % 2 === 0 ? floor : floor + 1;
+}
+
+/** DrsReportInstantName: whole microseconds with a sign, such as +0.250000s, for a report's file name. */
+export function reportInstantName(x) {
+  const us = roundHalfEven(Math.abs(x) * 1000000);
+  const whole = Math.trunc(us / 1000000);
+  const part = us - whole * 1000000;
+  return `${x < 0 && us > 0 ? '-' : '+'}${whole}.${String(part).padStart(6, '0')}s`;
+}
+
+/**
+ * A report clip's marker as diadem/report.vbs reads it (DrsReportMarkerInput): "#" and digits, nothing else, is that
+ * 1-based row of the Markers group; any other selector is the one marker whose non-empty id it matches (the raw id or
+ * its station hash). 0 when none or several match, or the row has more than 15 digits.
+ */
+export function reportMarkerRow(markers, selector, matches) {
+  if (/^#[0-9]+$/.test(selector)) return selector.length > 16 ? 0 : Number(selector.slice(1));
+  const rows = markers.flatMap((marker, i) => (marker.id !== '' && matches(marker.id, selector) ? [i + 1] : []));
+  return rows.length === 1 ? rows[0] : 0;
 }
 
 export class StubDriver {
@@ -287,31 +327,86 @@ export class StubDriver {
     return { marker: removed, state: await this.state() };
   }
 
-  async reportCursor() {
-    const { markers, ...state } = await this.state();
-    return this.context.writeStubReport('cursor', { markers, pages: [{ state }] });
+  // The lines of one REPORT page as diadem/report.vbs writes it (DrsReportPage): the title's further lines, the instant,
+  // the frame and its picture, every curve, the trace text and E1's DETT, I/O Trace and marker rows of the page's frame
+  // row; more than REPORT_MAX_LINES is report-too-dense.
+  checkPageLines(heading, row, x, curves) {
+    const at = (group, name, i) => this.values(group, name)[i];
+    let lines = heading + 1;
+    if (!row) lines += 1;
+    else {
+      const image = reportText(at('Frames', 'Image', row - 1), '');
+      lines += 1 + (/[\\/:]/.test(image) || !image.toLowerCase().endsWith('.png') ? 1 : pageLines(image));
+    }
+    lines += 1 + (curves.length ? curves.reduce((sum, curve) => sum + (curve.availability === 'sampled' ? pageLines(curve.unit) : 1), 0) : 1);
+    if (!row) lines += 1;
+    else {
+      const frame = (name) => at('Frames', name, row - 1);
+      const dett = (i) => pageLines(reportText(at('DettEvents', 'VI', i), '(VI not readable in DIAdem)'))
+        + pageLines(reportText(at('DettEvents', 'Event', i), '(event not readable in DIAdem)')) - 1;
+      const visa = (i) => pageLines(reportText(at('VisaCalls', 'Call', i), '(call not readable in DIAdem)'));
+      const marker = (i) => pageLines(reportText(this.markers[i].kind, 'kind not readable in DIAdem'))
+        + pageLines(reportText(this.markers[i].label, 'label not readable in DIAdem')) - 1;
+      lines += 2 + (frame('FirstDettRow') > 0 ? dett(frame('FirstDettRow') - 1) : 0)
+        + (frame('FirstVisaRow') > 0 ? visa(frame('FirstVisaRow') - 1) : 0);
+      const section = (count, first, rowLines) => {
+        if (count < 1) return 1;
+        let sum = 1;
+        for (let i = 0; i < Math.min(count, REPORT_MAX_ROWS); i += 1) sum += rowLines(first - 1 + i);
+        return sum + (count > REPORT_MAX_ROWS ? 1 : 0);
+      };
+      const absent = `, ${this.file.properties.absent_inputs ?? ''},`;
+      if (!absent.includes(', dett-det,')) lines += section(frame('DettCount'), frame('FirstDettRow'), dett);
+      if (!absent.includes(', iotrace-export,')) lines += section(frame('VisaCount'), frame('FirstVisaRow'), visa);
+      lines += section(this.markerCounts[row - 1], this.firstMarkers[row - 1], marker);
+    }
+    if (lines > REPORT_MAX_LINES) throw new AgentError('report-too-dense');
   }
 
+  // E5 as diadem/report.vbs makes it: one page at the cursor, named cursor-at-<instant>.
+  async reportCursor() {
+    const { markers, ...state } = await this.state();
+    const driver = this;
+    function* pages() {
+      driver.checkPageLines(0, state.ShownRow, state.instantS, state.curves);
+      yield { state };
+    }
+    return this.context.writeStubReport('cursor', { base: `cursor-at-${reportInstantName(state.instantS)}`, markers, pages: pages() });
+  }
+
+  // P7 as diadem/report.vbs makes it, with its refusals in its order: one page per written frame row in the closed
+  // interval between two different markers, at most REPORT_MAX_PAGES, named clip-<from>-to-<to>.
   async reportClip({ fromMarkerId, toMarkerId }) {
     await this.refreshMarkers();
-    const from = this.marker(fromMarkerId).instantS;
-    const to = this.marker(toMarkerId).instantS;
-    if (to < from) throw new AgentError('clip-order');
+    const count = this.markers.length;
+    if (!count) throw new AgentError('no-markers');
+    const [fromRow, toRow] = [fromMarkerId, toMarkerId].map((selector) => reportMarkerRow(this.markers, selector, this.context.matches));
+    if (![fromRow, toRow].every((row) => row >= 1 && row <= count)) throw new AgentError('marker-not-found');
+    if (fromRow === toRow) throw new AgentError('clip-same-marker');
+    const from = this.markers[fromRow - 1];
+    const to = this.markers[toRow - 1];
+    if (from.instantS > to.instantS) throw new AgentError('clip-order');
     const times = this.values('Frames', 'Time_s');
     const written = this.values('Frames', 'Written');
-    let first = upperBound(times, from, false);
-    const end = upperBound(times, to);
-    while (first < end && !written[first]) first += 1;
-    if (first === end) throw new AgentError('empty-clip');
+    const rows = [];
+    for (let i = upperBound(times, from.instantS, false); i < upperBound(times, to.instantS); i += 1) {
+      if (!written[i]) continue;
+      if (rows.length === REPORT_MAX_PAGES) throw new AgentError('clip-too-long');
+      rows.push(i);
+    }
+    if (!rows.length) throw new AgentError('empty-clip');
+    const name = (marker) => `${reportText(marker.kind, 'kind not readable in DIAdem')} '${reportText(marker.label, 'label not readable in DIAdem')}'`;
+    const heading = pageLines(`From: marker ${fromRow}, ${name(from)}`) + pageLines(`To: marker ${toRow}, ${name(to)}`);
     function* pages(driver) {
-      for (let i = first; i < end; i += 1) {
-        if (written[i]) yield {
-          frame: driver.frame(i + 1, times[i]), state: driver.stateAt(times[i], { includeMarkers: false }),
-        };
+      for (const i of rows) {
+        const state = driver.stateAt(times[i], { includeMarkers: false });
+        driver.checkPageLines(heading, i + 1, times[i], state.curves);
+        yield { frame: driver.frame(i + 1, times[i]), state };
       }
     }
     return this.context.writeStubReport('clip', {
-      fromS: from, untilS: to, markers: this.markers.map((marker, i) => this.markerData(marker, i)), pages: pages(this),
+      base: `clip-${reportInstantName(from.instantS)}-to-${reportInstantName(to.instantS)}`,
+      fromS: from.instantS, untilS: to.instantS, markers: this.markers.map((marker, i) => this.markerData(marker, i)), pages: pages(this),
     });
   }
 }
