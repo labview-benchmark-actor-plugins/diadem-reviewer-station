@@ -229,55 +229,65 @@ export const isNitracesName = (name) => name.toLowerCase() === NITRACES_DIR.toLo
 const isNitracesDir = (dir) => isNitracesName(basename(dir));
 
 /**
- * One guard decision (#109): it lists each folder at most once, and nothing carries over to another decision, so a
- * recheck lists afresh.
+ * One guard decision (#109): it observes each folder at most once (its listing, run markers and inbox links), and
+ * nothing carries over to another decision, so a recheck observes afresh.
  */
 const newPass = () => new Map();
+
+/** `observe()` for `dir`, once per kind of observation within `pass`. */
+function once(pass, kind, dir, observe) {
+  const key = `${kind}\0${dir}`;
+  let value = pass.get(key);
+  if (value === undefined) {
+    value = observe();
+    pass.set(key, value);
+  }
+  return value;
+}
 
 /**
  * The entries of `dir` that isNitracesName accepts, as a case-sensitive filesystem may hold several: `{ names }`, with
  * none when `dir` does not exist, or `{ unlisted: code }` when it cannot be listed. Checking only the exact name then
- * would not show that no other spelling is there, so callers fail closed. Listed once per pass.
+ * would not show that no other spelling is there, so callers fail closed.
  */
 function nitracesEntries(dir, pass) {
-  let entries = pass.get(dir);
-  if (entries === undefined) {
-    entries = readdir(dir).then(
-      (names) => ({ names: names.filter(isNitracesName) }),
-      (error) => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? { names: [] } : { unlisted: error.code ?? String(error) }),
-    );
-    pass.set(dir, entries);
-  }
-  return entries;
+  return once(pass, 'entries', dir, () => readdir(dir).then(
+    (names) => ({ names: names.filter(isNitracesName) }),
+    (error) => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? { names: [] } : { unlisted: error.code ?? String(error) }),
+  ));
 }
 
-async function lbaRunMarker(dir, pass) {
-  for (const name of CAPTURE_MARKERS) {
-    try {
-      await lstat(join(dir, name));
-      return name;
-    } catch (error) {
-      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return `${name} (unreadable: ${error.code})`;
+function lbaRunMarker(dir, pass) {
+  return once(pass, 'marker', dir, async () => {
+    for (const name of CAPTURE_MARKERS) {
+      try {
+        await lstat(join(dir, name));
+        return name;
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return `${name} (unreadable: ${error.code})`;
+      }
     }
-  }
-  if (!RUN_DIRECTORY.test(basename(dir))) return null;
-  const entries = await nitracesEntries(dir, pass);
-  return entries.unlisted ? { unlisted: entries.unlisted } : (entries.names[0] ?? null);
+    if (!RUN_DIRECTORY.test(basename(dir))) return null;
+    const entries = await nitracesEntries(dir, pass);
+    return entries.unlisted ? { unlisted: entries.unlisted } : (entries.names[0] ?? null);
+  });
 }
 
 /**
  * Where each `NITraces` entry of `dir`, in any letter case, that is a link or junction leads, canonical; for a folder
  * that cannot be listed, an entry that refuses every path.
  */
-async function redirectedInboxes(dir, pass) {
-  const entries = await nitracesEntries(dir, pass);
-  if (entries.unlisted) return [{ entry: join(dir, NITRACES_DIR), unlisted: entries.unlisted }];
-  const inboxes = [];
-  for (const name of entries.names) {
-    const inbox = await redirectedInbox(dir, join(dir, name));
-    if (inbox !== null) inboxes.push(inbox);
-  }
-  return inboxes;
+function redirectedInboxes(dir, pass) {
+  return once(pass, 'inboxes', dir, async () => {
+    const entries = await nitracesEntries(dir, pass);
+    if (entries.unlisted) return [{ entry: join(dir, NITRACES_DIR), unlisted: entries.unlisted }];
+    const inboxes = [];
+    for (const name of entries.names) {
+      const inbox = await redirectedInbox(dir, join(dir, name));
+      if (inbox !== null) inboxes.push(inbox);
+    }
+    return inboxes;
+  });
 }
 
 /** Where the entry `entry` of `dir`, if it is a link or junction, leads, canonical, or null when it is none. */
@@ -322,7 +332,7 @@ function insideRedirectedInbox(path, inbox) {
  * entry that is a link or junction excludes its canonical target too: in every folder at or above `path`, and, on
  * Windows, the capture account's inbox `%USERPROFILE%\NITraces` wherever it leads (LBA ADR-0102). `reason` says why.
  * Fails closed on an unreadable folder or inbox link, and on a folder that cannot be listed for `NITraces` (#109).
- * `pass` lists each folder once within one decision (newPass).
+ * `pass` observes each folder once within one decision (newPass).
  */
 export async function enclosingLbaRun(path, pass = newPass()) {
   for (let dir = path; ; dir = dirname(dir)) {
@@ -355,7 +365,7 @@ export async function canonicalCandidates(path) {
  * checked by enclosingLbaRun and against the target of every `NITraces` link or junction found on ANY candidate's
  * ancestry (and, on Windows, `%USERPROFILE%\NITraces`), so a link found on the given path still guards the real one.
  * A candidate inside a `captures/run-*` folder (ADR-0002) is LBA's too, even when that folder holds no capture marker.
- * One decision lists each folder once (`pass`, newPass), however many candidates share it.
+ * One decision observes each folder once (`pass`, newPass), however many candidates share it.
  */
 export async function lbaZone(path, pass = newPass()) {
   const candidates = await canonicalCandidates(path);
@@ -420,7 +430,7 @@ export async function checkStationRoot(stationRoot, runDir) {
       refuse('root-in-run', `the station root ${stationRoot} puts the run inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
     }
   }
-  // One decision: each folder is listed once for both paths, and each call (a recheck too) lists afresh (#109).
+  // One decision: each folder is observed once for both paths, and each call (a recheck too) observes afresh (#109).
   const pass = newPass();
   for (const path of zonePaths) {
     const run = await lbaZone(path, pass);

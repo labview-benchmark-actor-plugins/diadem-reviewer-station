@@ -604,23 +604,28 @@ test('T-014.5: a NITraces inbox link or run traces folder in another letter case
   await refusedRoot(join(other, 'station'), run, `the LBA run folder ${other} (it holds nitraces)`, 'a run-<uuid> folder holding case-varied NITraces');
 });
 
-/** Runs `body` while each folder listing (fs/promises readdir, as the converter imports it) first calls `spy(dir)`, which may throw. */
-async function withListingSpy(spy, body) {
-  const original = fsPromises.readdir;
-  fsPromises.readdir = async (dir, ...rest) => {
-    spy(String(dir));
-    return original(dir, ...rest);
-  };
+/**
+ * Runs `body` while each fs/promises call named in `spies` (readdir, lstat, as the converter imports them) first calls
+ * its spy with the path, which may throw.
+ */
+async function withFsSpies(spies, body) {
+  const originals = Object.fromEntries(Object.keys(spies).map((name) => [name, fsPromises[name]]));
+  for (const [name, spy] of Object.entries(spies)) {
+    fsPromises[name] = async (path, ...rest) => {
+      spy(String(path));
+      return originals[name](path, ...rest);
+    };
+  }
   syncBuiltinESMExports();
   try {
     return await body();
   } finally {
-    fsPromises.readdir = original;
+    Object.assign(fsPromises, originals);
     syncBuiltinESMExports();
   }
 }
 
-test('T-014.5: one station-root check lists each folder once, and a folder it cannot list is refused rather than checked for one spelling (#109)', async (t) => {
+test('T-014.5: one station-root check observes each folder once, and a folder it cannot list is refused rather than checked for one spelling (#109)', async (t) => {
   const base = tempTree(t, 'listing');
   const run = join(base, 'elsewhere', ['run', '00000000-0000-4000-8000-000000000010'].join('-'));
   mkdirSync(run, { recursive: true });
@@ -630,12 +635,17 @@ test('T-014.5: one station-root check lists each folder once, and a folder it ca
   const uuidRun = join(base, 'other', ['run', '00000000-0000-4000-8000-000000000011'].join('-'));
   mkdirSync(uuidRun, { recursive: true });
 
-  for (const label of ['a check', 'a recheck, which lists afresh']) {
+  for (const label of ['a check', 'a recheck, which observes afresh']) {
     const listed = new Map();
-    const count = (dir) => listed.set(dir, (listed.get(dir) ?? 0) + 1);
-    assert.equal(await withListingSpy(count, () => checkStationRoot(station, run)), station, label);
+    const markerChecks = new Map();
+    const tally = (counts) => (path) => counts.set(path, (counts.get(path) ?? 0) + 1);
+    const countMarker = (path) => basename(path) === 'capture.json' && tally(markerChecks)(dirname(path));
+    assert.equal(await withFsSpies({ readdir: tally(listed), lstat: countMarker }, () => checkStationRoot(station, run)), station, label);
     assert.equal(listed.get(ancestor), 1, `${label}: the ancestor is listed once`);
-    assert.deepEqual([...listed].filter(([, times]) => times > 1), [], `${label}: no folder is listed twice`);
+    assert.equal(markerChecks.get(ancestor), 1, `${label}: the ancestor is checked for a capture marker once`);
+    const repeated = (counts) => [...counts].filter(([, times]) => times > 1);
+    assert.deepEqual(repeated(listed), [], `${label}: no folder is listed twice`);
+    assert.deepEqual(repeated(markerChecks), [], `${label}: no folder is checked for a capture marker twice`);
   }
   assert.equal(await checkStationRoot(join(uuidRun, 'station'), run), join(uuidRun, 'station'), 'a listable run-<uuid> folder without NITraces is no run');
 
@@ -646,8 +656,8 @@ test('T-014.5: one station-root check lists each folder once, and a folder it ca
     const deny = (dir) => {
       if (relative(dir, unlistable) === '') throw Object.assign(new Error(`listing ${dir} denied`), { code: 'EACCES' });
     };
-    await withListingSpy(deny, () => refusedRoot(stationRoot, run, `${unlistable} (`, label));
-    await withListingSpy(deny, () => refusedRoot(stationRoot, run, 'in any letter case: EACCES)', label));
+    await withFsSpies({ readdir: deny }, () => refusedRoot(stationRoot, run, `${unlistable} (`, label));
+    await withFsSpies({ readdir: deny }, () => refusedRoot(stationRoot, run, 'in any letter case: EACCES)', label));
   }
 });
 
