@@ -270,11 +270,43 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
      as they were. Every page is exported with `Append` TRUE: on the laptop's
      DIAdem 2026 an export with `Append` FALSE wrote no file (#55).
 
+7. **Compare runs (E4; #86).** `tools\open-review.ps1 -RunFolder <A>
+   -CompareRunFolder <B>` converts both runs and opens run A's review with
+   run B beside it. The anchor follows ADR-0009 decision 2:
+   - `-AnchorRunClose <n>`: the `n`-th DETT run-close event (type 26) in
+     time order, `n` = 1 by default; or
+   - `-AnchorMarker <id or label>`: one row of `Markers`, a capture or a
+     station marker, matched first by exact id, then by exact label.
+   - Node finds both anchors before DIAdem is contacted. A run without the
+     anchor (no DETT input, fewer than `n` run-close events, no such marker)
+     or with two matching markers is refused with exit code 4 and its
+     reason; it is never aligned anyway. Two anchors, `n` < 1, or a run
+     compared with itself is exit code 2.
+   - **Alignment.** `diadem/compare.vbs` loads run B's `Frames` group into
+     the review as `DRS Compare run B` and adds to each run's `Frames` a new
+     channel `AlignedTime_s` = `Time_s` − that run's anchor, with DIAdem's
+     `ChnOffset` (free offset). `Time_s` is not changed. This is the manual
+     offset of DIAdem's synchronization: its dialog (`ChnResample…`)
+     resamples the channels onto one new time channel, which would replace
+     the frame rows and cannot carry the text `Image` channel.
+   - **View.** The cursor stays run A's `Time_s`; the aligned instant is
+     `u` = cursor − run A's anchor. Each run shows its own frame at `u` by
+     the causal rule (decision 4): the last written frame at or before `u`
+     on `AlignedTime_s`. Run B has its own picture and text areas, beside
+     run A's. The text names the anchor, both anchor instants and the offset,
+     and each run's state: its frame (index and aligned instant), `before its
+     first frame` or `after its last frame`; run B's picture is empty in the
+     last two. Run A's own areas keep the review's frame at the cursor.
+   - Station markers are not edited while two runs are compared, and the E7
+     agent drives a single review only.
+
 ## Consequences
 
 - Correlation is computed in Node and tested without DIAdem.
 - DIAdem only looks values up.
-- E4 and E5 use DIAdem's own synchronization and REPORT (ADR-0009).
+- E4 and E5 use DIAdem's own synchronization and REPORT (ADR-0009). E4
+  takes the manual-offset part of the synchronization, `ChnOffset` into a
+  new channel (decision 7).
 - Each station marker edit costs one conversion and one reload.
 - A change to decision 3 changes approval check A3's baseline in the same PR, and the PR names it.
 - From FC-INDEX on, the `Time_s` of frames, resources, GPU and markers can move by up to about 0.5 ns. Approval baselines A1 and A3 record the new values, and the FC-INDEX PR names them.

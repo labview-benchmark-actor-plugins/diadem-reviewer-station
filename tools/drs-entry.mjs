@@ -6,6 +6,11 @@
 //   {"action":"review","runFolder":<dir>,"stationRoot":<dir>}                     the station root, the supported
 //                                                                                 DIAdem, then the run converted
 //                                                                                 under the root (DRS-REQ-014)
+//   {"action":"compare","runFolder":<dir>,"compareRunFolder":<dir>,              as review for run A, then run B,
+//    "stationRoot":<dir>,"anchorMarker":<text>?,"anchorRunClose":<n>?}            then both anchors (E4, src/
+//                                                                                 compare.mjs): {"code":0,"tdms",
+//                                                                                 "compareTdms","anchor","anchorA",
+//                                                                                 "anchorB"}, the instants as text
 //   {"action":"requirements","snapshotPath":<file>,"stationRoot":<dir>}           the station root, supported
 //                                                                                 DIAdem, then the snapshot
 //                                                                                 converted under the root
@@ -110,6 +115,39 @@ async function review({ runFolder, stationRoot }) {
   }
 }
 
+// E4: both runs converted under one station root, then the anchor found in each; a run without it is refused (code 4)
+// before DIAdem is contacted. The instants go to PowerShell as text, which it parses with the invariant culture.
+async function compare({ runFolder, compareRunFolder, stationRoot, anchorMarker, anchorRunClose }) {
+  const [{ resolve }, { anchorSpec, compareRuns, CompareRefusal }] = await Promise.all([
+    import('node:path'), import('../src/compare.mjs'),
+  ]);
+  let spec;
+  try {
+    spec = anchorSpec({ anchorMarker, anchorRunClose });
+  } catch (error) {
+    if (!(error instanceof CompareRefusal)) throw error;
+    return failure(CODE.arguments, `Choose one anchor: ${clause(error.message)}. Nothing was written and DIAdem was not contacted.`);
+  }
+  const same = (x, y) => (process.platform === 'win32' ? resolve(x).toLowerCase() === resolve(y).toLowerCase() : resolve(x) === resolve(y));
+  if (typeof compareRunFolder !== 'string' || typeof runFolder !== 'string' || same(compareRunFolder, runFolder)) {
+    return failure(CODE.arguments, 'Give -CompareRunFolder as a second, different finished LBA run folder. Nothing was written and DIAdem was not contacted.');
+  }
+  const a = await review({ runFolder, stationRoot });
+  if (a.code !== 0) return a;
+  const b = await review({ runFolder: compareRunFolder, stationRoot });
+  if (b.code !== 0) return b;
+  try {
+    const result = await compareRuns({ tdmsA: a.tdms, tdmsB: b.tdms, spec });
+    return {
+      code: 0, tdms: a.tdms, compareTdms: b.tdms, anchor: result.label,
+      anchorA: String(result.anchorA), anchorB: String(result.anchorB),
+    };
+  } catch (error) {
+    if (!(error instanceof CompareRefusal)) throw error;
+    return failure(CODE.conversion, `The runs cannot be compared: ${clause(error.message)}. Choose an anchor both runs hold; DIAdem was not contacted.`);
+  }
+}
+
 async function requirements({ snapshotPath, stationRoot }) {
   const [{ stat }, path, { checkStationRoot }, { convertRequirements }] = await Promise.all([
     import('node:fs/promises'), import('node:path'), import('../src/convert.mjs'), import('../src/requirements.mjs'),
@@ -188,6 +226,7 @@ async function main() {
   try {
     if (request?.action === 'detect') return (await checkDIAdem()) ?? { code: 0 };
     if (request?.action === 'review') return await review(request);
+    if (request?.action === 'compare') return await compare(request);
     if (request?.action === 'requirements') return await requirements(request);
     if (request?.action === 'check-traces') return await checkTracesAction(request);
     return failure(CODE.station, 'The station entry received an unknown request. Run a tools/open-*.ps1 entry rather than this file.');

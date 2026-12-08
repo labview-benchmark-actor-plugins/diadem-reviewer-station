@@ -36,13 +36,15 @@ benchmark run, after 25, 27 and 28 as it starts
    `utc_offset_source`, and the LBA `capture.json` `workload`, `plane` and
    `source`. Groups carry their own counts and spans (DRS-REQ-013). The
    operator adds `<stationRoot>` as a DataFinder search area.
-2. **Compare.** The station aligns two or three runs with DIAdem's
-   synchronization, using a manual offset taken from an anchor:
-   - the `n`-th DETT run-close event (type 26), the default; or
-   - a marker chosen by label or id.
-   Cross-correlation of a chosen curve is the second choice, for runs without
-   a common anchor. The aligned time channel is new; `Time_s` is never
-   overwritten.
+2. **Compare.** The station aligns two runs with DIAdem's synchronization,
+   using a manual offset taken from an anchor:
+   - the `n`-th DETT run-close event (type 26), the default, with `n` = 1; or
+   - a marker chosen by label or id, a capture marker or a station marker.
+   The aligned time channel is new; `Time_s` is never overwritten. A run
+   without the chosen anchor is refused with its reason, never aligned
+   anyway. A third run, and cross-correlation of a chosen curve for runs
+   without a common anchor, come after v0.2.0 (#88). ADR-0019 decision 7
+   gives the details (#86).
 3. **Report.** The layout script transfers the review layout to REPORT and
    adds the analysis results of ADR-0010. Reports go to
    `<stationRoot>\run-<uuid>\reports\`.

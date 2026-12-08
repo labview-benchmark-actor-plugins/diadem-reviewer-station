@@ -1,0 +1,151 @@
+<?xml version="1.0"?>
+<job id="ReviewCompare">
+  <script language="VBScript" src="../diadem/review.vbs"/>
+  <script language="VBScript" src="../diadem/compare.vbs"/>
+  <script language="VBScript"><![CDATA[
+' Host-free stand-ins for what diadem/compare.vbs reads at a cursor; no DIAdem is started (T-023 E4).
+Class TestChannel
+  Private entries
+  Public Sub Fill(items)
+    entries = items
+  End Sub
+  Public Property Get Size()
+    Size = UBound(entries) + 1
+  End Property
+  Public Property Get Values(row)
+    Values = entries(row - 1)
+  End Property
+End Class
+
+Class TestGroup
+  Public Channels
+End Class
+
+Class TestRoot
+  Public ChannelGroups
+End Class
+
+Class TestData
+  Public Root
+End Class
+
+Class TestDisplay
+  Public FileName, Text
+End Class
+
+Class TestArea
+  Public DisplayObj
+End Class
+
+Class TestSheet
+  Public Areas
+End Class
+
+Function Channel(items)
+  Set Channel = New TestChannel
+  Call Channel.Fill(items)
+End Function
+
+Function Columns(aligned, shown, index, images)
+  Dim cols
+  Set cols = CreateObject("Scripting.Dictionary")
+  Set cols("AlignedTime_s") = Channel(aligned)
+  Set cols("ShownRow") = Channel(shown)
+  Set cols("FrameIndex") = Channel(index)
+  Set cols("Image") = Channel(images)
+  Set Columns = cols
+End Function
+
+Sub Fail(message)
+  Err.Raise 1515, "T-023", message
+End Sub
+
+Dim fso, input, fields, n, checked, times(), shown(), anchorNs, cols, state, row, runDir
+Set fso = CreateObject("Scripting.FileSystemObject")
+checked = 0
+runDir = ""
+If WScript.Arguments.Named.Exists("stdin") Then
+  Set input = WScript.StdIn
+  Do Until input.AtEndOfStream
+    fields = Split(input.ReadLine, vbTab)
+    If fields(0) = "dir" Then
+      runDir = fields(1)
+    ElseIf fields(0) = "run" Then
+      anchorNs = CDbl(fields(1))
+      n = 0
+    ElseIf fields(0) = "queries" Then
+      ' The aligned channel as compare.vbs makes it, Time_s minus the anchor, from the same whole nanoseconds.
+      Set cols = CreateObject("Scripting.Dictionary")
+      Set cols("AlignedTime_s") = Channel(times)
+      Set cols("ShownRow") = Channel(shown)
+      n = -1
+    ElseIf n >= 0 Then
+      ReDim Preserve times(n), shown(n)
+      times(n) = CDbl(fields(0)) / 1000000000 - anchorNs / 1000000000
+      shown(n) = CLng(fields(1))
+      n = n + 1
+    Else
+      Call DrsComparePlace(cols, CDbl(fields(0)) / 1000000000, state, row)
+      If state <> fields(1) Or row <> CLng(fields(2)) Then
+        Call Fail("At aligned " & fields(0) & " ns: expected " & fields(1) & " row " & fields(2) & "; got " & state & " row " & row)
+      End If
+      checked = checked + 1
+    End If
+  Loop
+  If checked = 0 Then Call Fail("No aligned cursor was checked.")
+  WScript.Echo "T-023 E4: " & checked & " aligned cursors select the frames alignedFrame selects (no DIAdem)."
+End If
+
+' DrsCompareCursor at cursors on run A's time; run A's anchor is at 10 s, run B's at 20 s.
+Dim Data, groups, sheet, area, name, folder, picture, caption, failed
+Set groups = CreateObject("Scripting.Dictionary")
+Set groups("Frames") = New TestGroup
+Set groups("Frames").Channels = Columns(Array(-0.2, -0.1, 0, 0.1), Array(1, 1, 3, 4), Array(1, 2, 3, 4), _
+  Array("a1.png", "", "a3.png", "a4.png"))
+Set groups(DrsCompareGroup) = New TestGroup
+Set groups(DrsCompareGroup).Channels = Columns(Array(0.05, 0.15, 0.25), Array(1, 2, 3), Array(1, 2, 3), _
+  Array("frame-00001.png", "frame-00002.png", "frame-00003.png"))
+Set Data = New TestData
+Set Data.Root = New TestRoot
+Set Data.Root.ChannelGroups = groups
+Set sheet = New TestSheet
+Set sheet.Areas = CreateObject("Scripting.Dictionary")
+For Each name In Array("Frame run B", "Frame details run B")
+  Set area = New TestArea
+  Set area.DisplayObj = New TestDisplay
+  area.DisplayObj.FileName = ""
+  Set sheet.Areas(name) = area
+Next
+Set picture = sheet.Areas("Frame run B").DisplayObj
+Set caption = sheet.Areas("Frame details run B").DisplayObj
+' Only run B's first frame is in its capture folder.
+folder = runDir
+If Len(folder) = 0 Then folder = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "compare-frames")
+If Not fso.FolderExists(folder) Then Call Fail("The test's run B folder is missing: give it as dir on stdin.")
+DrsCompareState = Array(DrsCompareGroup, folder, 10, 20, "marker ""invented""")
+
+Sub Expect(x, stateA, rowA, stateB, rowB, image, line)
+  Call DrsCompareCursor(sheet, x)
+  If Not IsArray(DrsCompareShown) Then Call Fail("DrsCompareShown is not set at " & x)
+  If DrsCompareShown(1) <> stateA Or DrsCompareShown(2) <> rowA Or DrsCompareShown(3) <> stateB Or DrsCompareShown(4) <> rowB Then
+    Call Fail("At " & x & ": got " & Join(Array(DrsCompareShown(1), DrsCompareShown(2), DrsCompareShown(3), DrsCompareShown(4)), "/"))
+  End If
+  If picture.FileName <> image Then Call Fail("At " & x & ": run B's picture is " & picture.FileName)
+  If InStr(caption.Text, line) = 0 Then Call Fail("At " & x & ": the caption lacks " & line & ": " & caption.Text)
+  If InStr(caption.Text, "Compared on marker ""invented""") <> 1 Then Call Fail("The caption does not name the anchor: " & caption.Text)
+End Sub
+
+Call Expect(9.7, "before-first", 0, "before-first", 0, "", "Run A: before its first frame")
+Call Expect(9.95, "frame", 1, "before-first", 0, "", "Run B: before its first frame")
+Call Expect(10, "frame", 3, "before-first", 0, "", "Run A: frame 3 at aligned")
+Call Expect(10.05, "frame", 3, "frame", 1, fso.BuildPath(folder, "frame-00001.png"), "Run B: frame 1 at aligned")
+Call Expect(11, "after-last", 4, "after-last", 3, "", "Run B: after its last frame (frame 3")
+On Error Resume Next
+Call DrsCompareCursor(sheet, 10.15)
+failed = Err.Description
+On Error GoTo 0
+If InStr(failed, "Run B's written frame PNG is missing") = 0 Then Call Fail("A missing run B frame was not refused: " & failed)
+If picture.FileName <> "" Then Call Fail("A missing run B frame left a picture shown.")
+WScript.Echo "T-023 E4: run B's picture shows only a frame; captions name both runs' states (no DIAdem)."
+  ]]></script>
+</job>
