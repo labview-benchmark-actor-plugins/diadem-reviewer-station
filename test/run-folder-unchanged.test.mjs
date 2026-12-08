@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { open as openAsync, rename as renameAsync, rm as rmAsync } from 'node:fs/promises';
+import fsPromises, { open as openAsync, rename as renameAsync, rm as rmAsync } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -601,6 +602,53 @@ test('T-014.5: a NITraces inbox link or run traces folder in another letter case
   const other = join(base, 'captures-elsewhere', ['run', '00000000-0000-4000-8000-00000000000f'].join('-'));
   mkdirSync(join(other, 'nitraces'), { recursive: true });
   await refusedRoot(join(other, 'station'), run, `the LBA run folder ${other} (it holds nitraces)`, 'a run-<uuid> folder holding case-varied NITraces');
+});
+
+/** Runs `body` while each folder listing (fs/promises readdir, as the converter imports it) first calls `spy(dir)`, which may throw. */
+async function withListingSpy(spy, body) {
+  const original = fsPromises.readdir;
+  fsPromises.readdir = async (dir, ...rest) => {
+    spy(String(dir));
+    return original(dir, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    return await body();
+  } finally {
+    fsPromises.readdir = original;
+    syncBuiltinESMExports();
+  }
+}
+
+test('T-014.5: one station-root check lists each folder once, and a folder it cannot list is refused rather than checked for one spelling (#109)', async (t) => {
+  const base = tempTree(t, 'listing');
+  const run = join(base, 'elsewhere', ['run', '00000000-0000-4000-8000-000000000010'].join('-'));
+  mkdirSync(run, { recursive: true });
+  const ancestor = join(base, 'ancestor');
+  const station = join(ancestor, 'station');
+  mkdirSync(ancestor, { recursive: true });
+  const uuidRun = join(base, 'other', ['run', '00000000-0000-4000-8000-000000000011'].join('-'));
+  mkdirSync(uuidRun, { recursive: true });
+
+  for (const label of ['a check', 'a recheck, which lists afresh']) {
+    const listed = new Map();
+    const count = (dir) => listed.set(dir, (listed.get(dir) ?? 0) + 1);
+    assert.equal(await withListingSpy(count, () => checkStationRoot(station, run)), station, label);
+    assert.equal(listed.get(ancestor), 1, `${label}: the ancestor is listed once`);
+    assert.deepEqual([...listed].filter(([, times]) => times > 1), [], `${label}: no folder is listed twice`);
+  }
+  assert.equal(await checkStationRoot(join(uuidRun, 'station'), run), join(uuidRun, 'station'), 'a listable run-<uuid> folder without NITraces is no run');
+
+  for (const [label, unlistable, stationRoot] of [
+    ['an ancestor of the station root', ancestor, station],
+    ['a run-<uuid> folder holding no capture marker', uuidRun, join(uuidRun, 'station')],
+  ]) {
+    const deny = (dir) => {
+      if (relative(dir, unlistable) === '') throw Object.assign(new Error(`listing ${dir} denied`), { code: 'EACCES' });
+    };
+    await withListingSpy(deny, () => refusedRoot(stationRoot, run, `${unlistable} (`, label));
+    await withListingSpy(deny, () => refusedRoot(stationRoot, run, 'in any letter case: EACCES)', label));
+  }
 });
 
 test('T-014.5: a two-hop dangling NITraces junction is refused before creating its target (#108)', async (t) => {
