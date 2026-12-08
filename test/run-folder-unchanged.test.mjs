@@ -470,6 +470,44 @@ test('T-014.5: a profile holding the NITraces inbox is no run; the inbox, a run-
   await refused(join(withCapture, 'station'), `the LBA run folder ${withCapture} (it holds capture.json)`, 'NITraces beside capture.json');
 });
 
+test('T-014.5: a junction in the middle of the path into a run or a NITraces folder and back out is refused, through an ordinary folder accepted (#108)', async (t) => {
+  const base = tempTree(t, 'mid-path');
+  const runName = ['run', '00000000-0000-4000-8000-00000000000d'].join('-');
+  const run = join(base, 'elsewhere', runName);
+  mkdirSync(run, { recursive: true });
+  // Neither the given path nor the final real path names the run or NITraces; only a canonical prefix does (LBA ADR-0102).
+  const out = join(base, 'Else', 'out');
+  mkdirSync(out, { recursive: true });
+  const via = (target, alias, exit) => mustLink(target, join(base, 'X', alias)) && mustLink(out, join(target, exit));
+
+  await t.test('into a run-<uuid> holding only NITraces and back out', async () => {
+    const tracesOnly = join(base, 'caps', runName);
+    mkdirSync(join(tracesOnly, 'NITraces'), { recursive: true });
+    if (via(tracesOnly, 'runalias', 'exit')) {
+      await refusedRoot(join(base, 'X', 'runalias', 'exit', 'station'), run, `the LBA run folder ${tracesOnly} (it holds NITraces)`, 'into a run and back out');
+    }
+  });
+  const historical = join(base, 'historical', 'NITraces');
+  await t.test('into a NITraces folder and back out', async () => {
+    if (via(historical, 'inboxalias', 'outbound')) {
+      await refusedRoot(join(base, 'X', 'inboxalias', 'outbound', 'station'), run, `the NITraces folder ${historical}`, 'into a NITraces folder and back out');
+    }
+  });
+  await t.test('below a NITraces folder and back out', async () => {
+    const below = join(historical, 'day', 'sub');
+    if (via(below, 'belowalias', 'outbound')) {
+      await refusedRoot(join(base, 'X', 'belowalias', 'outbound', 'station'), run, `the NITraces folder ${historical}`, 'below a NITraces folder and back out');
+    }
+  });
+  await t.test('through an ordinary folder and back out (control)', async () => {
+    const plain = join(base, 'plain');
+    if (via(plain, 'alias', 'exit')) {
+      const station = join(base, 'X', 'alias', 'exit', 'station');
+      assert.equal(await checkStationRoot(station, run), station, 'through an ordinary folder and back out is accepted');
+    }
+  });
+});
+
 test('T-014.5: a NITraces inbox that is a junction excludes its target, also through another junction or before the target exists (#108)', async (t) => {
   const base = tempTree(t, 'redirected-inbox');
   const runName = ['run', '00000000-0000-4000-8000-00000000000c'].join('-');

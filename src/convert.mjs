@@ -204,7 +204,8 @@ export function describeLbaRun(run) {
 /**
  * Check a station root before any input is read (DRS-REQ-014). The root, and the folder the run would go to,
  * `<root>/<run folder name>`, are each checked by the path as given and by its real path (that of the nearest
- * existing ancestor while it does not exist): refused inside a `captures/run-*` folder (ADR-0002), equal to or
+ * existing ancestor while it does not exist), and so is the real path of every folder above the root (LBA ADR-0102:
+ * every canonicalized intermediate prefix): refused inside a `captures/run-*` folder (ADR-0002), equal to or
  * inside the run folder, and equal to or inside any folder that enclosingLbaRun finds (a `NITraces` folder, the
  * canonical target of a `NITraces` link or junction, a folder holding a capture marker, a `run-<uuid>` folder holding
  * `NITraces`), up to the filesystem root. A station output folder (run.tdms only) holds no marker, and a profile
@@ -214,6 +215,12 @@ export async function checkStationRoot(stationRoot, runDir) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
   const absolute = resolve(stationRoot);
   const targets = [absolute, await realpathOfExisting(absolute)];
+  // Every canonical prefix too, so a junction that leads into a run and a second one that leads back out is caught
+  // (LBA ADR-0102): the final real path never names the run folder.
+  for (let dir = dirname(absolute); ; dir = dirname(dir)) {
+    targets.push(await realpathOfExisting(dir));
+    if (dirname(dir) === dir) break;
+  }
   let runPaths = [];
   if (runDir !== undefined) {
     const runAbsolute = resolve(runDir);
