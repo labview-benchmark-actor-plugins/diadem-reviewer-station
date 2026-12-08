@@ -368,6 +368,39 @@ stderr and exits with a code from the table under
 Linux captures without trace files have no absence finding: both `capture.json.plane`
 and `capture.json.meta.plane` must equal `LINUX`. Missing or conflicting origin metadata
 does not receive this exemption, and any actual trace files are still checked normally.
+
+## Draft findings for LBA (Windows laptop)
+
+LBA previews and files findings; DRS only derives drafts from artifacts that have
+already been converted. With Node.js 24+ on `PATH`, provide the LBA source run
+and its explicit station root:
+
+```powershell
+powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File '<station>\tools\draft-findings.ps1' -RunFolder '<finished LBA run folder>' -StationRoot '<station root>' [-ExpectUtcOffset:+01:00]
+```
+
+`-ExpectUtcOffset` is optional and accepts `+hh:mm` or `-hh:mm`. The command
+checks the station-root safety guard and run UUID basename, then reads only
+`<StationRoot>\<run-id>\run.tdms` and its sibling `markers.station.json`.
+It does not use TDMS `lba_run_dir`, reconvert, write any files, make network
+requests or detect/contact DIAdem. Missing, stale or inconsistent artifacts
+are refused.
+
+On success it prints one ASCII JSON line, `{"code":0,"drafts":[...]}`; each
+draft conforms to
+[`drs-findings-draft@1`](src/drs-findings-draft.schema.json). A marker locator
+is `station-marker:<zero-based sidecar index>`. A timing locator is
+`group:<serialized zero-based TDMS group ordinal>|channel:<zero-based channel ordinal>|sample:<earlier-sample index>`;
+the gap is included only when strictly greater than twice the median interval.
+A trace-check locator is `<rule id>|<subject>`. Fingerprints are the first 16
+lowercase SHA-256 hex of UTF-8
+`drs-finding/v1|<run_id>|<kind>|<locator>`. The shared exact test vectors,
+including distinct sub-millisecond samples, are in
+[`test/fixtures/finding-fingerprint-vectors.json`](test/fixtures/finding-fingerprint-vectors.json).
+Marker drafts are not preselected; timing and trace-check drafts are. Refusals
+write one sanitized line to stderr and no stdout. See
+[DRS-REQ-027](docs/requirements/srs.md#drs-req-027-read-only-finding-drafts-for-lba)
+and [ADR-0023](docs/architecture/adr/ADR-0023-findings-drafts-targets-and-fingerprints.md).
 The review host's OS and foreign paths in metadata do not establish capture origin.
 
 LBA also opens the review without asking when the verdict is `warn` and `no-traces`

@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labview-benchmark-actor-plugins.github.io/diadem-reviewer-station/drs-findings-draft.schema.json",
+  "title": "drs-findings-draft@1",
+  "type": "object",
+  "required": [
+    "schema",
+    "run_id",
+    "kind",
+    "title",
+    "body_markdown",
+    "proposed_target",
+    "preselected",
+    "locator",
+    "fingerprint",
+    "evidence",
+    "environment"
+  ],
+  "properties": {
+    "schema": { "const": "drs-findings-draft@1" },
+    "run_id": { "type": "string", "pattern": "^run-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
+    "kind": { "enum": ["marker", "timing-gap", "trace-check"] },
+    "verdict": { "enum": ["fail", "warn"] },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "body_markdown": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "proposed_target": {
+      "enum": [
+        "svelderrainruiz/labview-benchmark-actor",
+        "labview-benchmark-actor-plugins/labview-icon-editor",
+        "labview-benchmark-actor-plugins/actor-framework"
+      ]
+    },
+    "preselected": { "type": "boolean" },
+    "locator": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "relative_time_s", "absolute_time", "duration_s"],
+        "properties": {
+          "kind": { "enum": ["marker", "timing-gap", "trace-check"] },
+          "relative_time_s": { "type": "number" },
+          "absolute_time": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{9}Z$" },
+          "duration_s": { "type": "number", "minimum": 0 },
+          "step_id": { "type": "string", "pattern": "^(ie|af)/\\d+/\\d+/\\d+$" },
+          "ni_test_id": { "type": "string", "pattern": "^\\d+$" },
+          "excerpt": { "type": "string", "maxLength": 1000 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "environment": {
+      "type": "object",
+      "required": ["labview", "os", "commit"],
+      "properties": {
+        "labview": { "type": "string", "maxLength": 120 },
+        "os": { "type": "string", "maxLength": 80 },
+        "commit": { "type": "string", "pattern": "^([0-9a-fA-F]{7,64})?$" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "kind": { "const": "marker" },
+        "locator": { "pattern": "^station-marker:(0|[1-9][0-9]*)$" },
+        "preselected": { "const": false },
+        "verdict": false
+      },
+      "required": ["kind", "locator", "preselected"]
+    },
+    {
+      "properties": {
+        "kind": { "const": "timing-gap" },
+        "locator": { "pattern": "^group:(0|[1-9][0-9]*)\\|channel:(0|[1-9][0-9]*)\\|sample:(0|[1-9][0-9]*)$" },
+        "preselected": { "const": true },
+        "verdict": false
+      },
+      "required": ["kind", "locator", "preselected"]
+    },
+    {
+      "properties": {
+        "kind": { "const": "trace-check" },
+        "locator": { "pattern": "^[a-z0-9-]+\\|(dett|iotrace|run)$" },
+        "preselected": { "const": true },
+        "verdict": { "enum": ["fail", "warn"] }
+      },
+      "required": ["kind", "locator", "preselected", "verdict"]
+    }
+  ]
+}

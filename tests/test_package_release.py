@@ -15,7 +15,7 @@ from tools.package_release import FILES, GATE, LFS_POINTER, REPOSITORY, git, pac
 
 VALIDATION_FILES = {
     "diadem-support.json", "diadem-support.schema.json", "src/diadem-support.mjs",
-    "src/requirements-schema.mjs", "src/json-schema.mjs",
+    "src/drs-findings-draft.schema.json", "src/requirements-schema.mjs", "src/json-schema.mjs",
     "vendor/ecosystem-requirements/ecosystem-requirements.schema.json",
 }
 

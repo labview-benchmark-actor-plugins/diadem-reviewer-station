@@ -1,0 +1,330 @@
+import { createHash } from 'node:crypto';
+import { lstat, readFile, stat } from 'node:fs/promises';
+import { basename, isAbsolute, join, resolve } from 'node:path';
+import {
+  RUN_DIRECTORY, RUN_FILE, RUN_SCHEMA, STATION_MARKER_KIND, checkStationRoot, readCapture, readStationMarkers,
+} from './convert.mjs';
+import { parseUtcOffset } from './text-exports.mjs';
+import { tdmsTimeToUnixNs, readTdms } from './tdms-reader.mjs';
+import { checkTraces } from './trace-check.mjs';
+import { unixMsToNs } from './tdms-writer.mjs';
+
+export const FINDING_DRAFT_SCHEMA = 'drs-findings-draft@1';
+const LBA_TARGET = 'svelderrainruiz/labview-benchmark-actor';
+const IE_TARGET = 'labview-benchmark-actor-plugins/labview-icon-editor';
+const AF_TARGET = 'labview-benchmark-actor-plugins/actor-framework';
+const refusal = 'The converted run artifacts are missing or inconsistent. Convert the run under this station root, then retry; nothing was written.';
+
+export function findingFingerprint(runId, kind, locator) {
+  const input = `drs-finding/v1|${runId}|${kind}|${locator}`;
+  return createHash('sha256').update(input, 'utf8').digest('hex').slice(0, 16);
+}
+
+function safeRunTarget(capture, meta) {
+  const subject = String(capture.subject ?? meta.subject ?? '').trim().toLowerCase();
+  if (['ie', 'icon-editor', 'labview-icon-editor', IE_TARGET].includes(subject)) return IE_TARGET;
+  if (['af', 'actor-framework', AF_TARGET].includes(subject)) return AF_TARGET;
+  return LBA_TARGET;
+}
+
+function safeEnvironment(capture, meta) {
+  const rawLabview = capture.labview ?? capture.labviewVersion ?? meta.labview ?? meta.labviewVersion ?? '';
+  const labview = typeof rawLabview === 'string'
+    && /^(?:LabVIEW(?: Community Edition)?(?: Version)? )?\d{4}(?: Q[1-4])?(?: 64-bit|\s+\(64-bit\))?(?: [0-9]+(?:\.[0-9]+){1,2}[a-z]?[0-9]*)?$/.test(rawLabview)
+    ? rawLabview : '';
+  const planes = [capture.plane, meta.plane].filter((value) => value === 'WIN' || value === 'LINUX');
+  const plane = planes.length > 0 && planes.every((value) => value === planes[0]) ? planes[0] : '';
+  const rawOs = capture.os ?? meta.os;
+  const os = plane === 'WIN' ? 'Windows' : plane === 'LINUX' ? 'Linux'
+    : planes.length === 0 && (rawOs === 'Windows' || rawOs === 'Linux') ? rawOs : '';
+  const rawCommit = capture.commit ?? meta.commit ?? meta.gitCommit ?? '';
+  const commit = typeof rawCommit === 'string' && /^[0-9a-f]{7,64}$/i.test(rawCommit) ? rawCommit : '';
+  return { labview, os, commit };
+}
+
+function unixNsToIso(ns) {
+  const wholeMs = ns >= 0n ? ns / 1_000_000n : (ns - 999_999n) / 1_000_000n;
+  const remainderNs = ns - wholeMs * 1_000_000n;
+  const date = new Date(Number(wholeMs));
+  if (!Number.isFinite(date.getTime())) throw new RangeError('timestamp is outside the supported range');
+  const iso = date.toISOString();
+  const msWithinSecond = ((wholeMs % 1000n) + 1000n) % 1000n;
+  const fraction = `${msWithinSecond.toString().padStart(3, '0')}${remainderNs.toString().padStart(6, '0')}`;
+  return `${iso.slice(0, -5)}.${fraction}Z`;
+}
+
+function makeDraft({ runId, kind, locator, title, body, target, preselected, evidence, environment, verdict }) {
+  return {
+    schema: FINDING_DRAFT_SCHEMA,
+    run_id: runId,
+    kind,
+    ...(verdict === undefined ? {} : { verdict }),
+    title,
+    body_markdown: body,
+    proposed_target: target,
+    preselected,
+    locator,
+    fingerprint: findingFingerprint(runId, kind, locator),
+    evidence,
+    environment,
+  };
+}
+
+function stepEvidence(capture, instantNs, t0Ns) {
+  if (!Array.isArray(capture.markers)) return {};
+  for (const marker of capture.markers) {
+    if (marker === null || typeof marker !== 'object' || !Number.isFinite(marker.instantMs)
+      || typeof marker.label !== 'string') continue;
+    const markerNs = t0Ns + BigInt(Math.round(marker.instantMs * 1e6));
+    if (markerNs !== instantNs) continue;
+    const match = /^(ie|af)\/(\d+)\/(\d+)\/(\d+)\s+(?:pass|fail|blocked|done)$/i.exec(marker.label);
+    if (match === null) continue;
+    return {
+      step_id: `${match[1].toLowerCase()}/${match[2]}/${match[3]}/${match[4]}`,
+      ni_test_id: match[2],
+    };
+  }
+  return {};
+}
+
+function markerRows(tdms) {
+  const group = tdms.groups.get('Markers');
+  if (!group) throw new Error('marker group missing');
+  const required = ['Time_s', 'Time', 'Id', 'Kind', 'Label'].map((name) => group.channels.get(name));
+  if (required.some((channel) => !channel) || required[0].type !== 'float64' || required[1].type !== 'timestamp'
+    || required.slice(2).some((channel) => channel.type !== 'string')) throw new Error('marker channels invalid');
+  const length = required[0].values.length;
+  if (required.some((channel) => channel.values.length !== length)) throw new Error('marker channel lengths differ');
+  return Array.from({ length }, (_, index) => ({
+    timeS: required[0].values[index],
+    timeNs: tdmsTimeToUnixNs(required[1].values[index]),
+    id: required[2].values[index],
+    kind: required[3].values[index],
+    label: required[4].values[index],
+  }));
+}
+
+function assertMarkersConsistent(markers, rows, t0Ns) {
+  const converted = rows.filter((row) => row.kind === STATION_MARKER_KIND);
+  if (converted.length !== markers.length) throw new Error('marker count differs');
+  const unused = new Set(converted.map((_, index) => index));
+  for (const marker of markers) {
+    const id = marker.id ?? '';
+    const timeNs = t0Ns + BigInt(Math.round(marker.instantMs * 1e6));
+    const index = [...unused].find((candidate) => {
+      const row = converted[candidate];
+      return row.id === id && row.label === marker.label && row.timeNs === timeNs;
+    });
+    if (index === undefined) throw new Error('sidecar marker differs from converted marker');
+    unused.delete(index);
+  }
+}
+
+function validateTimedGroups(tdms, t0Ns) {
+  const groups = [...tdms.groups.entries()];
+  const timedGroups = [];
+  for (let groupOrdinal = 0; groupOrdinal < groups.length; groupOrdinal += 1) {
+    const [name, group] = groups[groupOrdinal];
+    if (name === 'Uniform') continue;
+    const timeS = group.channels.get('Time_s');
+    const time = group.channels.get('Time');
+    if (!timeS || !time || timeS.type !== 'float64' || time.type !== 'timestamp'
+      || timeS.values.length !== time.values.length) throw new Error('timing channels invalid');
+    const length = timeS.values.length;
+    for (const channel of group.channels.values()) {
+      if (channel.values.length !== length) throw new Error('sample channel lengths differ');
+    }
+    const timesNs = time.values.map(tdmsTimeToUnixNs);
+    for (let sample = 0; sample < length; sample += 1) {
+      const expected = Number(timesNs[sample] - t0Ns) / 1e9;
+      if (!Number.isFinite(timeS.values[sample]) || Math.abs(timeS.values[sample] - expected) > 1e-9) {
+        throw new Error('time channels disagree');
+      }
+      if (sample > 0 && timesNs[sample] < timesNs[sample - 1]) throw new Error('sample times go backwards');
+    }
+    timedGroups.push({ name, groupOrdinal, group, timesNs });
+  }
+  return timedGroups;
+}
+
+function medianTwice(intervals) {
+  const sorted = [...intervals].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[middle] * 2n
+    : sorted[middle - 1] + sorted[middle];
+}
+
+function timingDrafts({ runId, groups, target, environment, t0Ns, capture }) {
+  const drafts = [];
+  for (const { groupOrdinal, group, timesNs } of groups) {
+    if (timesNs.length < 2) continue;
+    const intervals = timesNs.slice(1).map((time, index) => time - timesNs[index]);
+    const threshold = medianTwice(intervals);
+    for (const [channelOrdinal, [channelName, channel]] of [...group.channels.entries()].entries()) {
+      if (channelName === 'Time_s' || channelName === 'Time') continue;
+      if (channel.values.length < 2) continue;
+      for (let sample = 0; sample < intervals.length; sample += 1) {
+        const intervalNs = intervals[sample];
+        if (intervalNs <= threshold) continue;
+        const startNs = timesNs[sample];
+        const locator = `group:${groupOrdinal}|channel:${channelOrdinal}|sample:${sample}`;
+        const evidence = [{
+          kind: 'timing-gap',
+          relative_time_s: Number(startNs - t0Ns) / 1e9,
+          absolute_time: unixNsToIso(startNs),
+          duration_s: Number(intervalNs) / 1e9,
+          ...stepEvidence(capture, startNs, t0Ns),
+        }];
+        drafts.push(makeDraft({
+          runId, kind: 'timing-gap', locator,
+          title: `Timing gap in group ${groupOrdinal}, channel ${channelOrdinal}`,
+          body: 'A sample interval exceeded twice the median interval for this channel.',
+          target, preselected: true, evidence, environment,
+        }));
+      }
+    }
+  }
+  return drafts;
+}
+
+function traceSubject(finding, check) {
+  if (finding.id === 'utc-offset') {
+    if (check.inputs.dettTxt || check.inputs.dettDet) return 'dett';
+    if (check.inputs.ioTraceExport || check.inputs.ioTraceCapture) return 'iotrace';
+    return 'run';
+  }
+  if (finding.id === 'utc-offset-expected') return check.utcOffset.source === 'dett-pair' ? 'dett' : 'run';
+  if (finding.id.startsWith('dett')) return 'dett';
+  if (finding.id.startsWith('iotrace')) return 'iotrace';
+  return 'run';
+}
+
+function traceEvidence(finding, check, t0Ns) {
+  const summary = finding.id.startsWith('dett') ? check.dett
+    : finding.id.startsWith('iotrace') ? check.ioTrace : null;
+  if (!summary) return [];
+  const relative = finding.id.endsWith('after-stop') ? summary.lastS : summary.firstS;
+  if (typeof relative !== 'number' || !Number.isFinite(relative)) return [];
+  const instantNs = t0Ns + BigInt(Math.round(relative * 1e9));
+  return [{
+    kind: 'trace-check',
+    relative_time_s: relative,
+    absolute_time: unixNsToIso(instantNs),
+    duration_s: 0,
+  }];
+}
+
+function traceDrafts({ runId, check, target, environment, t0Ns }) {
+  if (check.verdict === 'pass') return [];
+  return check.findings
+    .filter((finding) => finding.level === 'fail' || finding.level === 'warn')
+    .map((finding) => {
+      if (typeof finding.id !== 'string' || !/^[a-z0-9-]+$/.test(finding.id)) throw new Error('trace rule id invalid');
+      const subject = traceSubject(finding, check);
+      const locator = `${finding.id}|${subject}`;
+      const verdict = finding.level;
+      return makeDraft({
+        runId,
+        kind: 'trace-check',
+        locator,
+        title: `Trace check ${verdict}: ${finding.id}`,
+        body: `Trace-check rule \`${finding.id}\` reported \`${verdict}\`.`,
+        target: LBA_TARGET,
+        preselected: true,
+        evidence: traceEvidence(finding, check, t0Ns),
+        environment,
+        verdict,
+      });
+    });
+}
+
+async function regularFile(path) {
+  const info = await lstat(path).catch(() => null);
+  return info !== null && info.isFile() && !info.isSymbolicLink();
+}
+
+export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } = {}) {
+  const runPath = typeof runFolder === 'string' ? resolve(runFolder) : '';
+  const rootPath = typeof stationRoot === 'string' ? resolve(stationRoot) : '';
+  if (typeof runFolder !== 'string' || !isAbsolute(runFolder) || /^[\\/]{2}/.test(runFolder)
+    || typeof stationRoot !== 'string' || !isAbsolute(stationRoot) || /^[\\/]{2}/.test(stationRoot)) {
+    return { code: 2, message: 'Give -RunFolder and -StationRoot as absolute local paths. Nothing was checked or written.' };
+  }
+  const runId = basename(runPath);
+  if (!RUN_DIRECTORY.test(runId)) {
+    return { code: 4, message: 'The run folder is not named run-<uuid>. Select a finished LBA run and retry; nothing was written.' };
+  }
+  let expectedOffset;
+  if (expectUtcOffset !== undefined && expectUtcOffset !== null) {
+    try {
+      expectedOffset = parseUtcOffset(expectUtcOffset);
+    } catch {
+      return { code: 2, message: 'Give -ExpectUtcOffset as +hh:mm or -hh:mm, from -12:00 to +14:00. Nothing was checked or written.' };
+    }
+  }
+  if (!(await stat(runPath).catch(() => null))?.isDirectory()) {
+    return { code: 2, message: 'The run folder is not a folder. Select a finished LBA run and retry; nothing was written.' };
+  }
+  try {
+    await checkStationRoot(rootPath, runPath);
+  } catch {
+    return { code: 3, message: 'Station root refused. Choose the station root used for this run, outside every LBA run folder; nothing was written.' };
+  }
+  if (!(await stat(rootPath).catch(() => null))?.isDirectory()) {
+    return { code: 3, message: 'Station root refused because it is not an existing folder. Choose the station root used for this run; nothing was written.' };
+  }
+  const stationRunDir = join(rootPath, runId);
+  const outputDir = await lstat(stationRunDir).catch(() => null);
+  if (!outputDir?.isDirectory() || outputDir.isSymbolicLink()
+    || !(await regularFile(join(stationRunDir, RUN_FILE)))
+    || !(await regularFile(join(stationRunDir, 'markers.station.json')))) {
+    return { code: 4, message: refusal };
+  }
+
+  try {
+    const { capture, meta } = readCapture(await readFile(join(runPath, 'capture.json'), 'utf8'));
+    const t0Ns = unixMsToNs(capture.startMs);
+    const tdms = readTdms(await readFile(join(stationRunDir, RUN_FILE)));
+    if (tdms.properties.drs_schema !== RUN_SCHEMA || tdms.properties.lba_run !== runId
+      || tdms.properties.t0_unix_ms !== capture.startMs) throw new Error('TDMS root metadata differs');
+    const markers = await readStationMarkers(stationRunDir);
+    if (markers === null) throw new Error('station marker sidecar missing');
+    const rows = markerRows(tdms);
+    assertMarkersConsistent(markers, rows, t0Ns);
+    const groups = validateTimedGroups(tdms, t0Ns);
+    const target = safeRunTarget(capture, meta);
+    const environment = safeEnvironment(capture, meta);
+    const drafts = [];
+
+    for (let index = 0; index < markers.length; index += 1) {
+      const marker = markers[index];
+      const instantNs = t0Ns + BigInt(Math.round(marker.instantMs * 1e6));
+      const locator = `station-marker:${index}`;
+      drafts.push(makeDraft({
+        runId,
+        kind: 'marker',
+        locator,
+        title: `Station marker ${index}`,
+        body: 'A station marker was recorded for this run.',
+        target,
+        preselected: false,
+        evidence: [{
+          kind: 'marker',
+          relative_time_s: Number(instantNs - t0Ns) / 1e9,
+          absolute_time: unixNsToIso(instantNs),
+          duration_s: 0,
+          ...stepEvidence(capture, instantNs, t0Ns),
+        }],
+        environment,
+      }));
+    }
+
+    drafts.push(...timingDrafts({ runId, groups, target, environment, t0Ns, capture }));
+    const check = await checkTraces({ runDir: runPath, expectUtcOffset: expectedOffset });
+    drafts.push(...traceDrafts({ runId, check, target, environment, t0Ns }));
+    return { code: 0, drafts };
+  } catch {
+    return { code: 4, message: refusal };
+  }
+}

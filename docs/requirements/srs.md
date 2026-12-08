@@ -25,7 +25,8 @@ the run in DIAdem
 ([#73](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/73),
 ADR-0014). DRS-REQ-029 defines LBA 3.1.0's text-only DETT and split XML
 collection contract (ADR-0024). DRS-REQ-025 holds the release gate for the evidence that
-only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
+only the DIAdem laptop can produce (ADR-0022). DRS-REQ-027 defines read-only
+finding drafts for LBA's preview and filing flow (ADR-0023). DRS-REQ-017 is reserved by
 [#28](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/28).
 
 ---
@@ -373,6 +374,23 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
   5. The gate's end-to-end self-test uses the contexts `drs/self-test/A5` and `drs/self-test/A6`, which never satisfy criterion 3.
   6. The `main` ruleset requires the `native-evidence` check.
 - Verification: Test (T-025).
+
+### DRS-REQ-027: Read-only finding drafts for LBA
+
+- Status: Proposed
+- Statement: For a completed LBA run, the station shall produce schema-validated finding drafts from the run's converted `run.tdms` and `markers.station.json` without reconverting, writing, making network requests or invoking DIAdem.
+- Rationale: LBA #205 owns the preview, user selection and issue creation. DRS supplies deterministic, locatable evidence from artifacts already converted by the station; it must not create external issues or trust paths embedded in TDMS.
+- Acceptance Criteria:
+  1. `tools/draft-findings.ps1` requires `-RunFolder` and `-StationRoot`, and accepts optional `-ExpectUtcOffset`. It applies the existing station-root safety guard and run UUID-basename validation. It reads only `<StationRoot>\<run-id>\run.tdms` and sibling `markers.station.json`; it never uses the TDMS `lba_run_dir` property. It refuses missing, stale or inconsistent artifacts, including disagreement between sidecar markers and converted marker rows, and never reconverts.
+     The station release archive includes this entry, its Node module and the JSON Schema.
+  2. A successful command emits one ASCII JSON line with `code:0` and a `drafts` array. Every item validates against `src/drs-findings-draft.schema.json` and contains `schema`, `run_id`, `kind`, `title`, `body_markdown`, `proposed_target`, `preselected`, `locator`, `fingerprint`, `evidence` and `environment`. Refusals emit one sanitized line on stderr, no stdout, and do not disclose paths or user names.
+  3. There is one draft per sidecar marker, one per qualifying timing gap and one per trace-check `fail` or `warn`; no draft is produced for a trace-check `pass`. Marker drafts are unselected; timing and trace-check drafts are preselected. Trace findings are obtained using the same read-only trace inspection and rule IDs as `drs-trace-check@1`.
+  4. Marker locators are `station-marker:<zero-based index in markers.station.json markers[]>`. Timing locators are `group:<zero-based serialized TDMS group ordinal>|channel:<zero-based channel ordinal>|sample:<zero-based earlier-sample index>`; group/channel display names and paths are not identity. Trace-check locators remain `<rule id>|<subject>`.
+  5. Per-channel timing-gap detection uses TDMS serialized order and timestamps, and includes only gaps strictly greater than twice the median interval. The locator sample is the earlier endpoint's zero-based sample index. Uniform-waveform data without explicit timestamp samples do not produce timing-gap drafts.
+  6. The fingerprint is the first 16 lowercase hexadecimal characters of SHA-256 over UTF-8 `drs-finding/v1|<run_id>|<kind>|<locator>`. DRS and LBA #205 consume the same exact vectors, including distinct sub-millisecond timing samples, from `test/fixtures/finding-fingerprint-vectors.json`.
+  7. Drafts contain only decision-7 evidence; no marker labels, channel names, trace text, source paths or user names are exposed. `step_id` and `ni_test_id` are included only when a capture marker exactly matches the evidence instant and its label matches the recognized manual-step result form (LBA-REQ-137, LBA #207); otherwise they are omitted. Proposed targets are fixed repository names. The manual `.github/ISSUE_TEMPLATE/drs-finding.yml` form requires a locator.
+  8. Tests use synthetic runs, assert artifact/tree digests are unchanged and confirm that no temporary or adjacent files are written and neither the network nor DIAdem is invoked. Native acceptance remains a separately authorized operator activity and is not inferred from host-free tests.
+- Verification: Test (T-027).
 
 ### DRS-REQ-028: Linux runs without traces
 
