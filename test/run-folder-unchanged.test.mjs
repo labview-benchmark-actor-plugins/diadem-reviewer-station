@@ -11,7 +11,7 @@ import { basename, dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource, lbaZone, realpathOfExisting,
+  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource, isNitracesName, lbaZone, realpathOfExisting,
 } from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -574,6 +574,33 @@ test('T-014.5: a NITraces inbox that is a junction excludes its target, also thr
   if (mustLink(join(later, 'trace-store'), join(later, 'NITraces'))) {
     await refusedRoot(join(later, 'trace-store', 'station'), run, `the trace inbox link ${join(later, 'NITraces')}`, 'a dangling inbox junction');
   }
+});
+
+test('T-014.5: one NITraces name rule, ignoring ASCII letter case, serves the path check and the listing discovery (#109)', () => {
+  for (const name of ['NITraces', 'nitraces', 'NITRACES', 'NiTrAcEs']) assert.equal(isNitracesName(name), true, name);
+  // Not NITraces to NTFS either: look-alike letters (dotless i, long s, dotted capital I) and other names.
+  for (const name of ['NITraces2', 'NI Traces', 'NITrace', 'xNITraces', '', 'n\u0131traces', 'NITRACE\u017f', 'N\u0130Traces']) {
+    assert.equal(isNitracesName(name), false, JSON.stringify(name));
+  }
+});
+
+test('T-014.5: a NITraces inbox link or run traces folder in another letter case is found, also on a case-sensitive filesystem (#109)', async (t) => {
+  const base = tempTree(t, 'inbox-case');
+  const runName = ['run', '00000000-0000-4000-8000-00000000000e'].join('-');
+  const run = join(base, 'elsewhere', runName);
+  mkdirSync(run, { recursive: true });
+  const profile = join(base, 'P');
+  const store = join(profile, 'trace-store');
+  mkdirSync(store, { recursive: true });
+  if (mustLink(store, join(profile, 'nitraces')) && mustLink(store, join(profile, 'Documents', 'alias'))) {
+    const why = `the target of the trace inbox link ${join(profile, 'nitraces')}`;
+    assert.ok((await lbaZone(join(profile, 'Documents', 'alias', 'station')))?.reason.includes(why), 'lbaZone finds the case-varied inbox link');
+    await refusedRoot(join(profile, 'Documents', 'alias', 'station'), run, why, 'an inbox target reached through a case-varied inbox link');
+    assert.equal(await checkStationRoot(join(profile, 'Documents', 'drs-station'), run), join(profile, 'Documents', 'drs-station'), 'beside it is accepted');
+  }
+  const other = join(base, 'captures-elsewhere', ['run', '00000000-0000-4000-8000-00000000000f'].join('-'));
+  mkdirSync(join(other, 'nitraces'), { recursive: true });
+  await refusedRoot(join(other, 'station'), run, `the LBA run folder ${other} (it holds nitraces)`, 'a run-<uuid> folder holding case-varied NITraces');
 });
 
 test('T-014.5: a two-hop dangling NITraces junction is refused before creating its target (#108)', async (t) => {

@@ -220,10 +220,29 @@ export const CAPTURE_MARKERS = Object.freeze(['capture.json', 'ring.json', 'fram
  */
 export const RUN_MARKERS = Object.freeze([...CAPTURE_MARKERS, NITRACES_DIR]);
 
-const isNitracesDir = (dir) => basename(dir).toLowerCase() === NITRACES_DIR.toLowerCase();
+/**
+ * The one rule for a `NITraces` name, for a folder on a path and for an entry found by listing a folder: letter case
+ * ignored, which for this ASCII name is what NTFS does too, and nothing else (#109).
+ */
+export const isNitracesName = (name) => name.toLowerCase() === NITRACES_DIR.toLowerCase();
+
+const isNitracesDir = (dir) => isNitracesName(basename(dir));
+
+/**
+ * The entries of `dir` that isNitracesName accepts, as a case-sensitive filesystem may hold several. A folder that
+ * cannot be listed gives the exact name, which is then checked as before.
+ */
+async function nitracesEntries(dir) {
+  try {
+    return (await readdir(dir)).filter(isNitracesName);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
+    return [NITRACES_DIR];
+  }
+}
 
 async function lbaRunMarker(dir) {
-  const names = RUN_DIRECTORY.test(basename(dir)) ? RUN_MARKERS : CAPTURE_MARKERS;
+  const names = RUN_DIRECTORY.test(basename(dir)) ? [...CAPTURE_MARKERS, ...(await nitracesEntries(dir))] : CAPTURE_MARKERS;
   for (const name of names) {
     try {
       await lstat(join(dir, name));
@@ -235,9 +254,18 @@ async function lbaRunMarker(dir) {
   return null;
 }
 
-/** Where a `NITraces` entry of `dir` that is a link or junction leads, canonical, or null when it is none. */
-async function redirectedInbox(dir) {
-  const entry = join(dir, NITRACES_DIR);
+/** Where each `NITraces` entry of `dir`, in any letter case, that is a link or junction leads, canonical. */
+async function redirectedInboxes(dir) {
+  const inboxes = [];
+  for (const name of await nitracesEntries(dir)) {
+    const inbox = await redirectedInbox(dir, join(dir, name));
+    if (inbox !== null) inboxes.push(inbox);
+  }
+  return inboxes;
+}
+
+/** Where the entry `entry` of `dir`, if it is a link or junction, leads, canonical, or null when it is none. */
+async function redirectedInbox(dir, entry) {
   try {
     if (!(await lstat(entry)).isSymbolicLink()) return null;
     try {
@@ -254,8 +282,15 @@ async function redirectedInbox(dir) {
   }
 }
 
+function insideRedirectedInboxes(path, inboxes) {
+  for (const inbox of inboxes) {
+    const redirected = insideRedirectedInbox(path, inbox);
+    if (redirected !== null) return redirected;
+  }
+  return null;
+}
+
 function insideRedirectedInbox(path, inbox) {
-  if (inbox === null) return null;
   if (inbox.unreadable) return { dir: dirname(inbox.entry), marker: null, reason: `its ${NITRACES_DIR} link cannot be resolved: ${inbox.unreadable}` };
   if (isWithin(path, inbox.target)) return { dir: inbox.target, marker: null, reason: `the target of the trace inbox link ${inbox.entry}` };
   return null;
@@ -274,11 +309,11 @@ export async function enclosingLbaRun(path) {
     if (isNitracesDir(dir)) return { dir, marker: null, reason: "a run's traces or the trace inbox" };
     const marker = await lbaRunMarker(dir);
     if (marker !== null) return { dir, marker, reason: `it holds ${marker}` };
-    const redirected = insideRedirectedInbox(path, await redirectedInbox(dir));
+    const redirected = insideRedirectedInboxes(path, await redirectedInboxes(dir));
     if (redirected !== null) return redirected;
     if (dirname(dir) === dir) break;
   }
-  return process.platform === 'win32' ? insideRedirectedInbox(path, await redirectedInbox(homedir())) : null;
+  return process.platform === 'win32' ? insideRedirectedInboxes(path, await redirectedInboxes(homedir())) : null;
 }
 
 /** `path`, its real path and every prefix visited while resolving it and its ancestors (LBA ADR-0102). */
@@ -303,22 +338,16 @@ export async function lbaZone(path) {
   const inboxes = [];
   for (const candidate of candidates) {
     for (let dir = candidate; ; dir = dirname(dir)) {
-      const inbox = await redirectedInbox(dir);
-      if (inbox !== null) inboxes.push(inbox);
+      inboxes.push(...(await redirectedInboxes(dir)));
       if (dirname(dir) === dir) break;
     }
   }
-  if (process.platform === 'win32') {
-    const inbox = await redirectedInbox(homedir());
-    if (inbox !== null) inboxes.push(inbox);
-  }
+  if (process.platform === 'win32') inboxes.push(...(await redirectedInboxes(homedir())));
   for (const candidate of candidates) {
     const run = await enclosingLbaRun(candidate);
     if (run !== null) return run;
-    for (const inbox of inboxes) {
-      const redirected = insideRedirectedInbox(candidate, inbox);
-      if (redirected !== null) return redirected;
-    }
+    const redirected = insideRedirectedInboxes(candidate, inboxes);
+    if (redirected !== null) return redirected;
   }
   for (const candidate of candidates) {
     const dir = capturesRunAbove(candidate);
