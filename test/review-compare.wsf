@@ -147,5 +147,13 @@ On Error GoTo 0
 If InStr(failed, "Run B's written frame PNG is missing") = 0 Then Call Fail("A missing run B frame was not refused: " & failed)
 If picture.FileName <> "" Then Call Fail("A missing run B frame left a picture shown.")
 WScript.Echo "T-023 E4: run B's picture shows only a frame; captions name both runs' states (no DIAdem)."
+DrsReviewTdms = fso.BuildPath(folder, "run.tdms")
+On Error Resume Next
+Call DrsEditStationMarkers(0, "add --instant-ns=0", "Station marker added.")
+failed = Err.Description
+On Error GoTo 0
+If InStr(failed, "Station markers are not edited while two runs are compared.") = 0 Then _
+  Call Fail("A station marker edit was not refused while two runs are compared: " & failed)
+WScript.Echo "T-023 E4: station marker edits are refused while two runs are compared (no DIAdem)."
   ]]></script>
 </job>

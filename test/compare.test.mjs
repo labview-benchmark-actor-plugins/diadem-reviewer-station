@@ -178,6 +178,7 @@ test('E4: each run shows its last written frame at or before the aligned cursor,
     const output = execFileSync('cscript.exe', ['//nologo', script, '/stdin'], { input: lines.join('\r\n'), encoding: 'utf8' });
     assert.match(output, /T-023 E4: \d+ aligned cursors select the frames alignedFrame selects \(no DIAdem\)/);
     assert.match(output, /T-023 E4: run B's picture shows only a frame; captions name both runs' states \(no DIAdem\)/);
+    assert.match(output, /T-023 E4: station marker edits are refused while two runs are compared \(no DIAdem\)/);
   } finally {
     await rm(parent, { recursive: true, force: true });
   }
