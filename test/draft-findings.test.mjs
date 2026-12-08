@@ -4,11 +4,11 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { appendDrafts, findingFingerprint } from '../src/draft-findings.mjs';
+import { appendDrafts, draftFindings, findingFingerprint } from '../src/draft-findings.mjs';
 import { encodeTdms, unixMsToNs } from '../src/tdms-writer.mjs';
 import { validateSchema, assertSupportedSchema } from '../src/json-schema.mjs';
-import { RUN_SCHEMA, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
-import { ioTraceXmlExport, syntheticVisaCalls } from '../src/synthetic-run.mjs';
+import { convertRun, RUN_SCHEMA, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
+import { ioTraceXmlExport, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { treeDigest, readCalls, runEntry, skipWithoutPowerShell, writeStub } from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -50,6 +50,7 @@ async function fixture(t, {
   runId = RUN_ID,
   captureMarkers = [stepMarker(2000)],
   iotraceOffsetsUs,
+  unsampledChannel = false,
   tdmsRunId = runId,
   markerMismatch = false,
   missingArtifacts = false,
@@ -106,6 +107,7 @@ async function fixture(t, {
           { name: 'Time_s', type: 'float64', values: timesNs.map((time) => Number(time - t0Ns) / 1e9) },
           { name: 'Time', type: 'timestamp', values: timesNs },
           { name: 'Signal', type: 'float64', values: timesNs.map((_, index) => index) },
+          ...(unsampledChannel ? [{ name: 'Never sampled', type: 'float64', values: timesNs.map(() => Number.NaN) }] : []),
         ],
       },
       {
@@ -245,6 +247,18 @@ test('DRS-REQ-027 applies the strict greater-than-two-times-median boundary', { 
   assert.deepEqual(await readCalls(above.stub), []);
 });
 
+test('DRS-REQ-027 skips timing drafts for wholly unsampled numeric channels', async (t) => {
+  const f = await fixture(t, {
+    timesS: [0, 1, 2, 5, 6, 7],
+    unsampledChannel: true,
+  });
+  const result = await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot });
+  assert.equal(result.code, 0, result.message);
+  assert.deepEqual(result.drafts.filter((draft) => draft.kind === 'timing-gap').map((draft) => draft.locator), [
+    'group:0|channel:2|sample:2',
+  ]);
+});
+
 test('DRS-REQ-027 timing locators use serialized group and channel ordinals, not display names', { skip: skipWithoutPowerShell }, async (t) => {
   const f = await fixture(t, { prefixGroup: true });
   const before = await treeDigest(f.parent);
@@ -271,6 +285,37 @@ test('DRS-REQ-027 converts a trace-check fail into one preselected LBA draft', {
   assert.equal(findings[0].verdict, 'fail');
   assert.equal(findings[0].proposed_target, 'svelderrainruiz/labview-benchmark-actor');
   assert.equal(findings[0].preselected, true);
+});
+
+test('DRS-REQ-027 drafts a fresh conversion without a station-marker sidecar', async (t) => {
+  const parent = join(work.dir, 'fresh-conversion');
+  const run = await writeSyntheticRun(parent, {
+    dett: false,
+    gpu: false,
+    markers: [],
+    resources: { atMs: [0, 1, 2, 5, 6, 7], disks: [], counters: [] },
+    visa: false,
+  });
+  const stationRoot = join(parent, 'station');
+  const converted = await convertRun({ runDir: run.runDir, stationRoot });
+  const sidecar = join(converted.stationRunDir, 'markers.station.json');
+  await assert.rejects(readFile(sidecar), { code: 'ENOENT' });
+
+  const result = await draftFindings({ runFolder: run.runDir, stationRoot });
+  assert.equal(result.code, 0, result.message);
+  assert.ok(result.drafts.some((draft) => draft.kind === 'timing-gap'));
+  assert.ok(result.drafts.some((draft) => draft.kind === 'trace-check' && draft.locator === 'no-traces|run'));
+  await assert.rejects(readFile(sidecar), { code: 'ENOENT' });
+});
+
+test('DRS-REQ-027 validates large duplicate marker sets without quadratic matching', async (t) => {
+  const markerSpecs = Array.from({ length: 10_000 }, () => ({ instantMs: 2000, label: 'duplicate marker' }));
+  const f = await fixture(t, { markers: makeMarkers(markerSpecs) });
+  const before = await treeDigest(f.parent);
+  const result = await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot });
+  assert.equal(result.code, 0, result.message);
+  assert.equal(result.drafts.filter((draft) => draft.kind === 'marker').length, markerSpecs.length);
+  assert.equal(await treeDigest(f.parent), before);
 });
 
 test('DRS-REQ-027 attaches exact step evidence to trace findings and preserves uppercase run IDs', { skip: skipWithoutPowerShell }, async (t) => {

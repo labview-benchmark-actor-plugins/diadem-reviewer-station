@@ -111,16 +111,20 @@ function markerRows(tdms) {
 function assertMarkersConsistent(markers, rows, t0Ns) {
   const converted = rows.filter((row) => row.kind === STATION_MARKER_KIND);
   if (converted.length !== markers.length) throw new Error('marker count differs');
-  const unused = new Set(converted.map((_, index) => index));
+  const counts = new Map();
+  const keyOf = (id, label, timeNs) => JSON.stringify([id, label, timeNs.toString()]);
+  for (const row of converted) {
+    const key = keyOf(row.id, row.label, row.timeNs);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   for (const marker of markers) {
     const id = marker.id ?? '';
     const timeNs = t0Ns + BigInt(Math.round(marker.instantMs * 1e6));
-    const index = [...unused].find((candidate) => {
-      const row = converted[candidate];
-      return row.id === id && row.label === marker.label && row.timeNs === timeNs;
-    });
-    if (index === undefined) throw new Error('sidecar marker differs from converted marker');
-    unused.delete(index);
+    const key = keyOf(id, marker.label, timeNs);
+    const count = counts.get(key) ?? 0;
+    if (count === 0) throw new Error('sidecar marker differs from converted marker');
+    if (count === 1) counts.delete(key);
+    else counts.set(key, count - 1);
   }
 }
 
@@ -168,6 +172,7 @@ function timingDrafts({ runId, groups, target, environment, t0Ns, capture }) {
     for (const [channelOrdinal, [channelName, channel]] of [...group.channels.entries()].entries()) {
       if (channelName === 'Time_s' || channelName === 'Time') continue;
       if (channel.values.length < 2) continue;
+      if (channel.values.every((value) => typeof value === 'number' && Number.isNaN(value))) continue;
       for (let sample = 0; sample < intervals.length; sample += 1) {
         const intervalNs = intervals[sample];
         if (intervalNs <= threshold) continue;
@@ -282,8 +287,18 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
   const stationRunDir = join(rootPath, runId);
   const outputDir = await lstat(stationRunDir).catch(() => null);
   if (!outputDir?.isDirectory() || outputDir.isSymbolicLink()
-    || !(await regularFile(join(stationRunDir, RUN_FILE)))
-    || !(await regularFile(join(stationRunDir, 'markers.station.json')))) {
+    || !(await regularFile(join(stationRunDir, RUN_FILE)))) {
+    return { code: 4, message: refusal };
+  }
+  const sidecarPath = join(stationRunDir, 'markers.station.json');
+  let sidecarInfo;
+  try {
+    sidecarInfo = await lstat(sidecarPath);
+  } catch (error) {
+    if (error.code !== 'ENOENT') return { code: 4, message: refusal };
+    sidecarInfo = null;
+  }
+  if (sidecarInfo !== null && (!sidecarInfo.isFile() || sidecarInfo.isSymbolicLink())) {
     return { code: 4, message: refusal };
   }
 
@@ -293,10 +308,14 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
     const tdms = readTdms(await readFile(join(stationRunDir, RUN_FILE)));
     if (tdms.properties.drs_schema !== RUN_SCHEMA || tdms.properties.lba_run !== runId
       || tdms.properties.t0_unix_ms !== capture.startMs) throw new Error('TDMS root metadata differs');
-    const markers = await readStationMarkers(stationRunDir);
-    if (markers === null) throw new Error('station marker sidecar missing');
+    const sidecarMarkers = await readStationMarkers(stationRunDir);
     const rows = markerRows(tdms);
-    assertMarkersConsistent(markers, rows, t0Ns);
+    if (sidecarMarkers === null) {
+      if (rows.some((row) => row.kind === STATION_MARKER_KIND)) throw new Error('station marker sidecar missing');
+    } else {
+      assertMarkersConsistent(sidecarMarkers, rows, t0Ns);
+    }
+    const markers = sidecarMarkers ?? [];
     const groups = validateTimedGroups(tdms, t0Ns);
     const target = safeRunTarget(capture, meta);
     const environment = safeEnvironment(capture, meta);
