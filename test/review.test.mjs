@@ -46,6 +46,7 @@ test('the host-free fixture has images and trace labels for the T-015 selection 
       });
       assert.match(output, /all 5 operator positions match/);
       assert.match(output, /100,000-packet gap uses \d+ time reads and 1 indexed read/);
+      assert.match(output, /the caption names each curve not sampled at 7 cursors, in E5's words/);
     }
   } finally {
     await rm(parent, { recursive: true, force: true });

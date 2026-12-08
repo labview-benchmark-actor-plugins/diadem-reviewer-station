@@ -25,12 +25,12 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
 
 | # | LBA's correlator does | The station does |
 | --- | --- | --- |
-| P1 | Charts the CPU, RAM and disk curves; per-disk write and read MB/s; and per GPU the utilization, dedicated memory out of the total, power and temperature. It says "not reported by this GPU" or "not sampled" where a value is missing (lines 3-6, 102-188; LBA-REQ-113). | Shows the same curves in areas 1 to 3 of ADR-0006, each in its own unit. A missing value is a gap, and the frame's text box names each curve that is not reported or not sampled. |
+| P1 | Charts the CPU, RAM and disk curves; per-disk write and read MB/s; and per GPU the utilization, dedicated memory out of the total, power and temperature. It says "not reported by this GPU" or "not sampled" where a value is missing (lines 3-6, 102-188; LBA-REQ-113). | Shows the same curves in areas 1 to 3 of ADR-0006, each in its own unit. A missing value is a gap, and the frame's text box names each curve that is not reported or not sampled, with E5's reason (#91). run.tdms keeps a value a GPU did not report as no value, so both read "not sampled". |
 | P2 | Has a red line that is dragged, or stepped with the arrow keys, Home and End (lines 575-593). | Uses the crosshair cursor. User commands step it to the previous or next written frame, to the first and to the last. |
 | P3 | Shows the captured picture at the line (lines 260-270). | Shows the latest written frame at or before the cursor (DRS-REQ-015). |
 | P4 | Adds a marker at the line with a label, lists the markers, steps through them with `[` and `]`, and removes one with Undo (lines 286-593; LBA-REQ-114, LBA-REQ-115). | Shows LBA's markers in area 6 and the channel table, and steps to the previous or next marker. It adds a station marker at the cursor, with a label of at most 80 characters, and removes it (ADR-0008). The run folder stays unchanged (DRS-REQ-014). |
 | P5 | Gives a marker its own frame, admitted within 200 ms (line 221; `src/captureMarkers.ts:16`). | Shows, in the text box beside the causal frame, the nearest frame and its distance (ADR-0007, decision 3). |
-| P6 | Opens on a chosen frame, such as the peak-write frame at STOP (`labview-benchmark-actor@3101cbb:src/extension.ts:1855-1865,1938-1950`). | Takes an optional start instant or marker id in the entry command, which puts the cursor there. |
+| P6 | Opens on a chosen frame, such as the peak-write frame at STOP (`labview-benchmark-actor@3101cbb:src/extension.ts:1855-1865,1938-1950`). | Delivered through the E7 `open` command, which takes a start instant or marker id and puts the cursor there (#55); the entry command takes neither. |
 | P7 | Exports a clip between two markers (`labview-benchmark-actor@3101cbb:src/captureClip.ts:185-271,320-374`; LBA-REQ-105). | Makes a REPORT with one page per written frame between two markers, saved under the station's run folder. |
 
 2. **Extensions.** The layout also offers:

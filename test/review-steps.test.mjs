@@ -399,7 +399,7 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   for (const [name, value] of Object.entries(file.properties)) {
     if (typeof value === 'string' || typeof value === 'number') lines.push(['P', hex(name), token(value)]);
   }
-  for (const group of ['Frames', 'DettEvents', 'VisaCalls', 'Markers']) {
+  for (const group of ['Frames', 'DettEvents', 'VisaCalls', 'Markers', 'Resources', 'Gpu']) {
     const { properties, channels } = file.groups.get(group);
     for (const [name, value] of Object.entries(properties)) if (typeof value === 'number') lines.push(['G', group, name, token(value)]);
     for (const [name, channel] of channels) if (channel.type !== 'timestamp') lines.push(['C', group, name, ...channel.values.map(token)]);
@@ -757,6 +757,7 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
   const times = column('Frames', 'Time_s');
   const writtenRows = column('Frames', 'Written').flatMap((w, i) => w === 1 && column('Frames', 'ShownRow')[i] === i + 1 ? [i + 1] : []);
   let nearestLines = 0;
+  const missingKinds = new Set();
   function checkCaption(caption, { instantS: x, state }, where) {
     const shown = state.ShownRow;
     if (!shown) {
@@ -778,6 +779,13 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
       assert.equal(caption.includes('\r\nFirst call: '), E1.visa.length > 0, where);
       if (E1.visa.length) assert.ok(caption.includes(`\r\nFirst call: ${E1.visa[0].call}`), where);
     }
+    // P1 (#91): each curve the stub reports not sampled, named once in E5's words, in the stub's order.
+    const missing = state.curves.filter((c) => c.availability === 'not-sampled').map((c) => `${c.group}/${c.channel} (${
+      c.sampleInstantS === null ? 'before the first sample'
+        : x > column(c.group, 'Time_s').at(-1) ? `after the last sample at ${c.sampleInstantS} s`
+          : `no value at ${c.sampleInstantS} s`})`);
+    for (const line of missing) missingKinds.add(line.replace(/^.* \((before|after|no) .*$/, '$1'));
+    assert.equal(/\r\nNot sampled at this cursor: ([^\r]*)/.exec(caption)?.[1] ?? null, missing.length ? missing.join('; ') : null, where);
     // P5: the written frame nearest the cursor, when neither the shown frame nor the nearest packet is it.
     const before = writtenRows.filter((row) => times[row - 1] <= x).at(-1) ?? 0;
     const after = writtenRows.find((row) => times[row - 1] > x) ?? 0;
@@ -834,6 +842,8 @@ test('T-023 P2, P4, P5, E1, E2, E3: the review steps, caption, timing sheet and 
     if (op.state) checkCaption(shown, op, where);
   }
   assert.ok(nearestLines >= 2, 'the fixture exercises the nearest written frame line');
+  // A curve with no value inside its samples is test/review-cursor.wsf's case; this fixture has none.
+  assert.deepEqual([...missingKinds].sort(), ['after', 'before'], 'the fixture names curves before and after their samples');
 
   assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => [m.label, m.instantMs]),
     [[readableLabel, 200], ['tied', 200], [addedLabel, 250]]);

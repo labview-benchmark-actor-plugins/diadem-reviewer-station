@@ -648,13 +648,13 @@ End Function
 ' Every resource and GPU curve (CURVE_CHANNELS in src/uniform.mjs): its last sample at or before the instant, or why
 ' it has none there.
 Sub DrsReportCurves(lines, x)
-  Dim groupName, pattern, group, times, at, channel, value, unit, n, i
+  Dim groupName, pattern, group, times, at, channel, value, unit, n, i, why
   Call DrsReportAdd(lines, "Curves at this instant:")
   n = 0
   Set pattern = New RegExp
   For Each groupName In Array("Resources", "Gpu")
     If Data.Root.ChannelGroups.Exists(groupName) Then
-      If groupName = "Resources" Then pattern.Pattern = "^(CpuPct|RamMb|DiskPct|Disk\d+(Write|Read)MBs)$" Else pattern.Pattern = "^Gpu\d+"
+      pattern.Pattern = DrsCurvePattern(groupName)
       Set group = Data.Root.ChannelGroups(groupName)
       Set times = group.Channels("Time_s")
       at = DrsUpperBound(times, x, True)
@@ -664,17 +664,11 @@ Sub DrsReportCurves(lines, x)
           n = n + 1
           unit = "" & channel.UnitSymbol
           If Len(unit) > 0 Then unit = " " & unit
-          If at = 0 Then
-            value = "not sampled (before the first sample)"
-          ElseIf x > times.Values(times.Size) Then
-            value = "not sampled (after the last sample at " & times.Values(times.Size) & " s)"
+          value = DrsCurveAt(times, at, channel, x, why)
+          If Len(why) > 0 Then
+            value = "not sampled (" & why & ")"
           Else
-            value = channel.Values(at)
-            If DrsIsValue(value) Then
-              value = Round(value, 6) & unit & " (sample at " & times.Values(at) & " s)"
-            Else
-              value = "not sampled (no value at " & times.Values(at) & " s)"
-            End If
+            value = Round(value, 6) & unit & " (sample at " & times.Values(at) & " s)"
           End If
           Call DrsReportAdd(lines, "  " & groupName & "/" & channel.Name & ": " & value)
         End If
