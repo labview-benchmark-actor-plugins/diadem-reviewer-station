@@ -204,7 +204,7 @@ function traceSubject(finding, check) {
   return 'run';
 }
 
-function traceEvidence(finding, check, t0Ns) {
+function traceEvidence(finding, check, t0Ns, capture) {
   const summary = finding.id.startsWith('dett') ? check.dett
     : finding.id.startsWith('iotrace') ? check.ioTrace : null;
   if (!summary) return [];
@@ -216,10 +216,11 @@ function traceEvidence(finding, check, t0Ns) {
     relative_time_s: relative,
     absolute_time: unixNsToIso(instantNs),
     duration_s: 0,
+    ...stepEvidence(capture, instantNs, t0Ns),
   }];
 }
 
-function traceDrafts({ runId, check, target, environment, t0Ns }) {
+function traceDrafts({ runId, check, target, environment, t0Ns, capture }) {
   if (check.verdict === 'pass') return [];
   return check.findings
     .filter((finding) => finding.level === 'fail' || finding.level === 'warn')
@@ -236,7 +237,7 @@ function traceDrafts({ runId, check, target, environment, t0Ns }) {
         body: `Trace-check rule \`${finding.id}\` reported \`${verdict}\`.`,
         target: LBA_TARGET,
         preselected: true,
-        evidence: traceEvidence(finding, check, t0Ns),
+        evidence: traceEvidence(finding, check, t0Ns, capture),
         environment,
         verdict,
       });
@@ -326,7 +327,7 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
 
     appendDrafts(drafts, timingDrafts({ runId, groups, target, environment, t0Ns, capture }));
     const check = await checkTraces({ runDir: runPath, expectUtcOffset: expectedOffset });
-    appendDrafts(drafts, traceDrafts({ runId, check, target, environment, t0Ns }));
+    appendDrafts(drafts, traceDrafts({ runId, check, target, environment, t0Ns, capture }));
     return { code: 0, drafts };
   } catch {
     return { code: 4, message: refusal };

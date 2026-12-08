@@ -8,6 +8,7 @@ import { appendDrafts, findingFingerprint } from '../src/draft-findings.mjs';
 import { encodeTdms, unixMsToNs } from '../src/tdms-writer.mjs';
 import { validateSchema, assertSupportedSchema } from '../src/json-schema.mjs';
 import { RUN_SCHEMA, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
+import { ioTraceXmlExport, syntheticVisaCalls } from '../src/synthetic-run.mjs';
 import { treeDigest, readCalls, runEntry, skipWithoutPowerShell, writeStub } from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -46,16 +47,19 @@ async function fixture(t, {
   subject = 'IE',
   plane = 'WIN',
   expectedOffset,
-  tdmsRunId = RUN_ID,
+  runId = RUN_ID,
+  captureMarkers = [stepMarker(2000)],
+  iotraceOffsetsUs,
+  tdmsRunId = runId,
   markerMismatch = false,
   missingArtifacts = false,
   maliciousMetadata = false,
   prefixGroup = false,
 } = {}) {
   const parent = join(work.dir, `UserNameSentinel-${Math.random().toString(16).slice(2)}`);
-  const runDir = join(parent, 'captures', RUN_ID);
+  const runDir = join(parent, 'captures', runId);
   const stationRoot = join(parent, 'station');
-  const stationRunDir = join(stationRoot, RUN_ID);
+  const stationRunDir = join(stationRoot, runId);
   await mkdir(join(runDir, 'NITraces'), { recursive: true });
   await mkdir(stationRunDir, { recursive: true });
   const meta = {
@@ -71,10 +75,14 @@ async function fixture(t, {
     startMs: START_MS,
     durationMs: 10,
     plane,
-    markers: [stepMarker(2000)],
+    markers: captureMarkers,
     meta,
   };
   await writeFile(join(runDir, 'capture.json'), `${JSON.stringify(capture)}\n`);
+  if (iotraceOffsetsUs !== undefined) {
+    const calls = syntheticVisaCalls(BigInt(START_MS) * 1000n, { offsetsUs: iotraceOffsetsUs });
+    await writeFile(join(runDir, 'NITraces', 'invented-capture.xml'), ioTraceXmlExport(calls, { offsetMinutes: 60 }));
+  }
   const convertedMarkers = markerMismatch
     ? markers.map((marker, index) => index === 1 ? { ...marker, label: 'changed after conversion' } : marker)
     : markers;
@@ -263,6 +271,32 @@ test('DRS-REQ-027 converts a trace-check fail into one preselected LBA draft', {
   assert.equal(findings[0].verdict, 'fail');
   assert.equal(findings[0].proposed_target, 'svelderrainruiz/labview-benchmark-actor');
   assert.equal(findings[0].preselected, true);
+});
+
+test('DRS-REQ-027 attaches exact step evidence to trace findings and preserves uppercase run IDs', { skip: skipWithoutPowerShell }, async (t) => {
+  const uppercaseRunId = 'run-AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+  const matching = await fixture(t, {
+    runId: uppercaseRunId, expectedOffset: 0, iotraceOffsetsUs: [2_000_000n],
+  });
+  const matchingDrafts = parsedSuccess(await invoke(matching, ['-ExpectUtcOffset', '-05:00']));
+  const matchingTrace = matchingDrafts.find((draft) => draft.locator === 'iotrace-no-overlap|iotrace');
+  assert.ok(matchingTrace, JSON.stringify(matchingDrafts.map(({ locator }) => locator)));
+  assert.equal(matchingTrace.run_id, uppercaseRunId);
+  assert.equal(matchingTrace.evidence[0].step_id, 'ie/1692477/2/3');
+  assert.equal(matchingTrace.evidence[0].ni_test_id, '1692477');
+  assert.equal(matchingTrace.fingerprint, findingFingerprint(uppercaseRunId, 'trace-check', matchingTrace.locator));
+  assert.notEqual(matchingTrace.fingerprint, findingFingerprint(uppercaseRunId.toLowerCase(), 'trace-check', matchingTrace.locator));
+
+  const unmatched = await fixture(t, {
+    expectedOffset: 0,
+    captureMarkers: [stepMarker(2001)],
+    iotraceOffsetsUs: [2_000_000n],
+  });
+  const unmatchedDrafts = parsedSuccess(await invoke(unmatched, ['-ExpectUtcOffset', '-05:00']));
+  const unmatchedTrace = unmatchedDrafts.find((draft) => draft.locator === 'iotrace-no-overlap|iotrace');
+  assert.ok(unmatchedTrace, JSON.stringify(unmatchedDrafts.map(({ locator }) => locator)));
+  assert.equal(unmatchedTrace.evidence[0].step_id, undefined);
+  assert.equal(unmatchedTrace.evidence[0].ni_test_id, undefined);
 });
 
 test('DRS-REQ-027 refuses unconverted, stale and marker-inconsistent artifacts without exposing paths', { skip: skipWithoutPowerShell }, async (t) => {

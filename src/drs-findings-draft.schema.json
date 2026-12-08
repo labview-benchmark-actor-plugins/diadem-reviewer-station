@@ -18,7 +18,7 @@
   ],
   "properties": {
     "schema": { "const": "drs-findings-draft@1" },
-    "run_id": { "type": "string", "pattern": "^run-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
+    "run_id": { "type": "string", "pattern": "^[Rr][Uu][Nn]-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$" },
     "kind": { "enum": ["marker", "timing-gap", "trace-check"] },
     "verdict": { "enum": ["fail", "warn"] },
     "title": { "type": "string", "minLength": 1, "maxLength": 200 },
