@@ -1249,4 +1249,15 @@ test('T-023 P4: --result through a junction into the target of a NITraces juncti
   await symlink(outside, join(plain, 'exit'), kind);
   const control = await resultTarget([`--result=${join(profile, 'Documents', 'plainalias', 'exit', 'result.txt')}`]);
   assert.equal(control.reason, undefined, JSON.stringify(control));
+
+  const historicalInbox = join(base, 'historical', 'NITraces');
+  const historicalOutside = join(base, 'historical-outside');
+  await mkdir(historicalInbox, { recursive: true });
+  await mkdir(historicalOutside);
+  await symlink(historicalOutside, join(historicalInbox, 'outbound'), kind);
+  await symlink(join(historicalInbox, 'outbound'), join(base, 'historical-alias'), kind);
+  const throughHiddenInbox = await resultTarget([`--result=${join(base, 'historical-alias', 'result.txt')}`]);
+  assert.equal(throughHiddenInbox.reason, 'lba-run', JSON.stringify(throughHiddenInbox));
+  const historicalControl = await resultTarget([`--result=${join(historicalOutside, 'result.txt')}`]);
+  assert.equal(historicalControl.reason, undefined, JSON.stringify(historicalControl));
 });

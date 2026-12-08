@@ -32,10 +32,6 @@ Const DrsReportMinFont = 1
 Const DrsReportCaptureMarkers = "capture.json|ring.json|frames.jsonl|resources.jsonl|gpu.jsonl|gpu.json"
 Const DrsReportNitraces = "NITraces"
 Const DrsReportRunDirectory = "^run-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-' node -e: paths are UTF-16 hex arguments because WScript.Shell.Run expands %VAR% inside quoted arguments. Exit 3 when
-' argv[2] is the canonical target of argv[1], or inside it. Components are resolved in filesystem order (including
-' dangling link chains and `..` after a link); a missing non-link is harmless.
-Const DrsReportInsideLink = "const f=require('fs'),p=require('path'),u=s=>{let r='';for(let i=0;i<s.length;i+=4)r+=String.fromCharCode(parseInt(s.slice(i,i+4),16));return r};const c=s=>{let a=p.isAbsolute(s)?s:p.resolve(s),h=p.parse(a).root,q=a.slice(h.length).split(/[\\/]+/).filter(Boolean),n=0;while(q.length){const z=q.shift();if(z==='.')continue;if(z==='..'){h=p.dirname(h);continue}const v=p.join(h,z);let l;try{h=f.realpathSync.native(v);continue}catch(e){if(e.code!=='ENOENT'&&e.code!=='ENOTDIR')throw e}try{l=f.lstatSync(v)}catch(e){if(e.code!=='ENOENT'&&e.code!=='ENOTDIR')throw e;h=v;continue}if(!l.isSymbolicLink()){h=v;continue}if(++n>40)throw Error('symbolic link cycle');const t=f.readlinkSync(v);if(p.isAbsolute(t)){h=p.parse(t).root;q=t.slice(h.length).split(/[\\/]+/).filter(Boolean).concat(q)}else q=t.split(/[\\/]+/).filter(Boolean).concat(q)}return h};const j=u(process.argv[1]),x=u(process.argv[2]);let l;try{l=f.lstatSync(j)}catch(e){if(e.code==='ENOENT'||e.code==='ENOTDIR')process.exit(0);throw e}if(!l.isSymbolicLink())process.exit(0);const g=c(j),r=p.relative(g.toLowerCase(),c(x).toLowerCase());process.exit(r===''||(r!=='..'&&!r.startsWith('..'+p.sep)&&!p.isAbsolute(r))?3:0)"
 Const DrsReportSheet = "DRS Report"
 
 Sub DrsReportRefuse(code, message)
@@ -322,7 +318,7 @@ Function DrsReportFolder(fso, runFolder)
 End Function
 
 Sub DrsReportCheckTarget(fso, path, runFolder)
-  Dim parts, i, folder, name, why, markers, runName, longName, profile
+  Dim parts, i, folder, name, why, markers, runName, longName
   Set runName = New RegExp
   runName.Pattern = DrsReportRunDirectory
   runName.IgnoreCase = True
@@ -358,12 +354,10 @@ Sub DrsReportCheckTarget(fso, path, runFolder)
       Next
       If Len(why) > 0 Then Call DrsReportRefuse("report-target", "DRS will not write the report under " & folder & ": it " & _
         why & " (DRS-REQ-014). Nothing was saved.")
-      Call DrsReportCheckInboxLink(fso, path, fso.BuildPath(folder, DrsReportNitraces))
     End If
     folder = fso.GetParentFolderName(folder)
   Loop
-  profile = CreateObject("WScript.Shell").Environment("Process")("USERPROFILE")
-  If Len(profile) > 0 Then Call DrsReportCheckInboxLink(fso, path, fso.BuildPath(profile, DrsReportNitraces))
+  Call DrsReportCheckPathBoundary(fso, path)
 End Sub
 
 ' The folder's long name, or Empty when it cannot be read: a path may name a folder by its 8.3 short name, such as
@@ -384,22 +378,19 @@ Function DrsReportLongName(fso, folder)
   Err.Clear
 End Function
 
-' A NITraces entry that is a link or junction excludes its canonical target, as checkStationRoot in src/convert.mjs
-' does (LBA ADR-0102): for the inbox in each folder above the report and for the capture account's inbox
-' %USERPROFILE%\NITraces. FileSystemObject cannot read where a junction leads, so Node.js, which the station needs to
-' open a review, resolves both paths: exit 0 outside the target, 3 inside it, anything else refused.
-Sub DrsReportCheckInboxLink(fso, path, inbox)
-  Dim code, cause
+' Resolve the report path and its ancestors once per validation; the helper checks each LBA boundary and redirected
+' NITraces target, including intermediate prefixes of expanded link targets.
+Sub DrsReportCheckPathBoundary(fso, path)
+  Dim code, cause, script
   cause = Empty
   On Error Resume Next
-  code = DrsRunNode("""node"" -e """ & DrsReportInsideLink & """ " & DrsHex(inbox) & " " & DrsHex(path))
+  script = fso.BuildPath(DrsReviewTools, "check-report-target.mjs")
+  code = DrsRunNode("""node"" " & DrsArg(script) & " " & DrsHex(path))
   If Err.Number <> 0 Then cause = "Node.js could not be started: " & DrsClause(Err.Description)
   On Error GoTo 0
   Err.Clear
-  If IsEmpty(cause) And code = 3 Then cause = "it is inside the target of the trace inbox link " & inbox & _
-    ", where LBA collects traces"
-  If IsEmpty(cause) And code <> 0 Then cause = "DRS could not resolve where the trace inbox link " & inbox & _
-    " leads (exit code " & code & ")"
+  If IsEmpty(cause) And code = 3 Then cause = "it traverses an LBA-owned folder or the target of a NITraces inbox link"
+  If IsEmpty(cause) And code <> 0 Then cause = "DRS could not check the report path (exit code " & code & ")"
   If Not IsEmpty(cause) Then Call DrsReportRefuse("report-target", "DRS will not write the report under " & path & ": " & _
     cause & " (DRS-REQ-014). Nothing was saved.")
 End Sub

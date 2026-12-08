@@ -273,6 +273,7 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 For Each source In Array("review.vbs", "report.vbs")
   ExecuteGlobal fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\" & source), 1).ReadAll
 Next
+Call DrsReviewSetTools(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\tools"))
 
 Sub Note(entry)
   If Len(testLog) > 0 Then testLog = testLog & ";"

@@ -73,6 +73,21 @@ test('a symlinked component is resolved before .. and inbox targets are refused 
   assert.deepEqual(await readdir(store), [], 'refusal precedes station-root and target creation');
 });
 
+test('a station root is refused when a symlink target traverses NITraces before resolving outside it', async (t) => {
+  const parent = nextDir();
+  const run = await writeSyntheticRun(parent);
+  const inbox = join(parent, 'historical', 'NITraces');
+  const outside = join(parent, 'outside');
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  await mkdir(inbox, { recursive: true });
+  await mkdir(outside);
+  await symlink(outside, join(inbox, 'outbound'), kind);
+  await symlink(join(inbox, 'outbound'), join(parent, 'alias'), kind);
+
+  await refusal(convert({ run, station: join(parent, 'alias', 'station') }), 'root-in-run');
+  assert.deepEqual(await readdir(outside), [], 'refusal precedes station-root creation');
+});
+
 async function checkTraces(options) {
   const before = await treeDigest(options.runDir);
   try {

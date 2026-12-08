@@ -97,19 +97,59 @@ export function injectedVisaSource(calls, file = 'injected') {
   return async () => (calls ? { calls, file } : null);
 }
 
-export async function realpathOfExisting(path) {
+async function resolveExistingPath(path, prefixes) {
   const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
   let head = parse(absolute).root;
   const parts = absolute.slice(head.length).split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean);
   let traversedLinks = 0;
+  prefixes?.add(head);
   while (parts.length > 0) {
     const part = parts.shift();
     if (part === '.' || part === '') continue;
     if (part === '..') {
       head = dirname(head);
+      prefixes?.add(head);
       continue;
     }
     const next = join(head, part);
+    if (prefixes) {
+      // Expand links manually so realpath cannot erase a protected intermediate target prefix.
+      prefixes.add(next);
+      let info;
+      try {
+        info = await lstat(next);
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        head = next;
+        prefixes.add(head);
+        continue;
+      }
+      if (!info.isSymbolicLink()) {
+        try {
+          head = await realpath(next);
+        } catch (error) {
+          if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+          head = next;
+        }
+        prefixes.add(head);
+        continue;
+      }
+      traversedLinks += 1;
+      if (traversedLinks > 40) {
+        const cycle = new Error(`symbolic link cycle at ${next}`);
+        cycle.code = 'ELOOP';
+        throw cycle;
+      }
+      const target = await readlink(next);
+      if (isAbsolute(target)) {
+        head = parse(target).root;
+        prefixes.add(head);
+        parts.unshift(...target.slice(head.length).split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean));
+      } else {
+        parts.unshift(...target.split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean));
+      }
+      continue;
+    }
     try {
       head = await realpath(next);
       continue;
@@ -143,6 +183,10 @@ export async function realpathOfExisting(path) {
     }
   }
   return head;
+}
+
+export async function realpathOfExisting(path) {
+  return resolveExistingPath(path);
 }
 
 /** True when `path` has a `captures/run-*` folder on it (ADR-0002), where LBA keeps its runs. */
@@ -228,11 +272,12 @@ export async function enclosingLbaRun(path) {
   return process.platform === 'win32' ? insideRedirectedInbox(path, await redirectedInbox(homedir())) : null;
 }
 
-/** `path`, its real path and the real path of every folder above it (LBA ADR-0102: every canonicalized prefix). */
+/** `path`, its real path and every prefix visited while resolving it and its ancestors (LBA ADR-0102). */
 export async function canonicalCandidates(path) {
-  const candidates = new Set([path, await realpathOfExisting(path)]);
+  const candidates = new Set([path]);
+  candidates.add(await resolveExistingPath(path, candidates));
   for (let dir = dirname(path); ; dir = dirname(dir)) {
-    candidates.add(await realpathOfExisting(dir));
+    candidates.add(await resolveExistingPath(dir, candidates));
     if (dirname(dir) === dir) break;
   }
   return [...candidates];

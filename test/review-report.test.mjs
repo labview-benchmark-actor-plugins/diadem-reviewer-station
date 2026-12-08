@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { StubDriver } from '../src/agent-stub.mjs';
@@ -563,8 +563,8 @@ test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-RE
     [beside, null],
     [inInbox, `${join(profile, 'NITraces')}: it is a NITraces folder, a run's traces or the trace inbox`],
     [inTracesOnly, `${tracesOnly}: it holds NITraces, so it is an LBA run folder`],
-    [inRedirected, `it is inside the target of the trace inbox link ${join(redirected, 'NITraces')}`],
-    [inAccountTarget, `it is inside the target of the trace inbox link ${join(account, 'NITraces')}`],
+    [inRedirected, 'the target of a NITraces inbox link'],
+    [inAccountTarget, 'the target of a NITraces inbox link'],
   ];
   if (shortTracesOnly !== tracesOnly) {
     places.push([join(shortTracesOnly, 'station', runName, RUN_FILE), `${shortTracesOnly}: it holds NITraces, so it is an LBA run folder`]);
@@ -592,8 +592,19 @@ test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-RE
     { ...process.env, USERPROFILE: account })[0];
   assert.equal(chainedResult.status, 'error');
   assert.match(chainedResult.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
-  assert.ok(chainedResult.value.includes(`the target of the trace inbox link ${join(chainedRoot, 'NITraces')}`), chainedResult.value);
+  assert.ok(chainedResult.value.includes('the target of a NITraces inbox link'), chainedResult.value);
   assert.deepEqual(await readdir(chainedStationRun), [], 'a dangling inbox-link chain is refused before reports is created');
+
+  const nodeBin = join(parent, 'node-bin');
+  const nodeCalls = join(parent, 'node-calls.txt');
+  await mkdir(nodeBin);
+  await writeFile(join(nodeBin, 'node.cmd'),
+    `@echo off\r\n>>"${nodeCalls}" echo call\r\n"${process.execPath}" %*\r\nexit /b %errorlevel%\r\n`);
+  const counted = runScript([...load, ['REVIEW', hex(inAccountTarget)], ['X', 'cursor']],
+    { ...process.env, PATH: `${nodeBin}${delimiter}${process.env.PATH}`, USERPROFILE: account });
+  assert.equal(counted[0].status, 'error');
+  assert.equal((await readFile(nodeCalls, 'utf8')).trim().split(/\r?\n/).length, 1,
+    'one Node process checks all report-path boundaries per validation');
 
   const literalResult = runScript([...load, ['REVIEW', hex(inLiteralTarget)], ['X', 'cursor']],
     { ...process.env, USERPROFILE: literalAccount, USERNAME: 'expanded' })[0];
