@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import test from 'node:test';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import {
@@ -104,6 +104,23 @@ const CASES = [
   ['a relative run folder', { args: (f) => ['-RunFolder', 'captures', '-StationRoot', f.stationRoot], code: 2, line: /absolute paths/ }],
   ['a run folder that does not exist', { args: (f) => ['-RunFolder', join(f.parent, 'absent'), '-StationRoot', f.stationRoot], code: 2, line: /is not a folder\. Select a finished LBA run folder/ }],
   ['a UNC run folder', { args: (f) => ['-RunFolder', '\\\\server\\share\\run', '-StationRoot', f.stationRoot], code: 2, line: /^The run folder \\\\server\\share\\run is not on a local drive\. Give -RunFolder as a drive-letter path/ }],
+  ['an anchor without -CompareRunFolder', { args: (f) => [...reviewArgs(f), '-AnchorMarker', 'm-1234-1'], code: 2, line: /^-AnchorRunClose and -AnchorMarker choose the anchor of -CompareRunFolder\./ }],
+  ['a run compared with itself', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', f.runDir], code: 2, line: /^-CompareRunFolder is the same folder as -RunFolder, directly or through a junction or link\. Give a second, different finished LBA run folder; nothing was written and DIAdem was not contacted\.$/ }],
+  // E4 checks both runs before converting either, so none of these writes run A.
+  ['a run compared with a junction to it', {
+    skip: process.platform === 'win32' ? false : 'a directory junction exists only on Windows',
+    setup: async (f) => { f.runB = join(f.parent, 'links', `run-${randomUUID()}`); await mkdir(join(f.parent, 'links')); await symlink(f.runDir, f.runB, 'junction'); },
+    args: (f) => [...reviewArgs(f), '-CompareRunFolder', f.runB], code: 2, line: /^-CompareRunFolder is the same folder as -RunFolder, directly or through a junction or link\./,
+  }],
+  ['two runs of the same folder name', {
+    setup: async (f) => { f.runB = join(f.parent, 'other', basename(f.runDir)); await cp(f.runDir, f.runB, { recursive: true }); },
+    args: (f) => [...reviewArgs(f), '-CompareRunFolder', f.runB], code: 2, line: /^Both run folders are named run-[0-9a-f-]+, so they would share one station copy\. Give -CompareRunFolder as a run with a different folder name; nothing was written and DIAdem was not contacted\.$/,
+  }],
+  ['a run B that does not exist', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', join(f.parent, 'captures', `run-${randomUUID()}`)], code: 2, line: /^The run folder .* is not a folder\. Select a finished LBA run folder; nothing was written\.$/ }],
+  ['a relative run B', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', 'captures'], code: 2, line: /^Give -CompareRunFolder and -StationRoot as absolute paths\. Nothing was written and DIAdem was not contacted\.$/ }],
+  ['two anchors', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', join(f.parent, 'b'), '-AnchorMarker', 'x', '-AnchorRunClose', '1'], code: 2, line: /^Choose one anchor: give either a marker or a run-close event as the anchor, not both\. Nothing was written/ }],
+  ['a run-close anchor that is not a whole number', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', join(f.parent, 'b'), '-AnchorRunClose', '0'], code: 2, line: /^Choose one anchor: give the run-close event as a whole number from 1 to 1000000\./ }],
+  ['a comparison on the developer route', { args: (f) => ['-Tdms', join(f.parent, 'run.tdms'), '-CompareRunFolder', f.runDir], code: 2, line: /^-Tdms and -UseOpenDIAdem cannot be combined with -RunFolder, -StationRoot or -CompareRunFolder\./ }],
   ['a device-path run folder', { args: (f) => ['-RunFolder', `\\\\?\\${f.runDir}`, '-StationRoot', f.stationRoot], code: 2, line: /^The run folder \\\\\?\\.* is not on a local drive\./ }],
   // 3: a refused station root, before anything is written.
   ['a station root inside the run folder', { args: (f) => ['-RunFolder', f.runDir, '-StationRoot', join(f.runDir, 'station')], code: 3, line: /^Station root refused: .*Choose a station root outside every LBA run folder; nothing was written\.$/ }],
@@ -116,6 +133,11 @@ const CASES = [
   ['a folder that is not an LBA run', {
     setup: async (f) => { f.runDir = join(f.parent, 'captures', 'not-a-run'); await mkdir(f.runDir); },
     written: true, code: 4, line: /^The run was not converted: .*not an LBA run folder.*DIAdem was not contacted\.$/,
+  }],
+  ['runs without the anchor (E4)', {
+    setup: async (f) => { f.runB = (await writeSyntheticRun(join(f.parent, 'captures'))).runDir; },
+    args: (f) => [...reviewArgs(f), '-CompareRunFolder', f.runB],
+    written: true, code: 4, line: /^The runs cannot be compared: run A has no DETT trace, so it has no DETT run-close event \(type 26\)\. Choose an anchor both runs hold; DIAdem was not contacted\.$/,
   }],
   ['a run whose capture.json is not JSON', {
     setup: async (f) => {
@@ -154,13 +176,13 @@ const CASES = [
   ['automation that does not start', { stub: { scenario: 'create-threw' }, written: true, code: 8, line: /^DIAdem automation did not start: Stub automation did not start\./, calls: ['registered', 'instances', 'create held'] }],
   // 1: the station cannot run.
   ['Node.js not on PATH', { node: false, code: 1, line: /^Node\.js is not on PATH\. Install Node\.js 24 or later and retry\.$/ }],
-  ...['diadem/launch.vbs', 'diadem/review.vbs', 'tools/diadem-registration.ps1'].map((missing) => [`a station without ${missing}`, {
+  ...['diadem/launch.vbs', 'diadem/review.vbs', 'diadem/report.vbs', 'diadem/compare.vbs', 'tools/diadem-registration.ps1'].map((missing) => [`a station without ${missing}`, {
     missing, code: 1, line: new RegExp(`^The station is incomplete: ${missing.replaceAll('.', '\\.')} is missing\\. Reinstall the pinned station release\\.$`),
   }]),
 ];
 
 test('T-018: each refusal exits with its code and one line, and leaves the run folder unchanged', { skip, concurrency: 4 }, async (t) => {
-  await Promise.all(CASES.map(([name, options]) => t.test(name, (st) => refusal(st, options))));
+  await Promise.all(CASES.map(([name, options]) => t.test(name, { skip: options.skip ?? false }, (st) => refusal(st, options))));
 });
 
 test('T-019: the live route refuses an unlisted DIAdem release before conversion or DIAdem contact', { skip }, async (t) => {
@@ -208,6 +230,64 @@ test('T-018: success prints only "DRS Review opened" after DIAdem confirms the l
       assert.equal((await readFile(tdms)).subarray(0, 4).toString('latin1'), 'TDSm');
     },
   )));
+});
+
+test('T-023 E4: a run B whose station copy is a junction to run A\'s is refused before anything is written', {
+  skip: process.platform === 'win32' ? skip : 'a directory junction exists only on Windows',
+}, async (t) => {
+  const f = await fixture(t);
+  const runB = (await writeSyntheticRun(join(f.parent, 'captures'))).runDir;
+  const copyA = join(f.stationRoot, basename(f.runDir));
+  await mkdir(copyA, { recursive: true });
+  await writeFile(join(copyA, 'run.tdms'), 'run A station copy');
+  await symlink(copyA, join(f.stationRoot, basename(runB)), 'junction');
+  await writeStub(f.stub);
+  const before = [await treeDigest(f.runDir), await treeDigest(runB), await treeDigest(copyA)];
+  const result = await runEntry([...reviewArgs(f), '-CompareRunFolder', runB], { stub: f.stub });
+  assertRefused(result, 2, /^The two runs would share one station copy through a junction or link under the station root\. Remove that link or choose another station root; nothing was written and DIAdem was not contacted\.$/);
+  assert.deepEqual([await treeDigest(f.runDir), await treeDigest(runB), await treeDigest(copyA)], before, 'both runs and run A\'s station copy are unchanged');
+  assert.deepEqual(await readCalls(f.stub), [], 'DIAdem was not contacted');
+});
+
+test('T-023 E4: a run B whose station copy is a junction to a missing folder is refused before anything is written', {
+  skip: process.platform === 'win32' ? skip : 'a directory junction exists only on Windows',
+}, async (t) => {
+  const f = await fixture(t);
+  const runB = (await writeSyntheticRun(join(f.parent, 'captures'))).runDir;
+  const copyA = join(f.stationRoot, basename(f.runDir));
+  await mkdir(f.stationRoot, { recursive: true });
+  await symlink(copyA, join(f.stationRoot, basename(runB)), 'junction');
+  await writeStub(f.stub);
+  const before = [await treeDigest(f.runDir), await treeDigest(runB)];
+  const result = await runEntry([...reviewArgs(f), '-CompareRunFolder', runB], { stub: f.stub });
+  assertRefused(result, 2, /^The station copy of run B is a junction or link to a folder that does not exist\. Remove that link or choose another station root; nothing was written and DIAdem was not contacted\.$/);
+  assert.deepEqual([await treeDigest(f.runDir), await treeDigest(runB)], before, 'both run folders are unchanged');
+  assert.equal(await exists(copyA), false, 'run A\'s station copy was not created');
+  assert.deepEqual(await readCalls(f.stub), [], 'DIAdem was not contacted');
+});
+
+// E4: the second run is converted beside the first and both anchor instants reach diadem/launch.vbs as numbers.
+test('T-023 E4: -CompareRunFolder converts both runs and passes run B and both anchors to the launch', { skip }, async (t) => {
+  const f = await fixture(t);
+  const runB = (await writeSyntheticRun(join(f.parent, 'captures'), {
+    markers: [{ id: 'm-1234-1', kind: 'user-marker', label: 'invented user marker', instantMs: 1500, frameIndex: 18 }],
+  })).runDir;
+  await writeStub(f.stub);
+  const before = [await treeDigest(f.runDir), await treeDigest(runB)];
+  const result = await runEntry([...reviewArgs(f), '-CompareRunFolder', runB, '-AnchorMarker', 'm-1234-1'], { stub: f.stub });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, OPENED);
+  assert.equal(result.stderr, '');
+  assert.deepEqual([await treeDigest(f.runDir), await treeDigest(runB)], before, 'both run folders are unchanged');
+  const [tdmsA, tdmsB] = [await stationTdms(f.stationRoot, f.runDir), await stationTdms(f.stationRoot, runB)];
+  const calls = await readCalls(f.stub);
+  const compare = [
+    `set held DrsLaunchCompareTdms=${tdmsB}`, 'set held DrsLaunchCompareAnchor=marker "m-1234-1"',
+    'set held DrsLaunchAnchorA=1.2345', 'set held DrsLaunchAnchorB=1.5',
+  ];
+  const at = calls.indexOf(compare[0]);
+  assert.deepEqual(calls.slice(at, at + 4), compare, calls.join('\n'));
+  assertHandshake([...calls.slice(0, at), ...calls.slice(at + 4)], tdmsA);
 });
 
 test('T-018: a drive-letter run folder written with forward slashes passes validation and converts', { skip }, async (t) => {

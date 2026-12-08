@@ -20,7 +20,11 @@ member meets
 ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 (ADR-0002 to ADR-0015). DRS-REQ-018 to DRS-REQ-023 hold the station's part of the
 ecosystem's DIAdem adoption, under the operator's grant G25 (ADR-0017,
-ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
+ADR-0018, ADR-0019). DRS-REQ-024 checks a run's manually recorded traces
+before LBA opens the run in DIAdem
+([#73](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/73),
+ADR-0014). DRS-REQ-025 holds the release gate for the evidence that
+only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
 [#28](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/28).
 
 ---
@@ -234,7 +238,7 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
   | 1 | The station cannot run: Node.js 24 or later is not on `PATH`, a station file is missing (such as `diadem/launch.vbs`, `diadem/review.vbs` or `tools/diadem-registration.ps1`; refused before anything is written or DIAdem is contacted), `diadem-support.json` is invalid, or an unexpected error. |
   | 2 | Bad arguments, including a run folder that is not on a local drive (a UNC or device path). Nothing is written and DIAdem is not contacted. |
   | 3 | A refused station root: equal to or inside an LBA run folder, or not a folder. Nothing is written. |
-  | 4 | A failed conversion (for DRS-REQ-022, a refused snapshot). DIAdem is not contacted. |
+  | 4 | A failed conversion (for DRS-REQ-022, a refused snapshot; for E4's `-CompareRunFolder`, a run without the anchor or with two markers matching it, ADR-0019 decision 7). DIAdem is not contacted. |
   | 5 | No supported 64-bit DIAdem: none is registered, or `diadem-support.json` does not list the registered release for 64-bit (DRS-REQ-019). Nothing is written and DIAdem is not contacted. |
   | 6 | DIAdem automation not registered: the registration metadata cannot be read or is invalid, `DIAdem.ToCommand` has no class, or the PowerShell host is 32-bit. |
   | 7 | The DIAdem session cannot take the review: a DRS Review sheet already open, a Data Portal that is not empty, DIAdem busy, more than one DIAdem or one in another Windows session, or another DRS launch in progress or one that stopped unexpectedly. The station's copy of the run held open by its loaded review (Windows will not replace it) is refused the same way, before DIAdem is contacted, and that copy is left as it was. Existing data is not cleared. |
@@ -310,3 +314,61 @@ ADR-0018, ADR-0019). DRS-REQ-017 is reserved by
 - Verification: Test (T-023), and Demonstration (the operator's acceptance run).
   The Node-only E7 contract/stub and A7 regression are described in
   [the agent API](../agent-api.md); they do not replace the DIAdem driver or real laptop acceptance.
+  The review layout's context menu commands, text box and frame timing sheet for P2, P4, P5 and E1 to E3 have
+  host-free regressions against DIAdem stand-ins (T-023); like the stub, they are not native acceptance.
+  For E3, a written frame is a gap only when its interval is more than twice the run's median written interval;
+  exactly twice is not a gap.
+
+### DRS-REQ-024: Trace check before DIAdem
+
+- Status: Proposed
+- Statement: The station shall check an LBA run's DETT and NI I/O Trace files and their timing against the capture with the converter's own trace rules, from one command whose only inputs are the run folder and, optionally, the expected UTC offset, and shall report a verdict without writing anything.
+- Rationale: DETT and NI I/O Trace are recorded by hand, and LBA guides the developer to save them into the run folder (LBA-REQ-129). A trace that conversion would refuse, or that belongs to another run, must be found when the traces are saved, not when DIAdem is opened. The check calls the trace inspection that `convertRun` calls, so it cannot drift from it (ADR-0014, amendment 1).
+- Acceptance Criteria:
+  1. Each trace refusal of `convertRun` on a synthetic run gives a `fail` finding whose `reason` is the refusal's code, including traces that span too long a time for the `Uniform` group (DRS-REQ-011). A run whose `Uniform` group is refused for its own resource samples gives no trace finding.
+  2. Each synthetic run that `convertRun` accepts, with its traces within the capture, gives `pass` or `warn`: `warn` for a `.det` without its `.txt`, a `.nitrace` without an export and a run with no trace files. The result is a `drs-trace-check@1` object with the fields of the first table below, aggregates only: no path, file name, file content or event text.
+  3. A DETT pair whose UTC offset differs from the expected offset modulo 24 hours gives `fail`, with `reason` `utc-offset-mismatch`.
+  4. A trace with no events or calls, or whose span does not overlap the capture's, gives `fail`. A trace that extends more than 2 s (ADR-0014, amendment 1) before the capture start or after its stop gives `warn`; one within 2 s gives no finding. An NI I/O Trace export of exactly 1000 calls, NI I/O Trace's default Call history depth (NI I/O Trace help, Capture Options), whose first call is more than 2 s after the capture start gives `warn` with the id `iotrace-history-depth`, because the calls before it were probably dropped; another count, or a first call within 2 s, gives no such finding.
+  5. `tools/check-traces.ps1 -RunFolder <run> [-ExpectUtcOffset <+hh:mm>]` follows the argument rules of `tools/open-review.ps1`, takes no station root and neither detects nor contacts DIAdem. With a DIAdem stub whose detection would fail the case, the run folder's tree digest is unchanged and nothing is written anywhere, whatever the outcome.
+
+  | Field | Value |
+  | --- | --- |
+  | `schema` | `drs-trace-check@1`. |
+  | `verdict` | `fail` if a finding fails, else `warn` if one warns, else `pass`. |
+  | `inputs` | `{ dettDet, dettTxt, ioTraceCapture, ioTraceExport }`: whether `NITraces` holds a `.det`, a `.txt`, a `.nitrace`, and an `.xml` or `.csv` export. |
+  | `utcOffset` | `{ minutes, source }`: the DETT pair's offset in minutes east of UTC (`dett-pair`); without one, the expected offset (`expected`); without that, `null` (`none`). |
+  | `capture` | `{ spanS }`: the capture's duration in seconds from `capture.json`, or `null`. |
+  | `dett`, `ioTrace` | `{ events, firstS, lastS }` and `{ calls, firstS, lastS }`: the count, and the first and last instant in seconds from the capture start; `null` where not known. |
+  | `findings` | `[{ id, level, reason, message, fix }]`: `level` `fail` or `warn`; `reason` the converter's refusal code, or `null`; `message` and `fix` one sentence each, the fix actionable. |
+
+  On exit 0, whatever the verdict, stdout is one line, `{"code":0,"check":{...}}`, in ASCII, with other characters
+  as JSON `\u` escapes; on any other code, stdout is empty and stderr is one line, `<cause>. <fix hint>`. The codes,
+  in the second table, are those of DRS-REQ-018's table that apply:
+
+  | Code | Cause |
+  | --- | --- |
+  | 0 | Checked: the verdict is in the result. |
+  | 1 | The station cannot run: Node.js 24 or later is not on `PATH`, a station file is missing, or an unexpected error. |
+  | 2 | Bad arguments: no `-RunFolder`, a run folder that is not an absolute path on a local drive or not a folder, or an `-ExpectUtcOffset` that is not `+hh:mm` or `-hh:mm` from -12:00 to +14:00. |
+  | 4 | Not a finished LBA run: a folder not named `run-<uuid>`, or a `capture.json` that is missing or refused. |
+
+  LBA blocks the review on `fail`, asks the developer to confirm on `warn`, and opens the review without asking on
+  `pass`, or when the verdict is `warn` and `no-traces` is the only finding. The check gives `no-traces` only when
+  `NITraces` is absent or was listed without a trace file, and never beside a `fail` finding.
+  PowerShell's `-File` splits a negative offset such as `-05:00` into two arguments, so the entry joins them again;
+  `-ExpectUtcOffset:-05:00` arrives whole.
+- Verification: Test (T-024).
+
+### DRS-REQ-025: Native evidence release gate
+
+- Status: Proposed
+- Statement: A station release shall be built only from a commit on which the DIAdem laptop has posted passing verdicts of approval checks A5 and A6 as the commit statuses `drs/A5` and `drs/A6`.
+- Rationale: A5 (the VIEW and REPORT state) and A6 (screenshots of VIEW and the E5 report page) need DIAdem and authorized real data, so they run only on the laptop, and their baselines and outputs stay there (#35, ADR-0020). CI can still require that they passed on the exact commit released, from their verdicts and aggregate numbers alone (ADR-0022, #49).
+- Acceptance Criteria:
+  1. `tools/native-evidence.mjs` posts `drs/A5` and `drs/A6` only from a clean checkout whose HEAD is the commit claimed, with evidence directories outside every git working tree and received files written after that commit was checked out, and never from CI. A5 passes when each received state JSON equals its approved JSON by value. A6 passes when each received image has its approved image's size and at most the differing pixels that the operator's `a6-approval.json` allows for it. The tool never approves a baseline or writes that record.
+  2. A posted status holds only the verdict and aggregate numbers (no path, name, file name, run id or log), and its link is empty or the test plan's native evidence section. The tool refuses to post any other. `--dry-run` prints the statuses instead of posting them.
+  3. The `native-evidence` check fails unless both statuses are `success` on the commit under test: the head of a pull request into `main`, a push to `main`, or a `v*` tag. A status that is missing, `failure`, `error` or `pending`, posted by a bot, without a verdict, or posted only on another commit fails it, with one line per status that names the cause and the fix. A status API that cannot be read fails it too.
+  4. `tools/package_release.py` refuses to build the archive for a commit that fails criterion 3's gate, before writing anything. Only its tests replace the gate, through a documented keyword argument; the command line has no override.
+  5. The gate's end-to-end self-test uses the contexts `drs/self-test/A5` and `drs/self-test/A6`, which never satisfy criterion 3.
+  6. The `main` ruleset requires the `native-evidence` check.
+- Verification: Test (T-025).

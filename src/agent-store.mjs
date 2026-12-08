@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { lstat, mkdir, open, rm, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { readBounded } from './bounded-read.mjs';
@@ -8,6 +8,17 @@ import {
 } from './convert.mjs';
 import { AgentError } from './agent-contract.mjs';
 
+// A path lookup that finds nothing there: ENOENT, or ENOTDIR for a missing folder.
+const pathGone = (error) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+
+// A report refusal with its code, keeping the original error as its message and cause.
+function reportError(code, error) {
+  if (error instanceof AgentError && error.code === code) return error;
+  const refusal = new AgentError(code, String(error?.message ?? code));
+  refusal.cause = error;
+  return refusal;
+}
+
 export const SALT_FILE = '.drs-agent-salt';
 export const REVEAL_FILE = 'reveal.json';
 export const LOG_FILE = 'commands.jsonl';
@@ -16,7 +27,7 @@ const PUBLIC_KEYS = new Set(('runDir stationRoot instantS markerId fromMarkerId 
   + 'state ShownRow frame curves E1 marker markers row frameIndex image ageMs intervalS arrivalTimed group channel unit value '
   + 'sampleInstantS availability fromS untilS dettCount visaCount markerCount dett visa durationS call type statusCode '
   + 'event details kind selection path pageCount rendered acceptance schema evidence pages firstWrittenRow lastWrittenRow '
-  + 'removed code detail outcomeUnknown').split(' '));
+  + 'removed code detail outcomeUnknown elapsedMs').split(' '));
 const PUBLIC_STRINGS = {
   by: ['frame', 'marker', 'dett', 'visa', 'gap'],
   direction: ['previous', 'next', 'first', 'last'],
@@ -28,6 +39,12 @@ const PUBLIC_STRINGS = {
   schema: ['diadem-reviewer-station/stub-report@1', 'diadem-reviewer-station/stub-report@2'],
 };
 const PUBLIC_CHANNEL = /^(?:CpuPct|RamMb|DiskPct|Disk\d+(?:Write|Read)MBs|Gpu\d+(?:UtilizationPct|MemoryUsedMb|MemoryTotalMb|PowerW|TemperatureC))$/;
+
+class SaltReady {
+  constructor(salt) {
+    this.salt = salt;
+  }
+}
 
 export class AgentStore {
   constructor({ runDir, stationRoot }) {
@@ -48,11 +65,26 @@ export class AgentStore {
     await this.directory(this.stationRoot);
     const path = join(this.stationRoot, SALT_FILE);
     const lockPath = `${path}.lock`;
+    // A complete salt is never rewritten, so it is read without the lock: before each attempt, a waiter that finds
+    // all 32 bytes stops waiting. Only creation, and a salt still incomplete, are read under the lock (DRS#70).
     const recheck = async () => {
       await this.guard(path);
       await this.guard(lockPath);
+      const salt = await readBounded(path, 32, { tooLarge: () => new AgentError('salt-invalid') }).catch((error) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (salt?.length === 32) throw new SaltReady(salt);
     };
-    const lock = await acquireLock(lockPath, STATION_MARKERS_LOCK_TIMEOUT_MS, recheck, open);
+    let lock;
+    try {
+      lock = await acquireLock(lockPath, STATION_MARKERS_LOCK_TIMEOUT_MS, recheck, open);
+    } catch (error) {
+      if (!(error instanceof SaltReady)) throw error;
+      this.salt = error.salt;
+      await this.directory(join(this.stationRunDir, 'agent'));
+      return this;
+    }
     try {
       await this.guard(path);
       let handle;
@@ -102,12 +134,24 @@ export class AgentStore {
     if (!(await stat(path)).isDirectory()) throw new AgentError('unsafe-path');
   }
 
+  // The path must still name the handle's file: a file or folder replaced, or renamed or removed without a replacement
+  // (ENOENT, ENOTDIR), is unsafe-path alike; so is a folder on the path replaced by a file, which guard meets as ENOTDIR.
   async checkHandle(path, handle) {
-    await this.guard(path);
-    const info = await handle.stat({ bigint: true });
-    if (!info.isFile() || info.nlink !== 1n || !sameFile(info, await lstat(path, { bigint: true }))) {
-      throw new AgentError('unsafe-path');
+    try {
+      await this.guard(path);
+    } catch (error) {
+      if (pathGone(error)) throw new AgentError('unsafe-path');
+      throw error;
     }
+    const info = await handle.stat({ bigint: true });
+    let named;
+    try {
+      named = await lstat(path, { bigint: true });
+    } catch (error) {
+      if (pathGone(error)) throw new AgentError('unsafe-path');
+      throw error;
+    }
+    if (!info.isFile() || info.nlink !== 1n || !sameFile(info, named)) throw new AgentError('unsafe-path');
   }
 
   async readReveal() {
@@ -177,17 +221,46 @@ export class AgentStore {
     await log.handle.writeFile(`${JSON.stringify(entry)}\n`, 'utf8');
   }
 
-  async writeStubReport(kind, { markers, pages, ...metadata }) {
+  // Stub evidence under the names diadem/report.vbs gives its PDFs (DrsReportFreeName): stub-<base>.json, else
+  // stub-<base>-2.json to stub-<base>-99.json, the first name no file or folder has; an existing file is never replaced.
+  // Refusals use the REPORT codes: an unsafe or unavailable reports folder, or a report file that changed while it
+  // was written, is report-target; a name taken meanwhile is report-exists; a failed write is report-failed. On a refusal
+  // only the file at the report's path with the report's identity is removed: a report file or folder renamed away
+  // meanwhile is left as it is, and nothing at the path is nothing to clean up, not a cleanup failure.
+  async writeStubReport(kind, { base, markers, pages, ...metadata }) {
     const reveal = this.reveal;
     const reports = join(this.stationRunDir, 'reports');
-    await this.directory(reports);
-    const path = join(reports, `stub-${kind}-${randomUUID()}.json`);
+    try {
+      await this.directory(reports);
+    } catch (error) {
+      throw reportError('report-target', error);
+    }
     const document = this.protect({
       schema: 'diadem-reviewer-station/stub-report@2', evidence: 'stub', rendered: false, acceptance: false,
       kind, ...metadata,
     }, '', reveal);
-    await this.guard(path);
-    const handle = await open(path, 'wx', 0o600);
+    let path;
+    let handle;
+    for (let n = 1; !handle; n += 1) {
+      if (n > 99) throw new AgentError('report-exists');
+      path = join(reports, `stub-${base}${n === 1 ? '' : `-${n}`}.json`);
+      try {
+        await lstat(path);
+        continue;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw reportError('report-target', error);
+      }
+      try {
+        await this.guard(path);
+      } catch (error) {
+        throw reportError('report-target', error);
+      }
+      try {
+        handle = await open(path, 'wx', 0o600);
+      } catch (error) {
+        throw reportError(error.code === 'EEXIST' ? 'report-exists' : 'report-failed', error);
+      }
+    }
     const writeArray = async (items) => {
       let count = 0;
       for await (const item of items) {
@@ -221,14 +294,15 @@ export class AgentStore {
         await this.guard(path);
         if (sameFile(identity, await lstat(path, { bigint: true }))) await rm(path);
       } catch (cleanupError) {
-        failures.push(cleanupError);
+        if (!pathGone(cleanupError)) failures.push(cleanupError);
       }
+      const code = !(error instanceof AgentError) ? 'report-failed' : error.code === 'unsafe-path' ? 'report-target' : error.code;
       if (failures.length > 1) {
         const failure = new AggregateError(failures, 'Stub report failed and cleanup also failed; inspect station reports before retrying.', { cause: error });
-        failure.code = error?.code;
+        failure.code = code;
         throw failure;
       }
-      throw error;
+      throw reportError(code, error);
     }
     return { path, kind, pageCount, rendered: false, acceptance: false };
   }

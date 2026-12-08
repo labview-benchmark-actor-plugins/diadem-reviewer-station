@@ -55,7 +55,26 @@ a list of start and end positions
    `markers.station.json` in the station's run folder, with kind
    `station-marker`, `instantMs` on LBA's axis, a label of at most 80
    characters, and `createdAt`. The converter merges it into `Markers` on every
-   conversion. The station never writes `capture.json`.
+   conversion. The station never writes `capture.json`. The review's station
+   marker step (`tools/station-marker.mjs`) converts the run again after an
+   edit, with `--utc-offset` set to the operator's offset that `run.tdms`
+   records when its conversion used one (ADR-0005). If that conversion is
+   refused, the edit stays in the sidecar for the run's next conversion, the
+   step reports `not-converted`, and `run.tdms` is unchanged. Before the step,
+   the review closes, removing only the user commands it added to VIEW's
+   events, by name, so another script's stay in order; it refuses the edit
+   when it cannot tell its own entry. Only a failed open restores those events
+   as they were. The step's result file must lie outside every LBA run and the
+   station root. The review chooses it before it closes, with the step's own
+   check (`check-result`): the first writable one in the temporary folder,
+   `%LOCALAPPDATA%` or the station root's parent; with none, it refuses the
+   edit and stays open. The step's exit code names a refused result file,
+   since DIAdem runs it without a console; those codes (64 to 71) lie outside
+   the ones Node.js exits with itself, so a Node.js failure after the edit is
+   never read as a refusal that saved nothing (#78). Once the review has closed, it
+   opens again at the cursor whatever happens to the result file; one that
+   cannot be read, or is missing after the step ran, may hide a saved change,
+   so the review says to check before trying again.
 4. **Events.** The layout script offers searches over the shared time base:
    markers by kind or label text, and windows around a marker in which DETT
    events, VISA calls or curves meet a condition. Results become status

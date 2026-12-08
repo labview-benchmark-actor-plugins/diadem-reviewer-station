@@ -46,16 +46,20 @@ test('the host-free fixture has images and trace labels for the T-015 selection 
       });
       assert.match(output, /all 5 operator positions match/);
       assert.match(output, /100,000-packet gap uses \d+ time reads and 1 indexed read/);
+      assert.match(output, /the caption names each curve not sampled at 7 cursors, in E5's words/);
     }
   } finally {
     await rm(parent, { recursive: true, force: true });
   }
 });
 
-test('a refused or failed open leaves the Data Portal and VIEW as they were', { skip: process.platform !== 'win32' }, () => {
+test('a refused or failed open leaves the Data Portal and VIEW as they were; a close removes only DRS\'s user commands', {
+  skip: process.platform !== 'win32',
+}, () => {
   const script = fileURLToPath(new URL('./review-open.wsf', import.meta.url));
   const output = execFileSync('cscript.exe', ['//nologo', script], { encoding: 'utf8' });
   assert.match(output, /a refused run never loads; a failed open leaves the portal and VIEW as they were/);
+  assert.match(output, /a review closes removing only its own user commands by name, keeping later ones in order/);
 });
 
 test('the repository table command shows only the repository named when its menu opened', { skip: process.platform !== 'win32' }, () => {

@@ -12,7 +12,8 @@ import { COMMANDS } from './agent-contract.mjs';
  *
  * state() -> { instantS, ShownRow, frame, curves, E1, markers } (see docs/agent-api.md).
  * cursorSet(args), cursorStep(args) -> { state, selection? }.
- * markerAdd(args), markerRemove(args) -> { marker, state }; station sidecar only, keep instant.
+ * markerAdd(args), markerRemove(args) -> { marker, state }; station sidecar only, keep instant. Add through
+ * addStationMarker, so a label DIAdem 2026 cannot read is refused with label-unreadable and its one reason.
  * reportCursor() / reportClip(args) -> { path, kind, pageCount, rendered, acceptance }.
  *
  * Throw on refusals/I/O/automation failures; never return success-shaped error data.

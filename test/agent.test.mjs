@@ -2,15 +2,19 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { link, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { Agent } from '../src/agent.mjs';
 import { AgentStore, LOG_FILE, REVEAL_FILE, SALT_FILE } from '../src/agent-store.mjs';
 import { StubDriver } from '../src/agent-stub.mjs';
-import { commandSchema, inputSchema, validCommand, validResult } from '../src/agent-contract.mjs';
+import {
+  commandSchema, errorCause, inputSchema, REPORT_CODES, REPORT_DIADEM_ONLY, REPORT_MAX_PAGES, validCommand, validResult,
+} from '../src/agent-contract.mjs';
 import { validateSchema } from '../src/json-schema.mjs';
 import { encodeTdms } from '../src/tdms-writer.mjs';
-import { addStationMarker, convertRun, injectedDettSource, injectedVisaSource, readStationMarkers } from '../src/convert.mjs';
+import {
+  addStationMarker, convertRun, injectedDettSource, injectedVisaSource, readStationMarkers, STATION_MARKERS_FILE, UNREADABLE_LABEL,
+} from '../src/convert.mjs';
 import { syntheticDettTrace, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { agentFixture, LABELS, request, TEST_SALT, treeDigest } from './helpers/agent-fixture.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -255,7 +259,18 @@ test('T-023 E7: station-only marker add/remove refreshes E1 and leaves capture a
   assert.equal(removed.state.E1.markerCount, 1);
   assert.deepEqual(await readStationMarkers(f.converted.stationRunDir), []);
   assert.equal((await f.agent.execute(request('marker.remove', { id: added.marker.id }))).exitCode, 1);
-  await ok(f.agent, 'marker.add', { label: '😀'.repeat(80) });
+  // A label DIAdem 2026 cannot read passes the schema but is refused by the converter with its reason.
+  const sidecarPath = join(f.converted.stationRunDir, STATION_MARKERS_FILE);
+  const sidecar = await readFile(sidecarPath);
+  for (const label of ['😀'.repeat(80), 'a\uD83D']) {
+    const unreadable = await f.agent.execute(request('marker.add', { label }));
+    assert.equal(unreadable.exitCode, 1);
+    assert.equal(unreadable.cause, UNREADABLE_LABEL);
+    assert.equal(unreadable.data.code, 'label-unreadable');
+    assert.deepEqual(await readFile(sidecarPath), sidecar, 'a refused label leaves the sidecar byte-identical');
+  }
+  assert.equal((await ok(f.agent, 'state')).E1.markerCount, 1, 'a refused label adds no marker');
+  await ok(f.agent, 'marker.add', { label: '\u2713'.repeat(80) });
   assert.equal((await ok(new Agent(), 'open', { ...f.args, instantS: 0.2 })).state.E1.markerCount, 2, 'new process remerges the station sidecar');
   assert.deepEqual(await readFile(f.converted.tdmsPath), tdms, 'stub does not pretend to reconvert/render');
   assert.deepEqual(await treeDigest(f.run.runDir), before);
@@ -351,14 +366,15 @@ test('T-023 E7: reports are redacted stub JSON evidence, clip is inclusive and i
   }
   const reversed = await f.agent.execute(request('report.clip', { fromMarkerId: 'fixture-end', toMarkerId: 'fixture-start' }));
   assert.equal(reversed.data.code, 'clip-order');
-  const empty = await f.agent.execute(request('report.clip', { fromMarkerId: 'fixture-end', toMarkerId: 'fixture-end' }));
-  assert.equal(empty.data.code, 'empty-clip');
+  const same = await f.agent.execute(request('report.clip', { fromMarkerId: 'fixture-end', toMarkerId: 'fixture-end' }));
+  assert.equal(same.data.code, 'clip-same-marker');
   assert.equal((await readdir(reports)).length, 2);
   assert.deepEqual(await treeDigest(f.run.runDir), before);
 });
 
 test('T-023 E7: large clips stream every redacted page and trace within a bounded child heap', async (t) => {
   const count = 2048;
+  const pages = REPORT_MAX_PAGES;
   const parent = join(work.dir, String(++counter));
   const markers = Array.from({ length: count }, (_, i) => ({
     id: `invented-scale-marker-${i}`, kind: 'user-marker', label: `invented scale label ${i}`, instantMs: i * 10,
@@ -408,10 +424,15 @@ test('T-023 E7: large clips stream every redacted page and trace within a bounde
       return protect(value, ...args);
     };
     const result = await agent.execute({ command: 'report.clip', arguments: {
-      fromMarkerId: ${JSON.stringify(markers[0].id)}, toMarkerId: ${JSON.stringify(markers.at(-1).id)}
+      fromMarkerId: ${JSON.stringify(markers[0].id)}, toMarkerId: ${JSON.stringify(markers[pages - 1].id)}
     } });
     assert.equal(result.exitCode, 0, 'report failed after ' + markerCopies + ' marker copies and ' + pagesBuilt + ' pages');
-    assert.equal(protectedPages, ${count});
+    assert.equal(protectedPages, ${pages});
+    const tooLong = await agent.execute({ command: 'report.clip', arguments: {
+      fromMarkerId: ${JSON.stringify(markers[0].id)}, toMarkerId: ${JSON.stringify(markers[pages].id)}
+    } });
+    assert.equal(tooLong.data.code, 'clip-too-long');
+    assert.equal(pagesBuilt, ${pages}, 'the page cap refuses before any page is built');
     console.log(JSON.stringify({ result, markerCopies }));
   `;
   const child = spawnSync(process.execPath, ['--max-old-space-size=64', '--input-type=module', '-e', script], {
@@ -422,7 +443,7 @@ test('T-023 E7: large clips stream every redacted page and trace within a bounde
   assert.equal(child.stderr, '');
   const { result, markerCopies } = JSON.parse(child.stdout);
   assert.ok(validResult(result));
-  assert.deepEqual([result.data.kind, result.data.pageCount, result.data.rendered, result.data.acceptance], ['clip', count, false, false]);
+  assert.deepEqual([result.data.kind, result.data.pageCount, result.data.rendered, result.data.acceptance], ['clip', pages, false, false]);
   assert.match(result.data.path, /^h:[a-f0-9]{12}$/);
   assert.equal(result.redacted, true);
   assert.ok(markerCopies <= 3 * count, 'marker materialization grows with metadata plus actual E1 entries, not pages × markers');
@@ -435,11 +456,13 @@ test('T-023 E7: large clips stream every redacted page and trace within a bounde
   const doc = JSON.parse(text);
   assert.equal(doc.schema, 'diadem-reviewer-station/stub-report@2');
   assert.deepEqual([doc.evidence, doc.rendered, doc.acceptance], ['stub', false, false]);
-  assert.deepEqual([doc.fromS, doc.untilS, doc.markers.length, doc.pages.length], [0, (count - 1) / 100, count, count]);
+  assert.deepEqual([doc.fromS, doc.untilS, doc.markers.length, doc.pages.length], [0, (pages - 1) / 100, count, pages]);
   for (let i = 0; i < count; i += 1) {
     assert.deepEqual(doc.markers[i], {
       row: i + 1, instantS: i / 100, id: hash(markers[i].id), kind: 'user-marker', label: hash(markers[i].label),
     });
+  }
+  for (let i = 0; i < pages; i += 1) {
     const { frame, state } = doc.pages[i];
     assert.deepEqual([frame.row, frame.frameIndex, frame.instantS, frame.image], [i + 1, i, i / 100, hash(frames[i].file)]);
     assert.deepEqual([state.instantS, state.ShownRow, state.frame], [i / 100, i + 1, frame]);
@@ -460,7 +483,9 @@ test('T-023 E7: large clips stream every redacted page and trace within a bounde
 });
 
 test('T-023 E7: streamed report failures are awaited, explicit and clean up only the owned file', async (t) => {
-  for (const stage of ['write', 'close', 'cleanup', 'replacement']) await t.test(stage, async () => {
+  const renamed = (stage) => ['renamed-file', 'renamed-folder', 'folder-replaced-by-file'].includes(stage);
+  const decoy = Buffer.from('invented decoy, not a folder\n');
+  for (const stage of ['write', 'close', 'cleanup', 'replacement', 'renamed-file', 'renamed-folder', 'folder-replaced-by-file']) await t.test(stage, async (st) => {
     const f = await fixture();
     let pagesBuilt = 0;
     let reporting = false;
@@ -503,7 +528,19 @@ test('T-023 E7: streamed report failures are awaited, explicit and clean up only
             await new Promise((resolve) => setImmediate(resolve));
             assert.equal(pagesBuilt, before, 'page production must wait for I/O');
             await write(...args);
-            if (stage !== 'close' && /"state"\s*:/.test(String(args[0]))) {
+            if (renamed(stage) && !this.renamedTo && /"state"\s*:/.test(String(args[0]))) {
+              // Renamed away with nothing put in its place, and every write succeeds.
+              const [from, to] = stage === 'renamed-file' ? [path, `${path}.renamed`]
+                : [join(this.stationRunDir, 'reports'), join(this.stationRunDir, 'reports.renamed')];
+              try {
+                await rename(from, to);
+                this.renamedTo = stage === 'renamed-file' ? to : join(to, basename(path));
+                if (stage === 'folder-replaced-by-file') await writeFile(from, decoy, { flag: 'wx' });
+              } catch (error) {
+                if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+                this.renameRefused = error.code;
+              }
+            } else if (!renamed(stage) && stage !== 'close' && /"state"\s*:/.test(String(args[0]))) {
               if (stage === 'cleanup') this.failCleanup = true;
               if (stage === 'replacement') {
                 await close();
@@ -524,17 +561,33 @@ test('T-023 E7: streamed report failures are awaited, explicit and clean up only
     reporting = true;
     const failed = await agent.execute(request('report.clip', { fromMarkerId: 'fixture-start', toMarkerId: 'fixture-end' }));
     reporting = false;
+    if (agent.store.renameRefused) {
+      st.skip(`Windows refuses (${agent.store.renameRefused}) to rename a folder that holds an open file; this stage runs on Linux`);
+      return;
+    }
     assert.equal(failed.exitCode, 1);
     assert.equal(failed.logged, true);
     assert.equal(failed.redacted, true);
     assert.ok(validResult(failed));
-    assert.equal(failed.data.code, 'io-failed');
+    if (renamed(stage)) {
+      assert.equal(failed.data.code, 'report-target', 'a report renamed away is B1\'s report-target');
+      assert.ok(!(agent.store.reportError instanceof AggregateError), 'nothing at the path is not a cleanup failure');
+    } else assert.equal(failed.data.code, 'report-failed', 'a failed report write is B1\'s report-failed');
     assert.match(failed.data.detail, /^h:[a-f0-9]{12}$/);
     assert.equal(Object.hasOwn(failed.data, 'path'), false);
     assert.equal(Object.hasOwn(failed.data, 'pageCount'), false);
-    assert.equal(pagesBuilt, stage === 'close' ? 4 : 1);
-    const files = await readdir(join(f.converted.stationRunDir, 'reports'));
-    if (stage === 'replacement') {
+    assert.equal(pagesBuilt, stage === 'close' || renamed(stage) ? 4 : 1);
+    if (renamed(stage)) {
+      assert.equal(JSON.parse(await readFile(agent.store.renamedTo, 'utf8')).pages.length, 4, 'the renamed file is left as written');
+      const reports = join(f.converted.stationRunDir, 'reports');
+      if (stage === 'renamed-file') assert.deepEqual(await readdir(reports), [basename(agent.store.renamedTo)]);
+      else if (stage === 'folder-replaced-by-file') assert.deepEqual(await readFile(reports), decoy, 'the file put in its place is left as it is');
+      else await assert.rejects(readdir(reports), { code: 'ENOENT' });
+    }
+    const files = renamed(stage) ? [] : await readdir(join(f.converted.stationRunDir, 'reports'));
+    if (renamed(stage)) {
+      // Checked above.
+    } else if (stage === 'replacement') {
       assert.equal(files.length, 2, 'do not delete a replacement file or chase the moved original');
       assert.equal(await readFile(reportPath, 'utf8'), 'invented foreign report');
     } else if (stage === 'cleanup') {
@@ -674,6 +727,7 @@ test('T-023 E7: station roots, redirected agent/reports folders and hard-linked 
   await symlink(f.run.runDir, reports, process.platform === 'win32' ? 'junction' : 'dir');
   result = await f.agent.execute(request('report.cursor'));
   assert.equal(result.exitCode, 1);
+  assert.equal(result.data.code, 'report-target');
   assert.equal(result.logged, true);
   await rm(reports);
   assert.deepEqual(await treeDigest(f.run.runDir), before);
@@ -721,4 +775,89 @@ test('T-023 E7: log/reveal/salt and driver I/O failures never become a successfu
   const salt = await new Agent().execute(request('open', f.args));
   assert.equal(salt.exitCode, 1);
   assert.equal(salt.data.code, 'salt-invalid');
+});
+
+// diadem/report.vbs (slice B1) is the REPORT authority: the codes it raises, read from its source, are the contract's.
+test('T-023 E7: the report refusal codes are exactly those diadem/report.vbs raises, each with a cause', async () => {
+  const source = await readFile(new URL('../diadem/report.vbs', import.meta.url), 'utf8');
+  const raised = new Set([...source.matchAll(/"([a-z]+(?:-[a-z]+)+)"/g), ...source.matchAll(/\[DRS-REPORT:([a-z-]+)\]/g)].map((m) => m[1]));
+  assert.deepEqual([...raised].sort(), [...REPORT_CODES].sort());
+  for (const code of REPORT_CODES) assert.equal(errorCause({ code }).code, code, 'every report code has its own cause');
+  assert.ok(REPORT_DIADEM_ONLY.every((code) => REPORT_CODES.includes(code)));
+  assert.match(source, new RegExp(`Const DrsReportMaxPages = ${REPORT_MAX_PAGES}\\r?\\n`));
+});
+
+test('T-023 E7: in a stub report, a text value DIAdem cannot read counts as its one-line fallback, as in diadem/report.vbs', async () => {
+  // Two station markers at 0.6 s with 79 and 80 lines: together they overflow the page's 144 lines, but DIAdem 2026
+  // reads a label holding a surrogate as "label not readable in DIAdem", one line, and the page fits.
+  const outcome = async (first) => {
+    const f = await agentFixture(join(work.dir, String(++counter)), { stationMarkers: [
+      { id: 'invented-first', instantMs: 600, label: `${first}${'\n'.repeat(78)}` },
+      { id: 'invented-second', instantMs: 600, label: `i${'\n'.repeat(79)}` },
+    ] });
+    await ok(f.agent, 'open', { ...f.args, instantS: 0.6 });
+    const codes = [];
+    for (const [command, args] of [['report.cursor', {}], ['report.clip', { fromMarkerId: 'invented-first', toMarkerId: 'fixture-end' }]]) {
+      const result = await f.agent.execute(request(command, args));
+      codes.push(result.exitCode === 0 ? result.data.pageCount : result.data.code);
+    }
+    return codes;
+  };
+  assert.deepEqual(await outcome('\u{1F600}'), [1, 1]);
+  assert.deepEqual(await outcome('x'), ['report-too-dense', 'report-too-dense']);
+});
+
+test('T-023 E7: stub reports refuse as diadem/report.vbs does and take its names, never replacing a file', async () => {
+  const seen = new Set();
+  const refuses = async (agent, command, args, code) => {
+    const result = await agent.execute(request(command, args));
+    assert.equal(result.exitCode, 1, JSON.stringify(result));
+    assert.equal(result.data.code, code, JSON.stringify(result));
+    seen.add(code);
+  };
+  // Two 80-line labels on one frame row overflow the page's 144 lines; one label alone is at most 80 characters.
+  const dense = `i${'\n'.repeat(79)}`;
+  const f = await agentFixture(join(work.dir, String(++counter)), { stationMarkers: [
+    { id: 'invented-empty-from', instantMs: 650, label: 'invented empty from' },
+    { id: 'invented-empty-to', instantMs: 680, label: 'invented empty to' },
+    { id: 'invented-dense-1', instantMs: 600, label: dense }, { id: 'invented-dense-2', instantMs: 600, label: dense },
+  ] });
+  const reports = join(f.converted.stationRunDir, 'reports');
+  await ok(f.agent, 'open', { ...f.args, instantS: 0.2 });
+  for (const [from, to, code] of [
+    ['fixture-start', 'invented-unknown', 'marker-not-found'],
+    ['#0', '#1', 'marker-not-found'], ['#1', '#8', 'marker-not-found'], ['#99999999999999999', '#1', 'marker-not-found'],
+    ['#1', 'fixture-start', 'clip-same-marker'], ['fixture-end', 'fixture-start', 'clip-order'],
+    ['invented-empty-from', 'invented-empty-to', 'empty-clip'],
+  ]) await refuses(f.agent, 'report.clip', { fromMarkerId: from, toMarkerId: to }, code);
+  // An empty selector never reaches a driver: agent-command@1 refuses it for stub and DIAdem alike.
+  assert.equal((await f.agent.execute(request('report.clip', { fromMarkerId: '', toMarkerId: 'fixture-end' }))).data.code, 'invalid-command');
+  // A #N selector is a Markers row; any other selector is the one marker whose id it matches.
+  assert.equal((await ok(f.agent, 'report.clip', { fromMarkerId: '#1', toMarkerId: hash('fixture-middle') })).pageCount, 3);
+  await ok(f.agent, 'cursor.set', { instantS: 0.6 });
+  await refuses(f.agent, 'report.cursor', {}, 'report-too-dense');
+  await ok(f.agent, 'cursor.set', { instantS: 0.2 });
+  const first = await ok(f.agent, 'report.cursor');
+  const second = await ok(f.agent, 'report.cursor');
+  assert.deepEqual([first.path, second.path], [hash(join(reports, 'stub-cursor-at-+0.200000s.json')), hash(join(reports, 'stub-cursor-at-+0.200000s-2.json'))]);
+  for (let n = 3; n <= 99; n += 1) await writeFile(join(reports, `stub-cursor-at-+0.200000s-${n}.json`), 'invented foreign file');
+  await refuses(f.agent, 'report.cursor', {}, 'report-exists');
+  assert.equal(await readFile(join(reports, 'stub-cursor-at-+0.200000s-99.json'), 'utf8'), 'invented foreign file');
+  await rm(reports, { recursive: true });
+  await writeFile(reports, 'invented file where the reports folder belongs');
+  await refuses(f.agent, 'report.cursor', {}, 'report-target');
+  await rm(reports);
+
+  const empty = await writeSyntheticRun(join(work.dir, String(++counter)), {
+    frames: false, gpu: false, markers: [], dett: false, visa: false, resources: { atMs: [0, 100], disks: [], counters: [] },
+  });
+  const args = { runDir: empty.runDir, stationRoot: join(dirname(empty.runDir), 'station') };
+  await convertRun(args);
+  await writeFile(join(args.stationRoot, SALT_FILE), TEST_SALT);
+  const agent = new Agent({ driverFactory: () => new StubDriver() });
+  await ok(agent, 'open', args);
+  await refuses(agent, 'report.clip', { fromMarkerId: '#1', toMarkerId: '#2' }, 'no-markers');
+  // clip-too-long and report-failed are covered by the large-clip and streamed-failure tests.
+  seen.add('clip-too-long').add('report-failed');
+  assert.deepEqual([...seen].sort(), REPORT_CODES.filter((code) => !REPORT_DIADEM_ONLY.includes(code)).sort());
 });

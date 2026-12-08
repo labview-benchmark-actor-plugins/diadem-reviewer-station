@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-04
-- Traces to: DRS-REQ-009, DRS-REQ-013
+- Traces to: DRS-REQ-009, DRS-REQ-013, DRS-REQ-024
 
 ## Context
 
@@ -69,6 +69,45 @@ seen in them.
      starts is marked.
 4. **The XML parser rests on the schema of the operator's exports**, not on NI
    documentation. It refuses an element it does not know rather than guessing.
+
+## Amendment 1 (2026-12-07): the trace check before DIAdem
+
+Raised by #73. DETT and NI I/O Trace remain manual steps. LBA guides the
+developer to save them into the run folder (LBA-REQ-129), and calls the
+station's trace check before it opens DIAdem (DRS-REQ-024). The check does not
+change how the converter reads a trace. It adds:
+
+1. **One reading.** `inspectTraces()` in `src/convert.mjs` holds the trace
+   part of `convertRun`: the listing of `NITraces`, the `.det` and its `.txt`,
+   the UTC offset and the I/O Trace export. `convertRun` and the check both
+   call it. The check also asks whether the traces alone would make the
+   converter refuse the `Uniform` group (DRS-REQ-011). A check with no `fail`
+   finding therefore means that `tools/open-review.ps1` does not refuse the
+   run for a trace reason. Like that entry, the check gives no `--utc-offset`.
+2. **Timing against the capture.** The capture spans `durationMs` of
+   `capture.json` from its start. Decision 2 still holds, and the converter
+   still converts a partial trace. But a trace with no events or calls, or one
+   whose span does not overlap the capture's, cannot be reviewed with this
+   run, so it fails the check. A trace that extends more than **2 s** before
+   the capture's start or after its stop warns, because its events there
+   cannot be matched to frames; within 2 s there is no finding. Decision 2's
+   margin before and after the capture is therefore best kept within 2 s. A
+   longer one warns, and the developer confirms that the events outside the
+   capture are not needed.
+3. **Missing pieces warn.** The converter accepts a `.det` without its `.txt`,
+   and a `.nitrace` without an `.xml` or `.csv` export (it never reads the
+   `.nitrace`). Both warn, because the review then lacks the VI names and the
+   pair's UTC offset, or the I/O Trace calls. A run with no trace files warns,
+   because traces are optional.
+4. **The expected offset.** LBA passes the host's UTC offset at the capture
+   start. A DETT pair whose offset differs from it modulo 24 hours fails with
+   the code `utc-offset-mismatch` of ADR-0005, amendment 1, item 2: the `.txt`
+   was exported in another time zone or setting.
+5. **A full call history.** NI I/O Trace keeps 1000 calls by default and drops
+   the oldest beyond that (NI I/O Trace help, Capture Options). An export of
+   exactly 1000 calls whose first call is more than 2 s after the capture
+   start therefore warns: decision 3's call history depth was probably not
+   raised, and the calls before it were dropped.
 
 ## Consequences
 

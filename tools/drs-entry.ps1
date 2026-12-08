@@ -1,6 +1,7 @@
-# Shared by the station's LBA entries, tools/open-review.ps1 and tools/open-requirements.ps1 (#63): the exit codes,
-# the one line of cause, the Node.js step (tools/drs-entry.mjs) and the live route to DIAdem: DIAdem.ToCommand and
-# ScriptStart of diadem/launch.vbs (DRS-REQ-015). Dot-source it from an entry script; it is not a command.
+# Shared by the station's LBA entries, tools/open-review.ps1 and tools/open-requirements.ps1 (#63), and
+# tools/check-traces.ps1 (DRS-REQ-024): the exit codes, the one line of cause, the Node.js step
+# (tools/drs-entry.mjs) and the live route to DIAdem: DIAdem.ToCommand and ScriptStart of diadem/launch.vbs
+# (DRS-REQ-015). Dot-source it from an entry script; it is not a command.
 #
 # The exit codes are documented in tools/open-review.ps1 and under DRS-REQ-018 in docs/requirements/srs.md.
 # A failure writes one line "<cause>. <fix hint>" to stderr and nothing to stdout.
@@ -44,11 +45,13 @@ function Get-DrsFailure([Exception] $Exception) {
 }
 
 # Runs the entry's body and ends the process: exit 0 with exactly $Success on stdout, or the failure's code with its
-# one line on stderr. Pipeline output of the body is discarded, so nothing else reaches stdout.
-function Invoke-DrsEntry([scriptblock] $Body, [string] $Success) {
+# one line on stderr. Pipeline output of the body is discarded, so nothing else reaches stdout. With
+# -SuccessFromBody the success line is the body's last output instead (tools/check-traces.ps1 prints its result).
+function Invoke-DrsEntry([scriptblock] $Body, [string] $Success, [switch] $SuccessFromBody) {
     $code = $DrsExit.Opened
     try {
-        $null = & $Body
+        $output = @(& $Body)
+        if ($SuccessFromBody) { $Success = if ($output.Count -gt 0) { [string] $output[-1] } else { '' } }
     } catch {
         $known = Get-DrsFailure $_.Exception
         if ($null -ne $known) {
@@ -99,8 +102,9 @@ function Assert-Drs64BitHost {
     }
 }
 
-# Runs tools/drs-entry.mjs with one JSON request and returns its result; a refusal becomes the entry's failure.
-function Invoke-DrsNode([hashtable] $Request) {
+# Runs tools/drs-entry.mjs with one JSON request and returns its result; a refusal becomes the entry's failure. With
+# -Raw it returns the result's JSON line as Node.js wrote it.
+function Invoke-DrsNode([hashtable] $Request, [switch] $Raw) {
     $node = Get-Command -Name node -CommandType Application -ErrorAction SilentlyContinue |
         Where-Object { $_.Extension -eq '.exe' -or $_.Extension -eq '' } | Select-Object -First 1
     if ($null -eq $node) { Stop-DrsEntry $DrsExit.Station 'Node.js is not on PATH. Install Node.js 24 or later and retry.' }
@@ -134,6 +138,7 @@ function Invoke-DrsNode([hashtable] $Request) {
         Stop-DrsEntry $DrsExit.Station (Join-DrsCause "The station's Node.js step failed" $detail 'Check Node.js 24 or later on PATH and reinstall the pinned station release.')
     }
     if ([int] $result.code -ne 0) { Stop-DrsEntry ([int] $result.code) ([string] $result.message) }
+    if ($Raw) { return $output.Trim() }
     return $result
 }
 
@@ -157,18 +162,20 @@ function Invoke-DrsCommand($Automation, [string] $Command) {
     }
 }
 
-function Set-DrsVariable($Automation, [string] $Name, [string] $Value) {
+# $Value is passed as given: text stays text and a double stays a double, so no culture formats a number.
+function Set-DrsVariable($Automation, [string] $Name, $Value) {
     if ($Automation.VariantVarSet($Name, $Value) -ne 1) {
         Stop-DrsEntry $DrsExit.NotConfirmed "DIAdem did not accept $Name. See the DIAdem window and retry; no review was opened."
     }
 }
 
-# Returns the full path of diadem/launch.vbs once it and diadem/review.vbs, which it loads with ScriptCmdAdd, are
-# both installed; otherwise refuses the incomplete station (code 1) before DIAdem is contacted.
+# Returns the full path of diadem/launch.vbs once it and the layout's scripts, which it loads with ScriptCmdAdd
+# (diadem/review.vbs, diadem/report.vbs and diadem/compare.vbs, or diadem/requirements.vbs), are all installed; otherwise refuses the
+# incomplete station (code 1) before DIAdem is contacted.
 function Get-DrsLaunchScript([string] $Layout = 'review') {
     $folder = Join-Path (Split-Path -Parent $PSScriptRoot) 'diadem'
-    $layoutScript = if ($Layout -eq 'requirements') { 'requirements.vbs' } else { 'review.vbs' }
-    foreach ($name in 'launch.vbs', $layoutScript) {
+    $layoutScripts = if ($Layout -eq 'requirements') { @('requirements.vbs') } else { @('review.vbs', 'report.vbs', 'compare.vbs') }
+    foreach ($name in @('launch.vbs') + $layoutScripts) {
         if (-not (Test-Path -LiteralPath (Join-Path $folder $name) -PathType Leaf)) {
             Stop-DrsEntry $DrsExit.Station "The station is incomplete: diadem/$name is missing. Reinstall the pinned station release."
         }
@@ -181,8 +188,9 @@ function Get-DrsLaunchScript([string] $Layout = 'review') {
 # DIAdem in this Windows session is used; diadem/review.vbs refuses it unless its Data Portal is empty. With no
 # DIAdem open, DIAdem.ToCommand starts one that stays hidden and holds only what DIAdem loads at startup, such as
 # its example data; the entry shows it and diadem/launch.vbs empties its Data Portal (DrsLaunchFresh) while it is
-# still the only DIAdem.
-function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem, [string] $Layout = 'review') {
+# still the only DIAdem. -Compare (E4) holds run B's Tdms, the Anchor text and both anchor instants, AnchorA and
+# AnchorB, which diadem/launch.vbs passes to DrsCompareOpen once run A's review is open.
+function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem, [string] $Layout = 'review', [hashtable] $Compare = $null) {
     $layoutName = if ($Layout -eq 'requirements') { 'requirements review' } else { 'review' }
     $openProcedure = if ($Layout -eq 'requirements') { 'DrsLaunchOpenRequirements' } else { 'DrsLaunchOpen' }
     $launch = Get-DrsLaunchScript $Layout
@@ -230,6 +238,12 @@ function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem, [string] 
             Set-DrsVariable $diadem 'DrsLaunchTdms' $Tdms
             Set-DrsVariable $diadem 'DrsLaunchFresh' $(if ($fresh) { '1' } else { '0' })
             Set-DrsVariable $diadem 'DrsLaunchResult' 'pending'
+            if ($null -ne $Compare) {
+                Set-DrsVariable $diadem 'DrsLaunchCompareTdms' $Compare.Tdms
+                Set-DrsVariable $diadem 'DrsLaunchCompareAnchor' $Compare.Anchor
+                Set-DrsVariable $diadem 'DrsLaunchAnchorA' ([double] $Compare.AnchorA)
+                Set-DrsVariable $diadem 'DrsLaunchAnchorB' ([double] $Compare.AnchorB)
+            }
             Invoke-DrsCommand $diadem ('ScriptStart("{0}", "{1}")' -f $launch, $openProcedure)
             $result = $null
             if ($diadem.VariantVarGet('DrsLaunchResult', [ref] $result) -ne 1) { $result = 'unreadable' }

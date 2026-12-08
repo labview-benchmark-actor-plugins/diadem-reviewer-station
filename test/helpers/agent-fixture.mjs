@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { convertRun, injectedDettSource, injectedVisaSource } from '../../src/convert.mjs';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import {
+  convertRun, injectedDettSource, injectedVisaSource, STATION_MARKER_KIND, STATION_MARKERS_FILE, STATION_MARKERS_SCHEMA,
+} from '../../src/convert.mjs';
 import { syntheticDettTrace, syntheticVisaCalls, writeSyntheticRun } from '../../src/synthetic-run.mjs';
 import { Agent } from '../../src/agent.mjs';
 import { StubDriver } from '../../src/agent-stub.mjs';
@@ -10,7 +12,8 @@ import { SALT_FILE } from '../../src/agent-store.mjs';
 export const TEST_SALT = Buffer.alloc(32, 0x42);
 export const LABELS = ['invented clip start', 'invented middle marker', 'invented clip end'];
 
-export async function agentFixture(parent) {
+// stationMarkers are written as a sidecar the station already holds, so it can carry a label that adding refuses.
+export async function agentFixture(parent, { stationMarkers = [] } = {}) {
   const run = await writeSyntheticRun(parent, {
     frames: false, gpu: false, resources: { atMs: [0, 200, 600], disks: [], counters: [] },
     markers: [100, 200, 700].map((instantMs, i) => ({
@@ -27,14 +30,24 @@ export async function agentFixture(parent) {
   Object.assign(dett.events[4], { eventType: 26, vi: dett.events[3].vi });
   const visa = syntheticVisaCalls(run.t0Us, { offsetsUs: [-50000, 100000, 200000, 600000, 700000] });
   const stationRoot = join(parent, 'station');
-  const converted = await convertRun({
+  if (stationMarkers.length) {
+    const stationRunDir = join(stationRoot, basename(run.runDir));
+    await mkdir(stationRunDir, { recursive: true });
+    const markers = stationMarkers.map(({ id, instantMs, label }) => ({
+      id, kind: STATION_MARKER_KIND, instantMs, label, createdAt: '2031-03-14T09:40:00.000Z',
+    }));
+    await writeFile(join(stationRunDir, STATION_MARKERS_FILE), `${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers }, null, 2)}\n`);
+  }
+  // reconvert converts the run again from the same invented traces, as tools/station-marker.mjs does after an edit.
+  const reconvert = () => convertRun({
     runDir: run.runDir, stationRoot, dett: injectedDettSource(dett), visa: injectedVisaSource(visa),
   });
+  const converted = await reconvert();
   await writeFile(join(stationRoot, SALT_FILE), TEST_SALT);
   let marker = 0;
   const agent = new Agent({ driverFactory: () => new StubDriver({ markerId: () => `invented-station-${++marker}` }) });
   const args = { runDir: run.runDir, stationRoot };
-  return { run, converted, args, agent };
+  return { run, converted, args, agent, reconvert };
 }
 
 export async function treeDigest(directory) {

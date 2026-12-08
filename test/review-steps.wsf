@@ -1,0 +1,1009 @@
+<?xml version="1.0"?>
+<job id="ReviewSteps">
+  <script language="JScript"><![CDATA[
+// A NaN as DIAdem hands one to VBScript: a double that compares unordered.
+function JsNaN() { return NaN; }
+  ]]></script>
+  <script language="VBScript"><![CDATA[
+' Stand-ins for the DIAdem objects the review's steps, caption, timing sheet, menu and station markers touch; no
+' DIAdem is started. test/review-steps.test.mjs writes the run's channels on stdin, then one operation per line,
+' and compares each result with the agent stub on the same run.
+SetLocale 1033
+
+Class TChannel
+  Public Name, UnitSymbol, DataType
+  Private items, count
+  Private Sub Class_Initialize()
+    count = 0
+    ReDim items(15)
+  End Sub
+  Public Property Get Size()
+    Size = count
+  End Property
+  ' Like DIAdem 2026 in a native check (#55), a text value with a character outside the Basic Multilingual Plane does
+  ' not read.
+  Public Property Get Values(row)
+    Dim i
+    valueReads = valueReads + 1
+    If row < 1 Or row > count Then Err.Raise 9, "Test", "Row " & row & " of " & Name & " is out of range."
+    If VarType(items(row - 1)) = vbString Then
+      For i = 1 To Len(items(row - 1))
+        If (AscW(Mid(items(row - 1), i, 1)) And &HF800&) = &HD800& Then
+          Err.Raise 211, "Test", "The index " & row & " is outside the valid range for the Values property."
+        End If
+      Next
+    End If
+    Values = items(row - 1)
+  End Property
+  Public Property Let Values(row, value)
+    If row < 1 Or row > count + 1 Then Err.Raise 9, "Test", "Row " & row & " of " & Name & " is out of range."
+    If row - 1 > UBound(items) Then ReDim Preserve items(2 * row)
+    items(row - 1) = value
+    If row > count Then count = row
+  End Property
+  Public Function GetReference(kind)
+    GetReference = Name
+  End Function
+  ' As DIAdem's GetValuesBlock with its default array mode: count values from row index, in one call. A text value DIAdem
+  ' cannot read fails the block, as Values does. Each block read, even one that fails, takes 1 ms of the test's clock.
+  Public Function GetValuesBlock(index, n)
+    Dim block, i, j
+    blockReads = blockReads + 1
+    clockMs = clockMs + 1
+    If index < 1 Or n < 1 Or index + n - 1 > count Then Err.Raise 9, "Test", "Rows " & index & " to " & (index + n - 1) & " of " & Name & " are out of range."
+    ReDim block(n - 1)
+    For i = 0 To n - 1
+      If VarType(items(index - 1 + i)) = vbString Then
+        For j = 1 To Len(items(index - 1 + i))
+          If (AscW(Mid(items(index - 1 + i), j, 1)) And &HF800&) = &HD800& Then
+            Err.Raise 211, "Test", "A value of " & Name & " cannot be read."
+          End If
+        Next
+      End If
+      block(i) = items(index - 1 + i)
+    Next
+    GetValuesBlock = block
+  End Function
+  Public Sub Fill(values)
+    items = values
+    count = UBound(values) + 1
+  End Sub
+End Class
+
+Class TNamed
+  Public Name, Value, Channels, Properties
+End Class
+
+' A root property whose text value DIAdem 2026 cannot read back (#55).
+Class TUnreadable
+  Public Name
+  Public Property Get Value()
+    Err.Raise 211, "Test", "The value of " & Name & " cannot be read."
+  End Property
+End Class
+
+' An ordered collection by name or 1-based index, as the Data Portal's lists are.
+Class TList
+  Private items
+  Private Sub Class_Initialize()
+    Set items = CreateObject("Scripting.Dictionary")
+    items.CompareMode = vbTextCompare
+  End Sub
+  Private Function KeyOf(nameOrIndex)
+    If VarType(nameOrIndex) = vbString Then
+      KeyOf = nameOrIndex
+    Else
+      KeyOf = items.Keys()(nameOrIndex - 1)
+    End If
+    If Not items.Exists(KeyOf) Then Err.Raise 9, "Test", "No item " & nameOrIndex
+  End Function
+  Public Property Get Count()
+    Count = items.Count
+  End Property
+  Public Function Exists(name)
+    Exists = items.Exists(name)
+  End Function
+  Public Default Function Item(nameOrIndex)
+    Set Item = items(KeyOf(nameOrIndex))
+  End Function
+  Public Sub Remove(nameOrIndex)
+    items.Remove KeyOf(nameOrIndex)
+  End Sub
+  Public Sub PutObject(name, entry)
+    Set items(name) = entry
+  End Sub
+  Public Function Add(name, dataType)
+    Dim channel
+    Set channel = New TChannel
+    channel.Name = name
+    channel.DataType = dataType
+    Call PutObject(name, channel)
+    Set Add = channel
+  End Function
+  Public Sub Put(name, value)
+    Dim entry
+    Set entry = New TNamed
+    entry.Name = name
+    entry.Value = value
+    Call PutObject(name, entry)
+  End Sub
+End Class
+
+Class TGroups
+  Public List
+  Private Sub Class_Initialize()
+    Set List = New TList
+  End Sub
+  Public Property Get Count()
+    Count = List.Count
+  End Property
+  Public Default Function Item(nameOrIndex)
+    Set Item = List(nameOrIndex)
+  End Function
+  Public Function Exists(name)
+    Exists = List.Exists(name)
+  End Function
+  Public Function Add(name)
+    Dim group
+    Set group = New TNamed
+    group.Name = name
+    Set group.Channels = New TList
+    Set group.Properties = New TList
+    Call List.PutObject(name, group)
+    Set Add = group
+  End Function
+  Public Sub Remove(nameOrIndex)
+    Call List.Remove(nameOrIndex)
+  End Sub
+End Class
+
+Class TRoot
+  Public ChannelGroups, Properties
+End Class
+
+Class TData
+  Public Root
+End Class
+
+' Once Events is on, moving the cursor runs DrsCursorChanged before the next statement, as DIAdem's OnCursorChanged
+' may for a cursor moved by a script; with changeOnly, only a cursor that moves to another X runs it.
+Class TCursor
+  Public Sheet, [Type], Mode, Events
+  Private position
+  Public Property Get X1
+    X1 = position
+  End Property
+  Public Property Let X1(value)
+    Dim moved
+    moved = True
+    If Not IsEmpty(position) Then moved = (position <> value)
+    position = value
+    If moved And View.AutoRefresh Then viewDirty = True
+    If Events Then
+      If moved Or Not changeOnly Then Call DrsCursorChanged(Me)
+    End If
+  End Property
+End Class
+
+' The caption counts its writes, and those made while VIEW refreshes itself (E6). A caption, picture or cursor changed
+' while VIEW refreshes itself waits for VIEW to draw it (viewDirty).
+Class TText
+  Private value
+  Public Property Get Text()
+    Text = value
+  End Property
+  Public Property Let Text(newValue)
+    value = newValue
+    captionWrites = captionWrites + 1
+    If View.AutoRefresh Then
+      liveCaptions = liveCaptions + 1
+      viewDirty = True
+    End If
+  End Property
+End Class
+
+Class TPicture
+  Private value
+  Public Property Get FileName()
+    FileName = value
+  End Property
+  Public Property Let FileName(newValue)
+    value = newValue
+    pictureWrites = pictureWrites + 1
+    If View.AutoRefresh Then viewDirty = True
+  End Property
+End Class
+
+Class TCurve
+  Public [Type], XName, YName
+End Class
+
+Class TCurves
+  Public Items
+  Private Sub Class_Initialize()
+    Items = Array()
+  End Sub
+  Public Function Add(x, y)
+    Dim curve
+    Set curve = New TCurve
+    curve.XName = x
+    curve.YName = y
+    ReDim Preserve Items(UBound(Items) + 1)
+    Set Items(UBound(Items)) = curve
+    Set Add = curve
+  End Function
+End Class
+
+Class TChart
+  Public Curves2D
+  Private Sub Class_Initialize()
+    Set Curves2D = New TCurves
+  End Sub
+End Class
+
+Class TArea
+  Public Name, Sheet, DisplayObj, TagTemporary
+  Private objType
+  Public Property Get DisplayObjType()
+    DisplayObjType = objType
+  End Property
+  Public Property Let DisplayObjType(kind)
+    objType = kind
+    Select Case kind
+      Case "TextBox"
+        Set DisplayObj = New TText
+      Case "Picture"
+        Set DisplayObj = New TPicture
+      Case "CurveChart2D"
+        Set DisplayObj = New TChart
+      Case Else
+        Err.Raise 1515, "Test", "Unexpected display " & kind
+    End Select
+  End Property
+  Public Function SplitBottom(areaName, ratio)
+    Set SplitBottom = Sheet.NewArea(areaName)
+  End Function
+End Class
+
+Class TSheet
+  Public Name, TagTemporary, Cursor, ActiveArea
+  Private areaList
+  Private Sub Class_Initialize()
+    Set areaList = CreateObject("Scripting.Dictionary")
+    Set Cursor = New TCursor
+    Set Cursor.Sheet = Me
+    Set ActiveArea = NewArea("Area")
+  End Sub
+  Public Function NewArea(areaName)
+    Dim area
+    Set area = New TArea
+    area.Name = areaName
+    Set area.Sheet = Me
+    Set areaList(areaName) = area
+    Set NewArea = area
+  End Function
+  Public Function Areas(areaName)
+    If Not areaList.Exists(areaName) Then Err.Raise 9, "Test", "No area " & areaName
+    Set Areas = areaList(areaName)
+  End Function
+End Class
+
+Class TSheets
+  Public List
+  Private Sub Class_Initialize()
+    Set List = CreateObject("Scripting.Dictionary")
+  End Sub
+  Public Function Exists(name)
+    Exists = List.Exists(name)
+  End Function
+  Public Function Add(name)
+    Dim sheet
+    Set sheet = New TSheet
+    sheet.Name = name
+    Set List(name) = sheet
+    Set Add = sheet
+  End Function
+  Public Sub Remove(name)
+    List.Remove name
+  End Sub
+End Class
+
+Class TEvents
+  Public OnCursorChanged, OnShowingContextMenu, OnContextMenuPointSelected
+End Class
+
+' Refresh has no effect while AutoRefresh is FALSE (DIAdem help, "Method: Refresh for View"), so such a Refresh is counted apart.
+' Turning AutoRefresh back on redraws the whole layout as a Refresh does (#77, on the laptop), so it counts as one. A
+' Refresh's whole redraw may still be under way when the script goes on (L1 in #81's review), so here it is drawn when
+' the message queue is next processed.
+Class TView
+  Public Sheets, Events, ActiveSheet
+  Private auto
+  Private Sub Class_Initialize()
+    auto = True
+  End Sub
+  Public Property Get AutoRefresh()
+    AutoRefresh = auto
+  End Property
+  Public Property Let AutoRefresh(value)
+    If value And Not auto Then
+      refreshes = refreshes + 1
+      fullRedraw = True
+      Call Draw()
+    End If
+    auto = CBool(value)
+  End Property
+  Public Sub Refresh()
+    refreshes = refreshes + 1
+    If auto Then fullRedraw = True Else deadRefreshes = deadRefreshes + 1
+  End Sub
+End Class
+
+Class TPoint
+  Public Text, ID, Tag
+End Class
+
+Class TPoints
+  Public Used, Added
+  Private Sub Class_Initialize()
+    Set Used = CreateObject("Scripting.Dictionary")
+    Added = Array()
+  End Sub
+  Public Function IsIDUsed(id)
+    IsIDUsed = Used.Exists(CLng(id))
+  End Function
+  Public Function Add(text, id)
+    Dim point
+    If Used.Exists(CLng(id)) Then Err.Raise 1515, "Test", "Context-menu ID " & id & " is already used."
+    Used(CLng(id)) = True
+    Set point = New TPoint
+    point.Text = text
+    point.ID = id
+    ReDim Preserve Added(UBound(Added) + 1)
+    Set Added(UBound(Added)) = point
+    Set Add = point
+  End Function
+End Class
+
+Dim Data, View, eRefTypeNameName, DataTypeChnFloat64, fso, librarySource, libraryFile, testLog, answers, nodeFails
+Dim closeFailure, reviewSheet, reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks, sequence, answerIndex, failure
+Dim added, displaced, originalValue, checkCode, stepCode, stepRuns, hideFolder, resultFails
+' What a step costs (E6): cursor callbacks, VIEW refreshes, caption and picture writes, channel values read one by one and
+' blocks read; changeOnly runs the cursor callback only for a cursor that moves.
+Dim cursorCalls, refreshes, deadRefreshes, captionWrites, liveCaptions, pictureWrites, valueReads, blockReads, changeOnly
+' The test's clock in ms, which moves only when VIEW draws or a block is read, stopwatch 49's start, a change and a whole
+' redraw VIEW has still to draw, and the global variables declared with GlobalDim (E6). For the step lists (E6): the list
+' the last step got, and how many steps got the same list object as the step before or another one.
+Dim clockMs, watchStart, viewDirty, fullRedraw, globalNames, lastList, sameLists, otherLists
+eRefTypeNameName = 3
+DataTypeChnFloat64 = 8
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set libraryFile = fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\review.vbs"), 1)
+librarySource = libraryFile.ReadAll
+libraryFile.Close
+' Keep every step, caption, menu and station marker procedure real; record the review's close, Node.js runs and
+' reopen around them, and fail the result file's read or delete on request. Node.js runs for real. The cursor callback
+' is counted.
+Dim seam
+For Each seam In Array("Sub DrsCursorChanged(cursor)", "Sub DrsOpenReview(tdms)", "Function DrsCloseReview(groupCount, rootValues, callbacks)", "Function DrsRunNode(command)", _
+                       "  DrsRunNode = CreateObject(", "Function DrsReadResult(fso, file)", "  DrsReadResult = Empty", _
+                       "Then DrsReadResult = Array(", "Sub DrsDeleteResult(fso, file)", "Function DrsStepListFor(key, kind, cols, times, a, b)", _
+                       "  Set DrsStepListFor = list")
+  If UBound(Split(librarySource, seam)) <> 1 Then Err.Raise 1515, "Test", "Expected one " & seam & " in review.vbs."
+Next
+librarySource = Replace(librarySource, "Sub DrsCursorChanged(cursor)", "Sub DrsCursorChangedUnderTest(cursor)")
+librarySource = Replace(librarySource, "Sub DrsOpenReview(tdms)", "Sub DrsOpenReviewUnderTest(tdms)")
+librarySource = Replace(librarySource, "Function DrsCloseReview(groupCount, rootValues, callbacks)", "Function DrsCloseReviewUnderTest(groupCount, rootValues, callbacks)")
+librarySource = Replace(librarySource, "Function DrsRunNode(command)", "Function DrsRunNodeUnderTest(command)")
+librarySource = Replace(librarySource, "  DrsRunNode = CreateObject(", "  DrsRunNodeUnderTest = CreateObject(")
+librarySource = Replace(librarySource, "Function DrsReadResult(fso, file)", "Function DrsReadResultUnderTest(fso, file)")
+librarySource = Replace(librarySource, "  DrsReadResult = Empty", "  DrsReadResultUnderTest = Empty")
+librarySource = Replace(librarySource, "Then DrsReadResult = Array(", "Then DrsReadResultUnderTest = Array(")
+librarySource = Replace(librarySource, "Sub DrsDeleteResult(fso, file)", "Sub DrsDeleteResultUnderTest(fso, file)")
+librarySource = Replace(librarySource, "Function DrsStepListFor(key, kind, cols, times, a, b)", "Function DrsStepListForUnderTest(key, kind, cols, times, a, b)")
+librarySource = Replace(librarySource, "  Set DrsStepListFor = list", "  Set DrsStepListForUnderTest = list")
+ExecuteGlobal librarySource
+Set libraryFile = fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\time-steps.vbs"), 1)
+ExecuteGlobal libraryFile.ReadAll
+libraryFile.Close
+' The E7 agent's bridge (#55) runs the same review user commands. Its check that review.vbs is registered, ItemInfoGet of
+' DrsReviewTdms, holds while bridgeLoaded is True.
+Dim bridgeLoaded, bridgeSource
+bridgeLoaded = True
+Set libraryFile = fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\agent-bridge.vbs"), 1)
+bridgeSource = libraryFile.ReadAll
+libraryFile.Close
+If UBound(Split(bridgeSource, "  DrsAgentReviewLoaded = ItemInfoGet(""DrsReviewTdms"")")) <> 1 Then Err.Raise 1515, "Test", "Expected the bridge's review check."
+ExecuteGlobal Replace(bridgeSource, "  DrsAgentReviewLoaded = ItemInfoGet(""DrsReviewTdms"")", "  DrsAgentReviewLoaded = bridgeLoaded")
+' Stand-ins for diadem/report.vbs's registered user commands: each raises reportRaise, the error text as DIAdem hands it
+' to the bridge (DIAdem 2026 puts its own words before an error raised in a registered user command).
+Dim reportRaise
+reportRaise = ""
+Function DrsReportCursor()
+  Err.Raise vbObjectError + 1516, "DIAdem", reportRaise
+End Function
+Function DrsReportClip(fromRow, toRow)
+  Err.Raise vbObjectError + 1516, "DIAdem", reportRaise
+End Function
+
+Sub Note(entry)
+  If Len(testLog) > 0 Then testLog = testLog & ";"
+  testLog = testLog & entry
+End Sub
+
+Sub DrsCursorChanged(cursor)
+  cursorCalls = cursorCalls + 1
+  Call DrsCursorChangedUnderTest(cursor)
+End Sub
+
+' E6: whether a step got the same list object as the step before (Is), not a copy of it.
+Function DrsStepListFor(key, kind, cols, times, a, b)
+  Dim list
+  Set list = DrsStepListForUnderTest(key, kind, cols, times, a, b)
+  If IsObject(lastList) Then
+    If list Is lastList Then sameLists = sameLists + 1 Else otherLists = otherLists + 1
+  Else
+    otherLists = otherLists + 1
+  End If
+  Set lastList = list
+  Set DrsStepListFor = list
+End Function
+
+Function DrsCloseReview(groupCount, rootValues, callbacks)
+  Call Note("close")
+  If Not IsArray(callbacks) Or Not IsObject(rootValues) Or groupCount <> reviewGroupCount Then Err.Raise 1515, "Test", "The review's open state was not kept."
+  DrsCloseReview = closeFailure
+End Function
+
+' nodeFails "on" fails every Node.js start, "step" only the station marker step's, after its result file is checked.
+Function DrsRunNode(command)
+  Dim at, file, folder
+  If InStr(command, " check-result ") > 0 Then
+    Call Note("check")
+    If nodeFails = "on" Then Err.Raise 70, "Test", "Permission denied (test)."
+    If IsEmpty(checkCode) Then DrsRunNode = DrsRunNodeUnderTest(command) Else DrsRunNode = checkCode
+    Exit Function
+  End If
+  ' The UTC offset passed to tools/station-marker.mjs, if any, is logged with the run.
+  at = InStr(command, " --utc-offset=")
+  If at > 0 Then Call Note("node" & Mid(command, at, Len(" --utc-offset=+00:00"))) Else Call Note("node")
+  If nodeFails <> "off" Then Err.Raise 70, "Test", "Permission denied (test)."
+  at = InStrRev(command, " --result ")
+  file = Mid(command, at + Len(" --result ") + 1, Len(command) - at - Len(" --result ") - 1)
+  If Not IsEmpty(stepCode) Then
+    ' stepRuns: the step runs for real and saves its edit, then Node.js fails before it writes the result.
+    If stepRuns Then
+      Call DrsRunNodeUnderTest(command)
+      If fso.FileExists(file) Then Call fso.DeleteFile(file)
+    End If
+    DrsRunNode = stepCode
+    Exit Function
+  End If
+  If Not hideFolder Then
+    DrsRunNode = DrsRunNodeUnderTest(command)
+    Exit Function
+  End If
+  ' The result file's folder is away while the step runs, as if it changed after the check.
+  folder = fso.GetParentFolderName(file)
+  Call fso.MoveFolder(folder, folder & "-away")
+  DrsRunNode = DrsRunNodeUnderTest(command)
+  Call fso.MoveFolder(folder & "-away", folder)
+End Function
+
+Function DrsReadResult(fso, file)
+  If resultFails = "read" Then Err.Raise 70, "Test", "Permission denied (test)."
+  DrsReadResult = DrsReadResultUnderTest(fso, file)
+End Function
+
+Sub DrsDeleteResult(fso, file)
+  If resultFails = "delete" Then Err.Raise 70, "Test", "Permission denied (test)."
+  Call DrsDeleteResultUnderTest(fso, file)
+End Sub
+
+Sub DrsOpenReview(tdms)
+  Call Note("open")
+  If tdms <> reviewTdms Then Err.Raise 1515, "Test", "Reopened another run.tdms."
+  Call DrsForgetSteps()
+  Set View.ActiveSheet = reviewSheet
+  Call DrsReviewOpened(tdms, reviewGroupCount, reviewRoot, reviewCallbacks)
+End Sub
+
+' DIAdem's window, stopwatch, message queue and global variables for time-steps.vbs. Time passes when VIEW draws, when
+' the message queue is processed or AutoRefresh is turned back on: 50 ms for a whole redraw after a Refresh, else 1 ms
+' for the changes it has still to draw; and 1 ms for each block read. A sample that ends before VIEW draws the step is
+' 0 ms.
+Sub WndShow(window, mode)
+End Sub
+
+Sub StopWatchReset(watch)
+  watchStart = clockMs
+End Sub
+
+Function StopWatch(watch)
+  StopWatch = (clockMs - watchStart) / 1000
+End Function
+
+Sub Draw()
+  If fullRedraw Then clockMs = clockMs + 50 Else clockMs = clockMs + 1
+  fullRedraw = False
+  viewDirty = False
+End Sub
+
+Sub ProcessMessages()
+  If viewDirty Or fullRedraw Then Call Draw()
+End Sub
+
+Function ItemInfoGet(name)
+  ItemInfoGet = globalNames.Exists(name)
+End Function
+
+Sub GlobalDim(name)
+  If globalNames.Exists(name) Then Err.Raise 1515, "Test", name & " is declared twice."
+  globalNames(name) = True
+  ExecuteGlobal "Dim " & name
+End Sub
+
+Sub LogFileWrite(text)
+  Call Note("logfile")
+End Sub
+
+Function MsgBoxDisp(text, buttons, kind)
+  Call Note("message:" & DrsHex(text))
+  MsgBoxDisp = "IDOk"
+End Function
+
+Function InputBoxDisp(texts, title, defaults)
+  Dim answer
+  If IsArray(defaults) Then Call Note("defaults:" & DrsHex(Join(defaults, "|"))) Else Call Note("defaults:" & DrsHex(defaults))
+  If answerIndex > UBound(answers) Then Err.Raise 1515, "Test", "No answer for " & title
+  answer = answers(answerIndex)
+  answerIndex = answerIndex + 1
+  If answer = "N" Then
+    InputBoxDisp = Null
+  ElseIf answer = "E" Then
+    InputBoxDisp = ""
+  ElseIf IsArray(texts) Then
+    InputBoxDisp = Split(Unhex(answer), "|")
+  Else
+    InputBoxDisp = Unhex(answer)
+  End If
+End Function
+
+Function Unhex(text)
+  Dim i
+  Unhex = ""
+  For i = 1 To Len(text) Step 4
+    Unhex = Unhex & ChrW(CLng("&H" & Mid(text, i, 4)))
+  Next
+End Function
+
+' N is NoValue, E an empty value, M is NaN, S<hex> text, T<ns> an instant in seconds, D<sign><high>_<low>_<exponent> the
+' double (high * 2^26 + low) * 2^exponent exactly.
+Function Decode(token)
+  Dim parts, value, i
+  Select Case Left(token, 1)
+    Case "N"
+      Decode = Null
+    Case "E"
+      Decode = Empty
+    Case "M"
+      Decode = JsNaN()
+    Case "S"
+      Decode = Unhex(Mid(token, 2))
+    Case "T"
+      Decode = CDbl(Mid(token, 2)) / 1000000000
+    Case "D"
+      parts = Split(Mid(token, 3), "_")
+      value = CDbl(parts(0)) * 67108864 + CDbl(parts(1))
+      For i = 1 To Abs(CLng(parts(2)))
+        If CLng(parts(2)) < 0 Then value = value / 2 Else value = value * 2
+      Next
+      If Mid(token, 2, 1) = "-" Then value = -value
+      Decode = value
+    Case Else
+      Err.Raise 1515, "Test", "Unknown value " & token
+  End Select
+End Function
+
+Sub Check(label, actual, expected)
+  If CStr(actual) <> CStr(expected) Then Err.Raise 1515, "Test", label & ": expected " & expected & "; got " & actual
+End Sub
+
+Function Attempt(code)
+  On Error Resume Next
+  Attempt = ""
+  Execute code
+  If Err.Number <> 0 Then Attempt = Err.Description
+End Function
+
+Sub UnitChecks()
+  Dim nan
+  nan = JsNaN()
+  Call Check("NaN is no value", DrsIsValue(nan), False)
+  Call Check("NaN is still above 1 in VBScript", nan > 1, True)
+  Call Check("NoValue is no value", DrsIsValue(Null), False)
+  Call Check("Empty is no value", DrsIsValue(Empty), False)
+  Call Check("Text is no value", DrsIsValue("1"), False)
+  Call Check("Zero is a value", DrsIsValue(0), True)
+  Call Check("Decimal point", DrsParseInput(" 12.5 ", False), 12.5)
+  Call Check("Decimal comma", DrsParseInput("12,25", False), 12.25)
+  Call Check("Empty input", IsEmpty(DrsParseInput("  ", True)), True)
+  Call Check("Whole number", DrsParseInput("-26", True), -26)
+  Call Check("Fraction for a whole number", Attempt("Call DrsParseInput(""2.5"", True)"), "Give a number such as 12 or 12.5.")
+  Call Check("Text for a number", Attempt("Call DrsParseInput(""1e3"", False)"), "Give a number such as 12 or 12.5.")
+  Call Check("Surrogate pair is one character", DrsCodePoints("a" & ChrW(&HD83D) & ChrW(&HDE00) & "b"), 3)
+  Call Check("Lone surrogate is one character", DrsCodePoints(ChrW(&HD83D) & "b"), 2)
+  Call Check("UTF-16 hex", DrsHex("A" & ChrW(&HE9) & ChrW(&HD83D) & ChrW(&HDE00)), "004100E9D83DDE00")
+  Call Check("Folder argument", DrsArg("C:\station\"), """C:\station\.""")
+  Call Check("File argument", DrsArg("C:\a b\c.mjs"), """C:\a b\c.mjs""")
+  Call Check("NaN duration never matches", DrsFirstMatches("visa", nan, 0), False)
+  Call Check("NoValue duration never matches", DrsFirstMatches("visa", Null, 0), False)
+  Call Check("Equal duration is not slower", DrsFirstMatches("visa", 0.5, 0.5), False)
+  Call Check("NaN type never matches", DrsFirstMatches("dett", nan, 26), False)
+  Call Check("Empty VI is a VI, not any", DrsViMatches("x.vi", ""), False)
+  Call Check("VI matches exactly", DrsViMatches("x.vi", "X.vi"), False)
+  Call Check("Distinct keys for any and empty", DrsKeyPart(Empty) <> DrsKeyPart(""), True)
+  Call Check("Distinct keys beyond 15 digits", DrsKeyPart(0.1) <> DrsKeyPart(0.1 + 2 ^ -56), True)
+  Call Check("One key for one number", DrsKeyPart(26) = DrsKeyPart(CLng(26)), True)
+  Call Check("Distinct keys for a number and its text", DrsKeyPart(26) <> DrsKeyPart("26"), True)
+  Call Check("Exact key", DrsKeyPart(0.5), "#+0_1_-1")
+  Call Check("Exact negative key", DrsKeyPart(-3 * 2 ^ 60), "#-100663296_0_9")
+  Call Check("Readable text", DrsText(ChannelOf(Array("Estaci" & ChrW(&HF3) & "n " & ChrW(&H2713))), 1, Null), "Estaci" & ChrW(&HF3) & "n " & ChrW(&H2713))
+  Call Check("Text DIAdem cannot read", DrsText(ChannelOf(Array("a" & ChrW(&HD83D) & ChrW(&HDE00))), 1, "fallback"), "fallback")
+  Call Check("No error left after unreadable text", Err.Number, 0)
+  Call Check("Unreadable VI is no VI", DrsViMatches(DrsText(ChannelOf(Array(ChrW(&HD83D) & ChrW(&HDE00))), 1, Null), ""), False)
+  Call Check("NaN is the same as NaN", DrsSameValue(nan, nan), True)
+  Call Check("NaN is not a number", DrsSameValue(nan, 1) Or DrsSameValue(1, nan), False)
+  Call Check("NoValue is the same as NoValue", DrsSameValue(Null, Null), True)
+  Call Check("NoValue is not empty text", DrsSameValue(Null, "") Or DrsSameValue("", Null), False)
+  Call Check("Text compares exactly", DrsSameValue("a", "A"), False)
+  Call Check("Text is not a number", DrsSameValue("1", 1), False)
+  Call Check("Equal numbers", DrsSameValue(0.25, 0.25), True)
+  Call Check("Zero interval", DrsIntervalClass(0, 0.1), 1)
+  Call Check("A tenth of the median", DrsIntervalClass(0.01, 0.1), 1)
+  Call Check("Twice the median", DrsIntervalClass(2 * 0.1, 0.1), 20)
+  Call Check("Above twice the median", DrsIntervalClass(0.20000000000000004, 0.1), 21)
+  Call Check("Four times the median", DrsIntervalClass(4 * 0.1, 0.1), 40)
+  Call Check("Above four times the median", DrsIntervalClass(0.4000000000000001, 0.1), 0)
+  Call Check("Negative UTC offset", DrsUtcOffsetText(-300), "-05:00")
+  Call Check("UTC offset with minutes", DrsUtcOffsetText(330), "+05:30")
+  Call Check("Zero UTC offset", DrsUtcOffsetText(0), "+00:00")
+  Call Check("Lowest UTC offset", DrsUtcOffsetText(-720), "-12:00")
+  Call Check("Highest UTC offset", DrsUtcOffsetText(840), "+14:00")
+  Call Check("UTC offset above +14:00", DrsUtcOffsetText(841), "")
+  Call Check("UTC offset of part of a minute", DrsUtcOffsetText(2.5), "")
+  Call Check("NaN UTC offset", DrsUtcOffsetText(nan), "")
+  Call Check("Text UTC offset", DrsUtcOffsetText("60"), "")
+  WScript.Echo "U" & vbTab & "ok"
+End Sub
+
+Function ChannelOf(values)
+  Dim i
+  Set ChannelOf = New TChannel
+  For i = 0 To UBound(values)
+    ChannelOf.Values(i + 1) = values(i)
+  Next
+End Function
+
+Sub OpenTestReview(fields)
+  Dim area
+  Call DrsForgetSteps()
+  reviewTdms = Unhex(fields(1))
+  Call DrsReviewSetTools(Unhex(fields(2)))
+  Set reviewSheet = View.Sheets.Add("DRS Review")
+  reviewSheet.TagTemporary = "drs-review/run@1"
+  Set area = reviewSheet.NewArea("Frame")
+  area.DisplayObjType = "Picture"
+  area.DisplayObj.FileName = ""
+  Set area = reviewSheet.NewArea("Frame details")
+  area.DisplayObjType = "TextBox"
+  Set View.ActiveSheet = reviewSheet
+  reviewGroupCount = 1
+  Set reviewRoot = CreateObject("Scripting.Dictionary")
+  reviewCallbacks = Array("", "", "")
+  View.Events.OnCursorChanged = ""
+  closeFailure = ""
+  nodeFails = "off"
+  checkCode = Empty
+  stepCode = Empty
+  stepRuns = False
+  hideFolder = False
+  resultFails = "off"
+  reviewSheet.Cursor.X1 = 0
+  ' As DrsBuildReview leaves it: the E6 timing starts here.
+  DrsReviewOpenX = reviewSheet.Cursor.X1
+  Call DrsReviewOpened(reviewTdms, reviewGroupCount, reviewRoot, reviewCallbacks)
+  reviewSheet.Cursor.Events = True
+End Sub
+
+Sub Report(status, value)
+  Dim x
+  x = ""
+  If IsObject(View.ActiveSheet) Then
+    If Not View.ActiveSheet Is Nothing Then x = CStr(Round(View.ActiveSheet.Cursor.X1 * 1000000000))
+  End If
+  sequence = sequence + 1
+  WScript.Echo "R" & vbTab & sequence & vbTab & status & vbTab & DrsHex("" & value) & vbTab & x & vbTab & _
+    DrsHex("" & reviewSheet.Areas("Frame details").DisplayObj.Text) & vbTab & DrsHex(testLog)
+  testLog = ""
+End Sub
+
+Function DecodeOrAny(token)
+  If token = "*" Then DecodeOrAny = Empty Else DecodeOrAny = Decode(token)
+End Function
+
+Function DrsAgentNs(value)
+  If IsEmpty(value) Then DrsAgentNs = "empty" Else DrsAgentNs = CStr(Round(value * 1000000000))
+End Function
+
+Sub Run(fields)
+  Dim result, point, entry, tags, i, group
+  Select Case fields(1)
+    Case "set"
+      reviewSheet.Cursor.X1 = Decode(fields(2))
+    Case "frame"
+      result = DrsStepFrame(fields(2))
+    Case "marker"
+      result = DrsStepMarker(fields(2))
+    Case "gap"
+      result = DrsStepGap(fields(2))
+    Case "dett"
+      result = DrsStepDett(fields(2), DecodeOrAny(fields(3)), DecodeOrAny(fields(4)))
+    Case "visa"
+      result = DrsStepVisa(fields(2), Decode(fields(3)))
+    Case "menu"
+      Set point = New TPoints
+      point.Used(CLng(22000)) = True
+      point.Used(CLng(21998)) = True
+      Call DrsReviewMenuShowing(reviewSheet.Areas("Frame"), point)
+      tags = ""
+      For Each entry In point.Added
+        tags = tags & entry.ID & "=" & entry.Tag & "=" & DrsHex(entry.Text) & ","
+      Next
+      result = tags
+    Case "select"
+      answers = Array()
+      answerIndex = 0
+      If UBound(fields) >= 3 Then answers = Split(fields(3), ",")
+      Set point = New TPoint
+      point.Tag = Unhex(fields(2))
+      Call DrsReviewMenuSelected(reviewSheet.Areas("Frame"), point)
+    Case "add"
+      result = DrsAddStationMarker(Unhex(fields(2)))
+      added = result
+    Case "remove"
+      result = DrsRemoveStationMarker(Unhex(fields(2)))
+    Case "remove-added"
+      result = DrsRemoveStationMarker(added)
+    Case "group"
+      If fields(2) = "add" Then Call Data.Root.ChannelGroups.Add("Operator data") Else Call Data.Root.ChannelGroups.Remove("Operator data")
+    Case "channel"
+      ' The operator's own channel in place of the Markers group's last one: as many channels, as many values.
+      Set group = Data.Root.ChannelGroups("Markers")
+      If fields(2) = "replace" Then
+        Set displaced = group.Channels(group.Channels.Count)
+        Call group.Channels.Remove(group.Channels.Count)
+        Set entry = group.Channels.Add("Operator channel", displaced.DataType)
+        For i = 1 To displaced.Size
+          entry.Values(i) = 0
+        Next
+        If entry.Size <> displaced.Size Then Err.Raise 1515, "Test", "The operator channel is not as long."
+      Else
+        Call group.Channels.Remove("Operator channel")
+        Call group.Channels.PutObject(displaced.Name, displaced)
+      End If
+    Case "property"
+      Select Case fields(2)
+        Case "edit"
+          originalValue = Data.Root.Properties("workload").Value
+          Data.Root.Properties("workload").Value = "operator edit"
+        Case "unedit"
+          Data.Root.Properties("workload").Value = originalValue
+        Case "swap"
+          ' One root property removed and another added: as many root properties.
+          Set displaced = Data.Root.Properties(Data.Root.Properties.Count)
+          Call Data.Root.Properties.Remove(Data.Root.Properties.Count)
+          Call Data.Root.Properties.Put("Operator note", "kept")
+        Case "unswap"
+          Call Data.Root.Properties.Remove("Operator note")
+          Call Data.Root.Properties.PutObject(displaced.Name, displaced)
+        Case "unreadable"
+          Set entry = New TUnreadable
+          entry.Name = "Operator note"
+          Call Data.Root.Properties.PutObject(entry.Name, entry)
+        Case "readable"
+          Call Data.Root.Properties.Remove("Operator note")
+        Case Else
+          Err.Raise 1515, "Test", "Unknown property operation " & fields(2)
+      End Select
+    Case "nodefail"
+      nodeFails = fields(2)
+    Case "checkcode"
+      If fields(2) = "off" Then checkCode = Empty Else checkCode = CLng(fields(2))
+    Case "stepcode"
+      If fields(2) = "off" Then stepCode = Empty Else stepCode = CLng(fields(2))
+      stepRuns = (UBound(fields) >= 3)
+    Case "hidefolder"
+      hideFolder = (fields(2) = "on")
+    Case "resultfail"
+      resultFails = fields(2)
+    Case "counts"
+      ' Since the last counts: callbacks, refreshes, refreshes with AutoRefresh FALSE, caption writes, those with
+      ' AutoRefresh TRUE, picture writes, values read one by one, blocks read, and AutoRefresh now.
+      result = Join(Array(cursorCalls, refreshes, deadRefreshes, captionWrites, liveCaptions, pictureWrites, valueReads, _
+        blockReads, CStr(View.AutoRefresh)), ",")
+      Call ResetCounts()
+    Case "cursorevents"
+      changeOnly = (fields(2) = "change")
+    Case "lists"
+      ' E6, since the last lists: how many steps got another list object than the step before, how many the same one,
+      ' and how many searches the last list has made.
+      result = otherLists & "," & sameLists & "," & lastList.Searches
+      otherLists = 0
+      sameLists = 0
+    Case "timesteps"
+      Call DrsTimeMenuSteps()
+      result = Eval("DrsTimeStepsReport")
+    Case "closefail"
+      closeFailure = "[1520] Callback removal refused (test)."
+    Case "callback"
+      ' Another script's user command of the same name as DRS's on the cursor event.
+      If fields(2) = "twice" Then View.Events.OnCursorChanged = "DrsCursorChanged; DrsCursorChanged" Else View.Events.OnCursorChanged = ""
+    Case "agent"
+      ' diadem/agent-bridge.vbs as tools/diadem-agent.ps1 starts it: DrsAgentInit, the request's variables, DrsAgentRun.
+      ' Fields: operation, direction, x, number, text as hex or * for none, and the run.tdms as hex or = for the review's.
+      Call DrsAgentInit()
+      DrsAgentOp = fields(2)
+      DrsAgentDirection = fields(3)
+      If fields(4) = "*" Then DrsAgentX = 0 Else DrsAgentX = Decode(fields(4))
+      If fields(5) = "*" Then
+        DrsAgentNumber = 0
+        DrsAgentHasNumber = "0"
+      Else
+        DrsAgentNumber = Decode(fields(5))
+        DrsAgentHasNumber = "1"
+      End If
+      If fields(6) = "*" Then
+        DrsAgentText = ""
+        DrsAgentHasText = "0"
+      Else
+        DrsAgentText = fields(6)
+        DrsAgentHasText = "1"
+      End If
+      If fields(7) = "=" Then DrsAgentTdms = DrsHex(reviewTdms) Else DrsAgentTdms = fields(7)
+      DrsAgentOut = "pending"
+      Call DrsAgentRun()
+      result = DrsAgentOut & vbTab & DrsAgentNs(DrsAgentOutX0) & vbTab & DrsAgentNs(DrsAgentOutX)
+    Case "bridge"
+      bridgeLoaded = (fields(2) = "loaded")
+    Case "reportraise"
+      reportRaise = Unhex(fields(2))
+    Case "sheettag"
+      If fields(2) = "review" Then reviewSheet.TagTemporary = "drs-review/run@1" Else reviewSheet.TagTemporary = "other"
+    Case Else
+      Err.Raise 1515, "Test", "Unknown operation " & fields(1)
+  End Select
+  If IsEmpty(result) Then result = ""
+  Call Report("ok", result)
+End Sub
+
+Sub Timing()
+  Dim group, sheet, counts, i, text
+  Call DrsBuildTiming(Data.Root.ChannelGroups)
+  Set group = Data.Root.ChannelGroups("DRS Frame timing")
+  Set sheet = View.Sheets.List("DRS Frame timing")
+  counts = ""
+  If group.Channels.Exists("Count") Then
+    For i = 1 To group.Channels("Count").Size
+      counts = counts & group.Channels("Count").Values(i) & ","
+    Next
+    Call Check("Class centre unit", group.Channels("IntervalClass_s").UnitSymbol, "s")
+    Call Check("Curves", UBound(sheet.ActiveArea.DisplayObj.Curves2D.Items), 1)
+    Call Check("Histogram curve", sheet.ActiveArea.DisplayObj.Curves2D.Items(0).Type, "Spike")
+    counts = counts & Round(group.Channels("GapThreshold_s").Values(1) * 1000000000)
+  End If
+  WScript.Echo "T" & vbTab & sheet.TagTemporary & vbTab & counts & vbTab & DrsHex(sheet.Areas("Interval summary").DisplayObj.Text)
+End Sub
+
+Sub ResetCounts()
+  cursorCalls = 0
+  refreshes = 0
+  deadRefreshes = 0
+  captionWrites = 0
+  liveCaptions = 0
+  pictureWrites = 0
+  valueReads = 0
+  blockReads = 0
+End Sub
+
+Sub Load(fields)
+  Dim group, channel, i, n, a, b, values, cycle
+  Select Case fields(0)
+    Case "P"
+      Call Data.Root.Properties.Put(Unhex(fields(1)), Decode(fields(2)))
+    Case "G"
+      If Not Data.Root.ChannelGroups.Exists(fields(1)) Then Call Data.Root.ChannelGroups.Add(fields(1))
+      Call Data.Root.ChannelGroups(fields(1)).Properties.Put(fields(2), Decode(fields(3)))
+    Case "C"
+      If Not Data.Root.ChannelGroups.Exists(fields(1)) Then Call Data.Root.ChannelGroups.Add(fields(1))
+      Set channel = Data.Root.ChannelGroups(fields(1)).Channels.Add(fields(2), DataTypeChnFloat64)
+      For i = 3 To UBound(fields)
+        channel.Values(i - 2) = Decode(fields(i))
+      Next
+    Case "F"
+      ' A long channel in one line: lin is a + (row - 1) * b, const is a, cycle repeats the values given.
+      If Not Data.Root.ChannelGroups.Exists(fields(1)) Then Call Data.Root.ChannelGroups.Add(fields(1))
+      Set channel = Data.Root.ChannelGroups(fields(1)).Channels.Add(fields(2), DataTypeChnFloat64)
+      n = CLng(fields(4))
+      ReDim values(n - 1)
+      Select Case fields(3)
+        Case "lin"
+          a = Decode(fields(5))
+          b = Decode(fields(6))
+          For i = 1 To n
+            values(i - 1) = a + (i - 1) * b
+          Next
+        Case "const"
+          a = Decode(fields(5))
+          For i = 1 To n
+            values(i - 1) = a
+          Next
+        Case "cycle"
+          ReDim cycle(UBound(fields) - 5)
+          For i = 0 To UBound(cycle)
+            cycle(i) = Decode(fields(5 + i))
+          Next
+          For i = 1 To n
+            values(i - 1) = cycle((i - 1) Mod (UBound(cycle) + 1))
+          Next
+      End Select
+      Call channel.Fill(values)
+    Case "O"
+      Data.Root.ChannelGroups(fields(1)).Channels(fields(2)).Values(CLng(fields(3))) = Decode(fields(4))
+  End Select
+End Sub
+
+Dim line, fields
+Set Data = New TData
+Set Data.Root = New TRoot
+Set Data.Root.ChannelGroups = New TGroups
+Set Data.Root.Properties = New TList
+Set View = New TView
+Set View.Sheets = New TSheets
+Set View.Events = New TEvents
+Set View.ActiveSheet = Nothing
+answers = Array()
+sequence = 0
+clockMs = 0
+viewDirty = False
+fullRedraw = False
+sameLists = 0
+otherLists = 0
+Set globalNames = CreateObject("Scripting.Dictionary")
+Call ResetCounts()
+Call UnitChecks()
+Do Until WScript.StdIn.AtEndOfStream
+  line = WScript.StdIn.ReadLine
+  If Len(line) > 0 Then
+    fields = Split(line, vbTab)
+    Select Case fields(0)
+      Case "P", "G", "C", "F", "O"
+        Call Load(fields)
+      Case "TIMING"
+        Call Timing()
+      Case "REVIEW"
+        Call OpenTestReview(fields)
+      Case "X"
+        On Error Resume Next
+        Call Run(fields)
+        If Err.Number <> 0 Then
+          failure = Err.Description
+          On Error GoTo 0
+          Call Report("error", failure)
+        End If
+        On Error GoTo 0
+    End Select
+  End If
+Loop
+  ]]></script>
+</job>

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { validResult } from '../src/agent-contract.mjs';
 import { agentFixture, request } from './helpers/agent-fixture.mjs';
@@ -21,8 +23,11 @@ test('A7: the redacted stub command transcript on the existing synthetic fixture
         argumentsOut.stationRoot = '<station>';
       }
       if (command.startsWith('report.') && result.exitCode === 0) {
-        assert.match(result.data.path, /^h:[a-f0-9]{12}$/);
-        result.data.path = `<station>/run-<uuid>/reports/stub-${result.data.kind}-<uuid>.json`;
+        // Stub reports take diadem/report.vbs's deterministic names, so the hash names exactly one written file.
+        const reports = join(agent.store.stationRunDir, 'reports');
+        const names = (await readdir(reports)).filter((name) => agent.store.hash(join(reports, name)) === result.data.path);
+        assert.equal(names.length, 1);
+        result.data.path = `<station>/run-<uuid>/reports/${names[0]}`;
       }
       transcript.push({ command, arguments: argumentsOut, result });
       return result.data;

@@ -100,7 +100,9 @@ End Class
 
 Class TestEvents
   Private callbacks
+  Public OnShowingContextMenu, OnContextMenuPointSelected
   Public Property Get OnCursorChanged()
+    If unreadableCallbacks Then Err.Raise 1521, "Test", "Callback list unreadable (test)."
     OnCursorChanged = callbacks
   End Property
   Public Property Let OnCursorChanged(nextCallbacks)
@@ -132,7 +134,7 @@ Class TestHeaderAccess
 End Class
 
 Dim Data, View, header, loads, fso, folder, indexed, indexSize, rejectRollback
-Dim lateFailure, rejectCallbacks, libraryFile, librarySource, originalCallbacks
+Dim lateFailure, rejectCallbacks, libraryFile, librarySource, originalCallbacks, fakeBuild, rejectRemove, unreadableCallbacks
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set libraryFile = fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\review.vbs"), 1)
 librarySource = libraryFile.ReadAll
@@ -142,19 +144,83 @@ If InStr(librarySource, "Call DrsBuildReview(tdms)") = 0 Then Err.Raise 1515, "T
 ExecuteGlobal Replace(librarySource, "Call DrsBuildReview(tdms)", "Call BuildReviewForTest(tdms)")
 
 Sub BuildReviewForTest(tdms)
-  If Not lateFailure Then
+  If Not lateFailure And Not fakeBuild Then
     Call DrsBuildReview(tdms)
     Exit Sub
   End If
   Call DataFileLoad(tdms, "TDMS", "Load")
+  Call Data.Root.ChannelGroups.Put("DRS Frame timing", Empty, 4)
+  Call View.Sheets.Add("DRS Frame timing")
   Call View.Sheets.Add("DRS Review")
-  Call AddUserCommandToEvent("View.Events.OnCursorChanged", "DrsCursorChanged")
-  Call View.Refresh()
+  ' As DrsBuildReview: each user command only when its event does not list it yet.
+  If Not DrsHasUserCommand(View.Events.OnCursorChanged, "DrsCursorChanged") Then Call AddUserCommandToEvent("View.Events.OnCursorChanged", "DrsCursorChanged")
+  If Not DrsHasUserCommand(View.Events.OnShowingContextMenu, "DrsReviewMenuShowing") Then Call AddUserCommandToEvent("View.Events.OnShowingContextMenu", "DrsReviewMenuShowing")
+  If Not DrsHasUserCommand(View.Events.OnContextMenuPointSelected, "DrsReviewMenuSelected") Then Call AddUserCommandToEvent("View.Events.OnContextMenuPointSelected", "DrsReviewMenuSelected")
+  If lateFailure Then Call View.Refresh()
 End Sub
 
 Sub AddUserCommandToEvent(eventName, command)
-  Call Expect("Event registration target", eventName, "View.Events.OnCursorChanged")
-  View.Events.OnCursorChanged = View.Events.OnCursorChanged & "; " & command
+  Select Case eventName
+    Case "View.Events.OnCursorChanged"
+      View.Events.OnCursorChanged = View.Events.OnCursorChanged & "; " & command
+    Case "View.Events.OnShowingContextMenu"
+      View.Events.OnShowingContextMenu = View.Events.OnShowingContextMenu & "; " & command
+    Case "View.Events.OnContextMenuPointSelected"
+      View.Events.OnContextMenuPointSelected = View.Events.OnContextMenuPointSelected & "; " & command
+    Case Else
+      Call Expect("Event registration target", eventName, "a VIEW cursor or context-menu event")
+  End Select
+End Sub
+
+' Deletes one user command from the event's list, as DIAdem's RemoveUserCommandFromEvent; the others stay in order.
+' rejectRemove leaves the list as it was.
+Sub RemoveUserCommandFromEvent(eventName, command)
+  Dim entry, kept, removed
+  If rejectRemove Then Exit Sub
+  removed = False
+  kept = ""
+  For Each entry In Split(EventList(eventName), "; ")
+    If Not removed And StrComp(entry, command, vbTextCompare) = 0 Then
+      removed = True
+    ElseIf Len(entry) > 0 Then
+      If Len(kept) > 0 Then kept = kept & "; "
+      kept = kept & entry
+    End If
+  Next
+  Select Case eventName
+    Case "View.Events.OnCursorChanged"
+      View.Events.OnCursorChanged = kept
+    Case "View.Events.OnShowingContextMenu"
+      View.Events.OnShowingContextMenu = kept
+    Case "View.Events.OnContextMenuPointSelected"
+      View.Events.OnContextMenuPointSelected = kept
+  End Select
+End Sub
+
+Function EventList(eventName)
+  Select Case eventName
+    Case "View.Events.OnCursorChanged"
+      EventList = View.Events.OnCursorChanged
+    Case "View.Events.OnShowingContextMenu"
+      EventList = View.Events.OnShowingContextMenu
+    Case "View.Events.OnContextMenuPointSelected"
+      EventList = View.Events.OnContextMenuPointSelected
+    Case Else
+      Call Expect("Event removal target", eventName, "a VIEW cursor or context-menu event")
+  End Select
+End Function
+
+Sub ExpectEvents(label, cursor, showing, selected)
+  Call Expect(label & ": cursor callbacks", View.Events.OnCursorChanged, cursor)
+  Call Expect(label & ": menu-showing callbacks", View.Events.OnShowingContextMenu, showing)
+  Call Expect(label & ": menu-selected callbacks", View.Events.OnContextMenuPointSelected, selected)
+End Sub
+
+Sub ExpectClosed(label)
+  Call Expect(label & ": groups", Data.Root.ChannelGroups.Count, 1)
+  Call Expect(label & ": root", Data.Root.Properties.Count & " " & Data.Root.Properties("name").Value & " " & _
+    IsNull(Data.Root.Properties("unknown").Value), "2 Operator portal True")
+  Call Expect(label & ": sheets", View.Sheets.Exists("DRS Review") Or View.Sheets.Exists("DRS Frame timing"), False)
 End Sub
 
 Function CreateDataFileHeaderAccess()
@@ -198,6 +264,8 @@ Set View = New TestView
 Set View.Sheets = New TestSheets
 Set View.Events = New TestEvents
 View.Events.OnCursorChanged = "OperatorCursorChanged; OtherCursorChanged"
+View.Events.OnShowingContextMenu = "OperatorMenuShowing"
+View.Events.OnContextMenuPointSelected = "OperatorMenuSelected"
 Set header = New NamedList
 loads = 0
 indexed = True
@@ -205,11 +273,20 @@ indexSize = 2
 rejectRollback = False
 lateFailure = False
 rejectCallbacks = False
+fakeBuild = False
+rejectRemove = False
+unreadableCallbacks = False
 
 ' Session refusals carry the marker that tools/drs-entry.ps1 maps to its session exit code.
 Call View.Sheets.Add("DRS Review")
 Call Expect("Existing review", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] DRS Review already exists. Use its sheet or start a separate review session.")
 Call View.Sheets.Remove("DRS Review")
+Call View.Sheets.Add("DRS Frame timing")
+Call Expect("Existing timing sheet", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] DRS Frame timing already exists. Use its review or start a separate review session.")
+Call View.Sheets.Remove("DRS Frame timing")
+Call Data.Root.ChannelGroups.Put("DRS Frame timing", Empty, 0)
+Call Expect("Portal with the timing group", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] Data Portal already contains a station group. Use an empty review session.")
+Call Data.Root.ChannelGroups.Remove("DRS Frame timing")
 Call Data.Root.ChannelGroups("Group").Channels.Put("Operator channel", 0, 0)
 Call Expect("Portal with data", Attempt(), (vbObjectError + 1515) & " [DRS-SESSION] Data Portal is not empty. Use an empty review session; DRS will not clear your data.")
 Call Data.Root.ChannelGroups("Group").Channels.Remove("Operator channel")
@@ -258,15 +335,20 @@ For Each originalCallbacks In Array("", "OperatorCursorChanged; OtherCursorChang
   View.Events.OnCursorChanged = originalCallbacks
   Call Expect("Failure after event registration", Attempt(), "1519 VIEW refresh failed (test).")
   Call Expect("Restored cursor callbacks", View.Events.OnCursorChanged, originalCallbacks)
+  Call Expect("Restored menu-showing callbacks", View.Events.OnShowingContextMenu, "OperatorMenuShowing")
+  Call Expect("Restored menu-selected callbacks", View.Events.OnContextMenuPointSelected, "OperatorMenuSelected")
   Call Expect("Groups after late rollback", Data.Root.ChannelGroups.Count, 1)
   Call Expect("Root after late rollback", Data.Root.Properties("name").Value, "Operator portal")
   Call Expect("Sheet after late rollback", View.Sheets.Exists("DRS Review"), False)
+  Call Expect("Timing sheet after late rollback", View.Sheets.Exists("DRS Frame timing"), False)
 Next
 rejectCallbacks = True
 Call Expect("Callback rollback error preserves original cause", Attempt(), "1519 VIEW refresh failed (test). Rollback incomplete: [1520] Callback restoration refused (test).")
 Call Expect("Callback rollback error still removes groups", Data.Root.ChannelGroups.Count, 1)
 Call Expect("Callback rollback error still restores properties", Data.Root.Properties("name").Value, "Operator portal")
 Call Expect("Callback rollback error still removes sheet", View.Sheets.Exists("DRS Review"), False)
+Call Expect("Callback rollback error still restores the menu callbacks", View.Events.OnShowingContextMenu & "|" & View.Events.OnContextMenuPointSelected, "OperatorMenuShowing|OperatorMenuSelected")
+Call Expect("Callback rollback error still removes the timing sheet", View.Sheets.Exists("DRS Frame timing"), False)
 Dim callbackCase
 For Each callbackCase In Array( _
     Array("DrsCursorChangedLogger", False), _
@@ -276,6 +358,63 @@ For Each callbackCase In Array( _
     Array("drscursorchanged,OtherCursorChanged", True))
   Call Expect("Exact cursor callback in '" & callbackCase(0) & "'", DrsHasUserCommand(callbackCase(0), "DrsCursorChanged"), callbackCase(1))
 Next
-WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were; session refusals carry their marker; legacy input, callback rollback and restoration failures are explicit; only the exact callback name counts as registered (no DIAdem)."
+
+' T-023: a station marker edit closes the review removing only the user commands it added, by name. Another script's,
+' added after the review opened, stay in order; the reopen adds DRS's once more.
+rejectCallbacks = False
+lateFailure = False
+fakeBuild = True
+View.Events.OnCursorChanged = "OperatorCursorChanged"
+View.Events.OnShowingContextMenu = "OperatorMenuShowing"
+View.Events.OnContextMenuPointSelected = "OperatorMenuSelected"
+Call Expect("Open", Attempt(), "0 ")
+Call ExpectEvents("Opened", "OperatorCursorChanged; DrsCursorChanged", "OperatorMenuShowing; DrsReviewMenuShowing", "OperatorMenuSelected; DrsReviewMenuSelected")
+Call AddUserCommandToEvent("View.Events.OnCursorChanged", "LateCursorChanged")
+Call AddUserCommandToEvent("View.Events.OnContextMenuPointSelected", "LateMenuSelected")
+Call Expect("Close allowed", DrsCallbackRefusal(DrsReviewCallbacks), "")
+Call Expect("Close", DrsCloseReview(DrsReviewGroupCount, DrsReviewRootValues, DrsReviewCallbacks), "")
+Call ExpectEvents("Closed", "OperatorCursorChanged; LateCursorChanged", "OperatorMenuShowing", "OperatorMenuSelected; LateMenuSelected")
+Call ExpectClosed("Closed")
+' L4 in #81's review: a step's move cut short, as by a script stopped inside the cursor callback, left DrsStepMoving set,
+' and manual cursor moves then never cleared a step's note. The review opened again starts with no step's state.
+DrsStepMoving = True
+DrsStepsMade = 3
+DrsReviewNote = "Stale note"
+DrsReviewNoteX = 1
+Call Expect("Reopen", Attempt(), "0 ")
+Call Expect("Reopen forgets the steps", DrsStepMoving & " " & DrsStepsMade & " " & IsEmpty(DrsReviewNoteX) & " " & IsEmpty(DrsReviewNote), _
+  "False 0 True True")
+Call ExpectEvents("Reopened", "OperatorCursorChanged; LateCursorChanged; DrsCursorChanged", "OperatorMenuShowing; DrsReviewMenuShowing", _
+  "OperatorMenuSelected; LateMenuSelected; DrsReviewMenuSelected")
+
+' A second entry of a DRS name: DRS cannot tell its own, so the edit is refused before anything closes.
+Call AddUserCommandToEvent("View.Events.OnShowingContextMenu", "DrsReviewMenuShowing")
+Call Expect("Second entry refused", InStr(DrsCallbackRefusal(DrsReviewCallbacks), _
+  "View.Events.OnShowingContextMenu lists DrsReviewMenuShowing more than once, so DRS cannot tell its own entry"), 1)
+View.Events.OnShowingContextMenu = "OperatorMenuShowing; DrsReviewMenuShowing"
+unreadableCallbacks = True
+Call Expect("Unreadable lists refused", InStr(DrsCallbackRefusal(DrsReviewCallbacks), "DRS cannot read the user commands on VIEW's events"), 1)
+unreadableCallbacks = False
+
+' A removal that leaves DRS's entry is reported; the review's data still goes.
+rejectRemove = True
+Call Expect("Removal reported", DrsCloseReview(DrsReviewGroupCount, DrsReviewRootValues, DrsReviewCallbacks), _
+  "View.Events.OnCursorChanged still lists DrsCursorChanged. View.Events.OnShowingContextMenu still lists DrsReviewMenuShowing. " & _
+  "View.Events.OnContextMenuPointSelected still lists DrsReviewMenuSelected.")
+rejectRemove = False
+Call ExpectClosed("Closed with a removal reported")
+
+' A DRS name listed before the review opened is not DRS's to remove, and one already gone is not an error.
+View.Events.OnCursorChanged = "OperatorCursorChanged; DrsCursorChanged"
+View.Events.OnShowingContextMenu = "OperatorMenuShowing"
+View.Events.OnContextMenuPointSelected = ""
+Call Expect("Open with DRS's name listed", Attempt(), "0 ")
+Call ExpectEvents("Opened once", "OperatorCursorChanged; DrsCursorChanged", "OperatorMenuShowing; DrsReviewMenuShowing", "; DrsReviewMenuSelected")
+View.Events.OnShowingContextMenu = "OperatorMenuShowing"
+Call Expect("Close kept the earlier entry", DrsCallbackRefusal(DrsReviewCallbacks) & DrsCloseReview(DrsReviewGroupCount, DrsReviewRootValues, DrsReviewCallbacks), "")
+Call ExpectEvents("Closed again", "OperatorCursorChanged; DrsCursorChanged", "OperatorMenuShowing", "")
+Call ExpectClosed("Closed again")
+fakeBuild = False
+WScript.Echo "T-015: a refused run never loads; a failed open leaves the portal and VIEW as they were; session refusals carry their marker; legacy input, callback rollback (cursor and context menu) and restoration failures are explicit; only the exact callback name counts as registered. T-023: a review closes removing only its own user commands by name, keeping later ones in order, and refuses a second entry of its name (no DIAdem)."
   ]]></script>
 </job>

@@ -23,19 +23,25 @@ FILES = (
     "bin/drs-requirements.mjs",
     "diadem-support.json",
     "diadem-support.schema.json",
+    "diadem/agent-bridge.vbs",
+    "diadem/compare.vbs",
     "diadem/launch.vbs",
+    "diadem/report.vbs",
     "diadem/requirements.vbs",
     "diadem/review.vbs",
+    "diadem/time-steps.vbs",
     "docs/agent-api.md",
     "package.json",
     "src/agent-command.schema.json",
     "src/agent-contract.mjs",
+    "src/agent-diadem-driver.mjs",
     "src/agent-driver.mjs",
     "src/agent-stdio.mjs",
     "src/agent-store.mjs",
     "src/agent-stub.mjs",
     "src/agent.mjs",
     "src/bounded-read.mjs",
+    "src/compare.mjs",
     "src/convert.mjs",
     "src/correlate.mjs",
     "src/dett.mjs",
@@ -48,26 +54,50 @@ FILES = (
     "src/tdms-reader.mjs",
     "src/tdms-writer.mjs",
     "src/text-exports.mjs",
+    "src/trace-check.mjs",
     "src/uniform.mjs",
+    "tools/check-traces.ps1",
+    "tools/diadem-agent.ps1",
     "tools/diadem-registration.ps1",
     "tools/drs-entry.mjs",
     "tools/drs-entry.ps1",
     "tools/open-requirements.ps1",
     "tools/open-review.ps1",
     "tools/prepare-review.mjs",
+    "tools/station-marker.mjs",
     "vendor/ecosystem-requirements/VENDORED.md",
     "vendor/ecosystem-requirements/ecosystem-requirements.schema.json",
     "vendor/lba-dett/VENDORED.md",
     "vendor/lba-dett/dett-events.mjs",
     "vendor/lba-dett/nrbf.mjs",
 )
+REPOSITORY = "labview-benchmark-actor-plugins/diadem-reviewer-station"
+GATE = Path(__file__).resolve().with_name("native-evidence-gate.mjs")
 
 
-def package_release(root: Path, commit: str, out: Path) -> Path:
+def require_native_evidence(commit: str) -> None:
+    """Refuse a commit unless drs/A5 and drs/A6 are success statuses on it (DRS-REQ-025, ADR-0022)."""
+    result = subprocess.run(
+        ["node", str(GATE), "--repo", REPOSITORY, "--sha", commit],
+        capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
+    )
+    if result.returncode:
+        lines = [line for line in result.stdout.splitlines() if line.startswith("FAIL ")]
+        detail = " ".join(lines) or result.stderr.strip() or f"the gate exited with {result.returncode}"
+        raise ValueError(f"The release commit lacks native A5 and A6 evidence: {detail}")
+
+
+def package_release(root: Path, commit: str, out: Path, *, native_evidence=require_native_evidence) -> Path:
+    """Build the release ZIP for commit into the new directory out.
+
+    native_evidence(commit) must raise unless the laptop's A5 and A6 statuses are success on the commit. Only tests
+    replace it, to work offline; the command line has no override.
+    """
     if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
         raise ValueError("Specify the full release commit hash, not a tag or branch.")
     if git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip() != commit:
         raise ValueError("Specify a commit object, not a tag object.")
+    native_evidence(commit)
 
     tree = {}
     for entry in git(root, "ls-tree", "-rz", "--full-tree", commit, "--", *FILES).split(b"\0"):

@@ -6,6 +6,152 @@ All notable changes to this repository are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
+### Added
+
+- The A5/A6 received-file producer (DRS-REQ-025, ADR-0022 decision 6, #49): `tools/native-evidence-produce.ps1
+  -RunFolder <run> -StationRoot <root> -A5Received <dir> -A6Received <dir>` opens the run through
+  `tools/open-review.ps1`, runs the new `diadem/evidence.vbs` at two fixed cursor positions (`open`: the run's first
+  timed sample; `mid`: the ⌈W/2⌉-th written frame) and closes, without saving, only the one DIAdem that started
+  after its launch (none, and a stop, if two did). It writes
+  `diadem-open.received.json` and `diadem-mid.received.json` (canonical JSON of the VIEW, Data Portal, E1 and E5
+  state, without paths, times or ids; a drive path or a UNC prefix, two separators in a row in any mix of `\` and `/`, anywhere in a value is refused, a web URL is not) and
+  `view.received.png` and `report-e5.received.png` (REPORT
+  `Sheet.ExportToImage` at 1684 x 1191 pixels; `view`'s texts wrap, else are cut with "...", inside their areas).
+  `tools/native-evidence-produce.mjs` refuses, writing nothing, a
+  dirty checkout, a received directory inside a git working tree or already holding received files, and a broken
+  output name, as `tools/native-evidence.mjs` does, and a received directory in the run folder or station root (by
+  real path) and a staging file older than the checkout; a write failing part-way removes every file it wrote. A
+  refusal of `tools/open-review.ps1` or of the Node.js step is reported as its own line, and every failure after the
+  launch still closes the producer's DIAdem. The producer and `tools/native-evidence.mjs` count a folder whose name
+  starts with `..` as inside its parent. The test plan's laptop step names the command and positions.
+- Compare two runs, E4 (FC-LAYOUT slice B2, DRS-REQ-023, ADR-0009 decision 2, ADR-0019 decision 7, #86):
+  `tools\open-review.ps1 -RunFolder <A> -StationRoot <S> -CompareRunFolder <B>` converts both runs and opens run A's
+  review with run B's frame picture and text beside run A's. The runs are aligned on the n-th DETT run-close event
+  (type 26; `-AnchorRunClose <n>`, 1 by default) or on a capture or station marker chosen by id or label
+  (`-AnchorMarker`), in a new `AlignedTime_s` channel made with DIAdem's `ChnOffset`; `Time_s` is never changed. At
+  each cursor each run shows its frame at or before the aligned instant, or says it is before its first or after its
+  last frame; run B's frames are placed on run A's time in whole nanoseconds, so frames at the same offset from their
+  anchors are shown together. A run without the anchor, or with two markers matching it, is refused with exit code 4
+  before DIAdem is contacted. Both runs are checked before either is converted; a run compared with itself (also through a junction
+  or link) or two runs with the same folder name or one shared station copy (including a link to a missing folder) is
+  refused with exit code 2 and nothing written. Station markers are not edited while two runs are compared. A third
+  run and cross-correlation are #88. New shipped files: `diadem/compare.vbs`, `src/compare.mjs`.
+
+- P1 in the review's text box (FC-LAYOUT, DRS-REQ-023, ADR-0019, #91): below the trace, `Not sampled at this cursor:`
+  names each resource and GPU curve with no value at the cursor, with the reason the E5 page gives (before the first
+  sample, after the last sample, or no value at that sample); both use one helper in `diadem/review.vbs`.
+
+- The E7 agent's DIAdem driver (FC-LAYOUT slice C, DRS-REQ-023, #55): `drs-agent --driver=diadem` and
+  `drs-agent --mcp --driver=diadem` drive the open DRS Review on the licensed DIAdem 2026 (the stub stays the
+  default). `open` (with P6, at an instant or a marker), `cursor.set`, `cursor.step` (frame, marker, DETT event,
+  VISA call, gap), `state`, `marker.add` and `marker.remove` run the review's own commands through the approved
+  route (`tools/open-review.ps1`; a new long-lived `tools/diadem-agent.ps1` child with `diadem/agent-bridge.vbs`;
+  `DrsSetCursor` added to `diadem/review.vbs`), and every result is checked against `run.tdms` at DIAdem's own
+  cursor. As in the stub, `open` without P6 sets the cursor to 0, clearing the review's step selection. New error
+  codes `diadem-unavailable`, `diadem-busy`, `diadem-failed`, `diadem-timeout` (a call past its deadline: 120 s for
+  `open`, 600 s for `report.clip`, 60 s otherwise; the automation child is stopped and replaced, and the next call or `open` through the same driver factory, in any of its review sessions, is refused once as `diadem-busy` before anything is spawned or written so DIAdem is inspected first; the state does not survive a restart of the Node.js process, after which inspecting DIAdem is the operator's responsibility; an answer that is not JSON is handled as a lost command the same way, and output with no request waiting only drops and kills the child), `not-review-layout`, `diadem-mismatch` and
+  `review-stale` (a station marker's id or exact nanosecond time differs from the shown `run.tdms`, checked before
+  any cursor call). `report.cursor` and `report.clip` run `DrsReportCursor` and `DrsReportClip` of
+  `diadem/report.vbs` (slice B1) in the review and return the published PDF's path (redacted), page count and
+  milliseconds (`elapsedMs`), with a 600 s deadline for a clip; each `[DRS-REPORT:<code>]` refusal keeps B1's code
+  and message, also behind the words DIAdem 2026 puts before an error raised in a registered user command. The stub's reports now follow `diadem/report.vbs`: names `stub-<B1 name>[-N].json` (never replacing a
+  file), one page per written frame, at most 200 (`clip-too-long`), `clip-same-marker` before `clip-order`,
+  `report-too-dense` past 144 lines (a text value DIAdem 2026 cannot read counting, as in `report.vbs`, as its one-line fallback), a `#N` selector as a Markers row, and its write failures as `report-failed` and
+  `report-target` instead of `io-failed` and `unsafe-path` (also for a report file or folder renamed away while it is written, leaving the renamed file, or a reports folder replaced by a file); a test keeps its codes equal to those `report.vbs`
+  raises. The A7 approval's two report paths change to these deterministic names. Without DIAdem the driver fails explicitly and never falls back to the stub; the child runs
+  the `diadem-support.json` preflight of `tools/open-review.ps1` before any DIAdem contact. The release
+  archive carries the driver's three files, and `drs-agent` loads the driver only for `--driver=diadem`.
+- Frame correlator commands in the DIAdem review (DRS-REQ-023, ADR-0019, #55), all on the one crosshair cursor: the
+  review sheet's context menu steps to the first, previous, next and last written frame (P2), the previous or next
+  marker, gap (E3), DETT event of a type or VI, or VISA call slower than a duration (E2), and adds or removes a station
+  marker at the cursor (P4). The frame's text box adds the nearest written frame and its distance (P5), and the
+  frame's interval with the DETT event and NI I/O Trace call counts, first VI and first call up to the next written
+  frame (E1). A **DRS Frame timing** sheet shows the histogram of `Interval_s` and counts the gaps (E3). A station
+  marker is saved only to the station sidecar by the new `tools/station-marker.mjs`, which converts the run again;
+  the review closes and reopens at the same cursor, and the run folder stays unchanged. A new station marker label
+  must be plain text that DIAdem 2026 can read: `addStationMarker` refuses one with a character outside the Basic
+  Multilingual Plane, such as an emoji, with code `label-unreadable` and one reason on every route (the review before
+  it closes, `tools/station-marker.mjs` and the agent's `marker.add`, exit 1), and the sidecar stays unchanged. Any
+  other VI, event, call or label that DIAdem 2026 cannot read shows as not readable, and a station marker whose kind or
+  id cannot be read gets no Remove entry. A gap is an interval of more than twice the median; exactly twice is not a
+  gap and is in histogram class 20, as the classes are closed on the right. Before the review closes for a station
+  marker, the Data Portal's groups, channels (name, length and data type) and root properties (name and value) must be
+  as the review opened them, else nothing is saved or removed. `tools/station-marker.mjs` keeps the sidecar's lock
+  until it has published `run.tdms`, so the later of two steps' marker sets is published, and refuses before any edit
+  a `--result` that is a link or a folder, or lies in the run folder, in any other LBA run or in the station root,
+  as given or once links are resolved; it writes the result as a new file renamed into place, and its exit code names
+  the reason it refused one. Before it closes, the review chooses the result file with `tools/station-marker.mjs
+  check-result`: in the temporary folder, `%LOCALAPPDATA%` or the station root's parent, whichever is first outside
+  the run, any LBA run and the station root, and writable; with none, it refuses and stays open. After the step, the
+  review opens again at the cursor even when its result file cannot be read or deleted, and says when the change may
+  have been saved. The review closes for a
+  station marker by removing only the user commands it added to VIEW's events, by name, so another script's stay in
+  order, and refuses the edit when it cannot tell its own; only a failed open restores the events as they were. It converts a run whose conversion used the operator's UTC offset again with the
+  offset `run.tdms` records, which the review passes as `--utc-offset`; when the conversion is still refused, it
+  reports `not-converted`: `run.tdms` was not updated and the change is kept for the run's next conversion. A repeated
+  step visits rows at one instant in row order only while the cursor stays where the step left it; after the cursor
+  moves, even back to the same instant, the step starts from the cursor, and a step's note is gone for good. The VISA
+  step's duration is entered in milliseconds. Host-free regressions run
+  `diadem/review.vbs` against DIAdem stand-ins and the agent stub's known answers; native acceptance remains #35's.
+- Reports from the DIAdem review (DRS-REQ-023, ADR-0019 decision 6, #55): **Report at cursor** (E5) and **Report clip
+  between two markers...** (P7) in the review's context menu, made by the new `diadem/report.vbs` (in the release
+  package, and required by the review launch's station check) as PDF files from
+  DIAdem REPORT under `<stationRoot>\run-<uuid>\reports\`. A page holds the frame and its picture, every curve's value
+  and the E1 trace at its instant, with missing pictures, unsampled curves and empty or absent traces stated. A clip
+  has one page per written frame between two markers, both included, at most 200 pages; the same marker twice, a
+  reversed pair, an unknown, empty or ambiguous (shared) marker id, no markers, no frame between them and a longer clip are refused with
+  `[DRS-REPORT:<code>]` before any page is made. Every line is on the page: a dense page uses smaller text and columns,
+  down to 1 % of the page height, and is refused (`report-too-dense`) if it still does not fit. Lines are in Courier
+  New on a landscape sheet, wrapped and cut by bounded character widths (0.6 em, 1.2 em for every UTF-16 code unit
+  from U+1100 up) so none passes its column, in work bounded by the column's rows whatever the text's length. The clip prompt takes a row as `#<row>` and anything else as an id. A report never replaces a file and never writes in the LBA run folder (the reports folder is checked again before each page's export, the publish and the removal of its unfinished file, which is appended to, published or removed only while it is still the file this report wrote, by its size and last-written time; a reports folder that cannot be created is refused as `report-target`)
+  or `run.tdms`. `DrsReportCursor`, `DrsReportClip` and `DrsReportClipByIds` return the path, pages and elapsed ms
+  for the E7 DIAdem driver. Host-free regressions run `diadem/report.vbs` against REPORT stand-ins
+  (`test/review-report.test.mjs`); native acceptance remains #35's.
+- A trace check before DIAdem (#73, DRS-REQ-024): `tools/check-traces.ps1`
+  checks a run's DETT and NI I/O Trace files and their timing against the
+  capture, with the trace reading that conversion uses, and prints one
+  `drs-trace-check@1` result of aggregates only, with the verdict `pass`, `warn`
+  or `fail` and a fix for each finding. It only reads the run folder and never
+  contacts DIAdem. ADR-0014, amendment 1, records its 2 s tolerance. An I/O
+  Trace export of exactly 1000 calls, NI I/O Trace's default Call history depth
+  (NI I/O Trace help, Capture Options), that starts more than 2 s after the
+  capture warns that its earlier calls were probably dropped. The release archive
+  includes `src/trace-check.mjs` and `tools/check-traces.ps1` (#93).
+- A release gate for the native approval checks A5 and A6 (DRS-REQ-025, ADR-0022, #49). On the DIAdem laptop,
+  `tools/native-evidence.mjs` compares the received VIEW and REPORT state with the approved state, and the received
+  screenshots with the operator-approved images, all kept outside the repository. It posts only the verdicts and
+  aggregate numbers as the commit statuses `drs/A5` and `drs/A6` on the clean, checked-out commit it tested. The
+  `native-evidence` workflow fails a pull request into `main`, a push to `main` or a `v*` tag unless both are `success`
+  on that exact commit, and `tools/package_release.py` builds no archive for such a commit. The real statuses are first
+  posted by the laptop layout run (#55).
+
+### Fixed
+
+- The station marker step's result-file refusal codes are now 64 to 71, outside the exit codes Node.js uses itself
+  (#78). Before, a Node.js failure after the step saved its edit, such as 5 for a fatal V8 error, read as a refused
+  result file, and the review said nothing was saved; it now says the change may have been saved.
+- A step of the review's context menu was made cheaper toward the E6 budget (#77). E6 measured at
+  7ec59629ca1cb62365894d58cddd96e8c6ecfd276f60c5c52b4396016d753b91, 100 moves per run: run 1 (cold) median 71.9 ms,
+  max 100.8 ms; run 2 (after a 45 s idle wait) median 71.0 ms, max 1198.3 ms; verdict pending FC-AT (operator). Each
+  step's list of the rows it can stop at is built once per review open and filter and kept as one
+  object, which later steps search in place by binary search without copying it, instead of reading a channel from
+  the cursor (a gap step read every frame); the cursor callback reads each channel once; and a step calls no
+  `View.Refresh`, so VIEW, with its `AutoRefresh` on, redraws only the cursor, picture and text box as they change,
+  where a refresh redrew the whole layout in about 0.8 s on a real run. A list's key holds a threshold exactly, and a
+  VI read in one block is matched as text, as it is row by row. The new `diadem/time-steps.vbs` times the 100 steps
+  of E6 with E1 shown, each as its own call into the review, as the context menu makes it, until VIEW has drawn it.
+  It starts with the review's first step after it opens and reports each kind's first step apart; only steps that
+  move the cursor are E6 samples, while steps to a tied row and steps that find no row are reported apart; and DETT
+  and VISA steps use the run's rarest event type and VI and its 95th percentile call duration.
+- A review opened again forgets every step's state. Before, a step's move cut short, such as by a script stopped
+  inside the cursor callback, left the review treating every later manual cursor move as a step's, so a step's note
+  never cleared.
+- Concurrent first opens of the E7 agent no longer refuse with `busy`: a waiter for the station salt's lock reads the
+  complete 32-byte salt without the lock instead of waiting its turn behind every other opener, so eight concurrent
+  first opens share one salt within the 2-second lock wait (#70).
+
 ## [0.1.0] - 2026-12-06
 
 ### Added
