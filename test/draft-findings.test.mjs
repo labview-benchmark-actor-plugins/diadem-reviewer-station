@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { draftFindings, findingFingerprint } from '../src/draft-findings.mjs';
+import { appendDrafts, findingFingerprint } from '../src/draft-findings.mjs';
 import { encodeTdms, unixMsToNs } from '../src/tdms-writer.mjs';
 import { validateSchema, assertSupportedSchema } from '../src/json-schema.mjs';
 import { RUN_SCHEMA, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
@@ -176,6 +176,15 @@ test('DRS-REQ-027 fingerprint vectors are exact and preserve the distinct sub-mi
   assert.equal(subMs.length, 2);
   assert.notEqual(subMs[0].locator, subMs[1].locator);
   assert.notEqual(subMs[0].fingerprint, subMs[1].fingerprint);
+});
+
+test('draft batches larger than the function argument limit append safely', () => {
+  const additions = Array.from({ length: 200_000 }, (_, index) => index);
+  const drafts = [];
+  appendDrafts(drafts, additions);
+  assert.equal(drafts.length, additions.length);
+  assert.equal(drafts[0], 0);
+  assert.equal(drafts.at(-1), additions.at(-1));
 });
 
 test('DRS-REQ-027 emits sidecar-index markers, per-channel timing gaps and one trace draft per check finding', { skip: skipWithoutPowerShell }, async (t) => {

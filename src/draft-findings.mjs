@@ -20,6 +20,10 @@ export function findingFingerprint(runId, kind, locator) {
   return createHash('sha256').update(input, 'utf8').digest('hex').slice(0, 16);
 }
 
+export function appendDrafts(target, additions) {
+  for (const draft of additions) target.push(draft);
+}
+
 function safeRunTarget(capture, meta) {
   const subject = String(capture.subject ?? meta.subject ?? '').trim().toLowerCase();
   if (['ie', 'icon-editor', 'labview-icon-editor', IE_TARGET].includes(subject)) return IE_TARGET;
@@ -320,9 +324,9 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
       }));
     }
 
-    drafts.push(...timingDrafts({ runId, groups, target, environment, t0Ns, capture }));
+    appendDrafts(drafts, timingDrafts({ runId, groups, target, environment, t0Ns, capture }));
     const check = await checkTraces({ runDir: runPath, expectUtcOffset: expectedOffset });
-    drafts.push(...traceDrafts({ runId, check, target, environment, t0Ns }));
+    appendDrafts(drafts, traceDrafts({ runId, check, target, environment, t0Ns }));
     return { code: 0, drafts };
   } catch {
     return { code: 4, message: refusal };
