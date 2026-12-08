@@ -169,7 +169,7 @@ function timingDrafts({ runId, groups, target, environment, t0Ns, capture }) {
     for (const [channelOrdinal, [channelName, channel]] of [...group.channels.entries()].entries()) {
       if (channelName === 'Time_s' || channelName === 'Time') continue;
       const samples = channel.values.flatMap((value, index) => (
-        typeof value === 'number' && !Number.isNaN(value)
+        (typeof value === 'number' && !Number.isNaN(value)) || typeof value === 'bigint'
           ? [{ index, timeNs: timesNs[index] }]
           : []
       ));

@@ -256,7 +256,15 @@ async function checkTracesAction({ runFolder, expectUtcOffset }) {
 }
 
 async function draftFindingsAction(request) {
-  const { draftFindings } = await import('../src/draft-findings.mjs');
+  let draftFindings;
+  try {
+    ({ draftFindings } = await import('../src/draft-findings.mjs'));
+  } catch {
+    return failure(
+      CODE.station,
+      'The station is incomplete: the findings module could not be loaded. Reinstall the pinned station release and retry.',
+    );
+  }
   return draftFindings(request);
 }
 

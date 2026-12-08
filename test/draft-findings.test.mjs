@@ -9,7 +9,9 @@ import { encodeTdms, unixMsToNs } from '../src/tdms-writer.mjs';
 import { validateSchema, assertSupportedSchema } from '../src/json-schema.mjs';
 import { convertRun, RUN_SCHEMA, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
 import { ioTraceXmlExport, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
-import { treeDigest, readCalls, runEntry, skipWithoutPowerShell, writeStub } from './helpers/open-review.mjs';
+import {
+  treeDigest, readCalls, runEntry, skipWithoutPowerShell, stationWithout, writeStub,
+} from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -52,6 +54,7 @@ async function fixture(t, {
   iotraceOffsetsUs,
   unsampledChannel = false,
   partiallySampledChannel = false,
+  integerSignal = false,
   tdmsRunId = runId,
   markerMismatch = false,
   missingArtifacts = false,
@@ -115,6 +118,11 @@ async function fixture(t, {
               : timesNs.map((_, index) => index),
           },
           ...(unsampledChannel ? [{ name: 'Never sampled', type: 'float64', values: timesNs.map(() => Number.NaN) }] : []),
+          ...(integerSignal ? [{
+            name: 'Integer signal',
+            type: 'int64',
+            values: timesNs.map((_, index) => BigInt(index)),
+          }] : []),
         ],
       },
       {
@@ -276,6 +284,34 @@ test('DRS-REQ-027 finds gaps between sampled values and keeps the earlier row in
   assert.deepEqual(result.drafts.filter((draft) => draft.kind === 'timing-gap').map((draft) => draft.locator), [
     'group:0|channel:2|sample:2',
   ]);
+});
+
+test('DRS-REQ-027 finds timing gaps in int64 channels decoded as BigInt', async (t) => {
+  const f = await fixture(t, {
+    timesS: [0, 1, 2, 5, 6, 7],
+    integerSignal: true,
+  });
+  const result = await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot });
+  assert.equal(result.code, 0, result.message);
+  assert.deepEqual(result.drafts.filter((draft) => draft.kind === 'timing-gap').map((draft) => draft.locator), [
+    'group:0|channel:2|sample:2',
+    'group:0|channel:3|sample:2',
+  ]);
+});
+
+test('DRS-REQ-027 returns a fixed path-free refusal when an imported module is missing', { skip: skipWithoutPowerShell }, async (t) => {
+  const f = await fixture(t);
+  const script = await stationWithout(join(f.parent, 'incomplete-station'), 'src/tdms-reader.mjs', 'draft-findings.ps1');
+  const before = await treeDigest(f.runDir);
+  const result = await runEntry([
+    '-RunFolder', f.runDir,
+    '-StationRoot', f.stationRoot,
+  ], { stub: f.stub, script });
+  refused(result, 1);
+  assert.equal(result.stderr.trim(),
+    'The station is incomplete: the findings module could not be loaded. Reinstall the pinned station release and retry.');
+  assert.equal(await treeDigest(f.runDir), before);
+  assert.deepEqual(await readCalls(f.stub), []);
 });
 
 test('DRS-REQ-027 timing locators use serialized group and channel ordinals, not display names', { skip: skipWithoutPowerShell }, async (t) => {
