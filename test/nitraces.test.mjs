@@ -4,10 +4,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { convertRun, ConvertRefusal, injectedDettSource, TRACE_KINDS } from '../src/convert.mjs';
+import { convertRun, ConvertRefusal, injectedDettSource, realpathOfExisting, TRACE_KINDS } from '../src/convert.mjs';
 import { findAnchor } from '../src/compare.mjs';
 import { dettTextExport, ioTraceCsvExport, ioTraceXmlExport, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { ioTraceExportSource, joinDettText, parseDettText, parseIoTraceCsv, parseIoTraceXml, readTextExport } from '../src/text-exports.mjs';
@@ -47,6 +47,31 @@ const convert = ({ run, station }, extra = {}) =>
   convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), ...extra });
 const read = (result) => readTdms(readFileSync(result.tdmsPath));
 const values = (tdms, group, channel) => tdms.groups.get(group).channels.get(channel).values;
+
+test('a symlinked component is resolved before .. and inbox targets are refused before station-root creation on Windows', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = nextDir();
+  const run = await writeSyntheticRun(parent);
+  const actual = join(parent, 'actual');
+  const store = join(actual, 'store');
+  await mkdir(join(actual, 'child'), { recursive: true });
+  await mkdir(store);
+  await symlink(join(actual, 'child'), join(parent, 'bridge'), 'junction');
+  assert.equal(await realpathOfExisting(`${parent}\\bridge\\..\\store`), store);
+  const inbox = join(parent, 'NITraces');
+  try {
+    await symlink('bridge\\..\\store', inbox, 'dir');
+  } catch (error) {
+    if (error.code !== 'EPERM' && error.code !== 'EACCES') throw error;
+    t.diagnostic('relative directory symlinks are unavailable; the inbox is represented by a junction');
+    await symlink(store, inbox, 'junction');
+  }
+
+  const station = join(store, 'station');
+  await refusal(convert({ run, station }), 'root-in-run');
+  assert.deepEqual(await readdir(store), [], 'refusal precedes station-root and target creation');
+});
 
 async function checkTraces(options) {
   const before = await treeDigest(options.runDir);

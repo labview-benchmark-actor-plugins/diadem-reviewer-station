@@ -544,6 +544,13 @@ test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-RE
   await mkdir(account, { recursive: true });
   await symlink(join(parent, 'D', 'trace-store'), join(account, 'NITraces'), 'junction');
   const inAccountTarget = await stationRun(join(parent, 'D', 'trace-store', 'station'));
+  const chainedRoot = join(parent, 'Users', 'chained');
+  const chainedStationRun = join(chainedRoot, 'station', runName);
+  await mkdir(chainedStationRun, { recursive: true });
+  const chainedReports = join(chainedStationRun, 'reports');
+  const alias = join(chainedRoot, 'alias');
+  await symlink(chainedReports, alias, 'junction');
+  await symlink(alias, join(chainedRoot, 'NITraces'), 'junction');
   const literalTarget = join(parent, '%USERNAME%', 'trace-store');
   await mkdir(literalTarget, { recursive: true });
   const literalAccount = join(parent, 'Users', 'literal-target');
@@ -580,6 +587,13 @@ test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-RE
   }
   assert.deepEqual(await readdir(join(profile, 'NITraces')), ['station']);
   assert.deepEqual(await readdir(join(redirected, 'trace-store')), ['station']);
+
+  const chainedResult = runScript([...load, ['REVIEW', hex(join(chainedStationRun, RUN_FILE))], ['X', 'cursor']],
+    { ...process.env, USERPROFILE: account })[0];
+  assert.equal(chainedResult.status, 'error');
+  assert.match(chainedResult.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
+  assert.ok(chainedResult.value.includes(`the target of the trace inbox link ${join(chainedRoot, 'NITraces')}`), chainedResult.value);
+  assert.deepEqual(await readdir(chainedStationRun), [], 'a dangling inbox-link chain is refused before reports is created');
 
   const literalResult = runScript([...load, ['REVIEW', hex(inLiteralTarget)], ['X', 'cursor']],
     { ...process.env, USERPROFILE: literalAccount, USERNAME: 'expanded' })[0];

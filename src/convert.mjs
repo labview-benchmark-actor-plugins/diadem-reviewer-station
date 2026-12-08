@@ -26,7 +26,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { dettLimits as resolveDettLimits, readDettFile } from './dett.mjs';
 import { correlate } from './correlate.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
@@ -98,43 +98,51 @@ export function injectedVisaSource(calls, file = 'injected') {
 }
 
 export async function realpathOfExisting(path) {
-  let head = resolve(path);
-  const tail = [];
-  const links = new Set();
-  for (;;) {
+  const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
+  let head = parse(absolute).root;
+  const parts = absolute.slice(head.length).split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean);
+  let traversedLinks = 0;
+  while (parts.length > 0) {
+    const part = parts.shift();
+    if (part === '.' || part === '') continue;
+    if (part === '..') {
+      head = dirname(head);
+      continue;
+    }
+    const next = join(head, part);
     try {
-      return join(await realpath(head), ...tail);
+      head = await realpath(next);
+      continue;
     } catch (error) {
       if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
-      let info;
-      try {
-        info = await lstat(head);
-      } catch (statError) {
-        if (statError.code !== 'ENOENT' && statError.code !== 'ENOTDIR') throw statError;
-        const parent = dirname(head);
-        if (parent === head) throw error;
-        tail.unshift(basename(head));
-        head = parent;
-        continue;
-      }
-      if (info.isSymbolicLink()) {
-        const key = process.platform === 'win32' ? head.toLowerCase() : head;
-        if (links.has(key)) {
-          const cycle = new Error(`symbolic link cycle at ${head}`);
-          cycle.code = 'ELOOP';
-          throw cycle;
-        }
-        links.add(key);
-        const target = await readlink(head);
-        head = isAbsolute(target) ? resolve(target) : resolve(dirname(head), target);
-        continue;
-      }
-      const parent = dirname(head);
-      if (parent === head) throw error;
-      tail.unshift(basename(head));
-      head = parent;
+    }
+    let info;
+    try {
+      info = await lstat(next);
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      head = next;
+      continue;
+    }
+    if (!info.isSymbolicLink()) {
+      head = next;
+      continue;
+    }
+    traversedLinks += 1;
+    if (traversedLinks > 40) {
+      const cycle = new Error(`symbolic link cycle at ${next}`);
+      cycle.code = 'ELOOP';
+      throw cycle;
+    }
+    const target = await readlink(next);
+    if (isAbsolute(target)) {
+      head = parse(target).root;
+      parts.unshift(...target.slice(head.length).split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean));
+    } else {
+      parts.unshift(...target.split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean));
     }
   }
+  return head;
 }
 
 /** True when `path` has a `captures/run-*` folder on it (ADR-0002), where LBA keeps its runs. */
@@ -184,7 +192,8 @@ async function redirectedInbox(dir) {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
       // Resolve the full dangling-link chain, including links inside its target.
-      return { entry, target: await realpathOfExisting(resolve(dir, await readlink(entry))) };
+      const target = await readlink(entry);
+      return { entry, target: await realpathOfExisting(isAbsolute(target) ? target : `${dir}${sep}${target}`) };
     }
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
