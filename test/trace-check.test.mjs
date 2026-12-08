@@ -126,6 +126,8 @@ const ACCEPTED = [
   ['a .nitrace without an export', () => syntheticRun({ dett: false, nitraceFiles: { 'invented-capture.nitrace': 'x' } }), () => ({}), ['iotrace-export-missing']],
   ['no traces', () => syntheticRun({ dett: false }), () => ({}), ['no-traces']],
   ['an empty NITraces folder', () => syntheticRun({ dett: false }, ({ nitraces }) => mkdir(nitraces)), () => ({}), ['no-traces']],
+  ['a Linux run without traces', () => syntheticRun({ plane: 'LINUX', dett: false }), () => ({}), []],
+  ['an empty Linux NITraces folder', () => syntheticRun({ plane: 'LINUX', dett: false }, ({ nitraces }) => mkdir(nitraces)), () => ({}), []],
 ];
 
 test('T-024.2: each run convertRun accepts with sane trace timing passes, or warns with the expected findings', { concurrency: 4 }, async (t) => {
@@ -136,6 +138,59 @@ test('T-024.2: each run convertRun accepts with sane trace timing passes, or war
     assert.deepEqual(ids(result), warnings.map((id) => `${id}:warn`));
     assert.equal(result.verdict, warnings.length > 0 ? 'warn' : 'pass');
   })));
+});
+
+test('T-028.1: Windows, missing, unknown or conflicting capture origins still warn without traces', async (t) => {
+  for (const [plane, metaPlane] of [
+    ['WIN', 'WIN'], [undefined, undefined], ['LINUX', undefined], [undefined, 'LINUX'],
+    ['LINUX', 'WIN'], ['WIN', 'LINUX'], ['unknown', 'unknown'],
+  ]) {
+    await t.test(`${plane}/${metaPlane}`, async () => {
+      const s = await syntheticRun({ dett: false }, async ({ run }) => {
+        const path = join(run.runDir, 'capture.json');
+        const capture = JSON.parse(await readFile(path, 'utf8'));
+        capture.plane = plane;
+        capture.meta.plane = metaPlane;
+        capture.meta.os = 'Linux';
+        await writeFile(path, JSON.stringify(capture));
+      });
+      assert.deepEqual(ids(await check(s)), ['no-traces:warn']);
+    });
+  }
+});
+
+test('T-028.2: a Linux run converts identically with foreign absolute metadata paths', async () => {
+  const s = await syntheticRun({ plane: 'LINUX', dett: false }, async ({ run }) => {
+    const path = join(run.runDir, 'capture.json');
+    const capture = JSON.parse(await readFile(path, 'utf8'));
+    Object.assign(capture.meta, { utcOffsetMinutes: -300, stopUtcOffsetMinutes: -300 });
+    await writeFile(path, JSON.stringify(capture));
+  });
+  const { tdmsPath } = await convertRun({ runDir: s.run.runDir, stationRoot: s.station });
+  const original = await readFile(tdmsPath);
+  const path = join(s.run.runDir, 'capture.json');
+  const capture = JSON.parse(await readFile(path, 'utf8'));
+  capture.outputDir = '/home/invented-operator/foreign-captures';
+  Object.assign(capture.meta, {
+    labviewPath: '/opt/invented-labview/LabVIEW',
+    captureRoot: 'Z:\\invented-operator\\foreign-captures',
+  });
+  await writeFile(path, JSON.stringify(capture));
+  const before = await treeDigest(s.run.runDir);
+  await convertRun({ runDir: s.run.runDir, stationRoot: s.station });
+  assert.deepEqual(await readFile(tdmsPath), original);
+  assert.equal(await treeDigest(s.run.runDir), before);
+  const result = await check(s);
+  assert.deepEqual(result.findings, []);
+  assert.equal(result.verdict, 'pass');
+  assert.deepEqual(result.utcOffset, { minutes: -300, source: 'capture' });
+});
+
+test('T-028.3: Linux trace files retain their normal warnings and refusals', async () => {
+  const missingExport = await syntheticRun({ plane: 'LINUX', dett: false, nitraceFiles: { 'invented-capture.nitrace': 'x' } });
+  assert.deepEqual(ids(await check(missingExport)), ['iotrace-export-missing:warn']);
+  const malformed = await syntheticRun({ plane: 'LINUX', dett: false, nitraceFiles: { 'invented-capture.xml': 'not XML' } });
+  assert.deepEqual(ids(await check(malformed)), ['iotrace-export:fail']);
 });
 
 test('T-024.2: the result gives the inputs, the UTC offset, the capture span and each trace\'s count and extent', async () => {
