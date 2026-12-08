@@ -166,29 +166,34 @@ function medianTwice(intervals) {
 function timingDrafts({ runId, groups, target, environment, t0Ns, capture }) {
   const drafts = [];
   for (const { groupOrdinal, group, timesNs } of groups) {
-    if (timesNs.length < 2) continue;
-    const intervals = timesNs.slice(1).map((time, index) => time - timesNs[index]);
-    const threshold = medianTwice(intervals);
     for (const [channelOrdinal, [channelName, channel]] of [...group.channels.entries()].entries()) {
       if (channelName === 'Time_s' || channelName === 'Time') continue;
-      if (channel.values.length < 2) continue;
-      if (channel.values.every((value) => typeof value === 'number' && Number.isNaN(value))) continue;
-      for (let sample = 0; sample < intervals.length; sample += 1) {
-        const intervalNs = intervals[sample];
-        if (intervalNs <= threshold) continue;
-        const startNs = timesNs[sample];
-        const locator = `group:${groupOrdinal}|channel:${channelOrdinal}|sample:${sample}`;
+      const samples = channel.values.flatMap((value, index) => (
+        typeof value === 'number' && !Number.isNaN(value)
+          ? [{ index, timeNs: timesNs[index] }]
+          : []
+      ));
+      if (samples.length < 2) continue;
+      const intervals = samples.slice(1).map((sample, index) => ({
+        earlierSample: samples[index].index,
+        durationNs: sample.timeNs - samples[index].timeNs,
+      }));
+      const threshold = medianTwice(intervals.map(({ durationNs }) => durationNs));
+      for (const { earlierSample, durationNs } of intervals) {
+        if (durationNs <= threshold) continue;
+        const startNs = timesNs[earlierSample];
+        const locator = `group:${groupOrdinal}|channel:${channelOrdinal}|sample:${earlierSample}`;
         const evidence = [{
           kind: 'timing-gap',
           relative_time_s: Number(startNs - t0Ns) / 1e9,
           absolute_time: unixNsToIso(startNs),
-          duration_s: Number(intervalNs) / 1e9,
+          duration_s: Number(durationNs) / 1e9,
           ...stepEvidence(capture, startNs, t0Ns),
         }];
         drafts.push(makeDraft({
           runId, kind: 'timing-gap', locator,
           title: `Timing gap in group ${groupOrdinal}, channel ${channelOrdinal}`,
-          body: 'A sample interval exceeded twice the median interval for this channel.',
+          body: 'A sampled interval exceeded twice the median interval for this channel.',
           target, preselected: true, evidence, environment,
         }));
       }

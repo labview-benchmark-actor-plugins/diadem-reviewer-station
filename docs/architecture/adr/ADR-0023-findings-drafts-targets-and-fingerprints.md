@@ -40,10 +40,13 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    TDMS ordinals follow serialized group and channel order, including the
    `Time_s` and `Time` channels in channel ordinals. Display names and paths
    are never identity. Timing uses the group's absolute TDMS timestamps. For
-   even interval counts the median is represented exactly as the sum of the
-   two middle intervals; a gap is included only when it is strictly greater
-   than twice the median. `Uniform` waveforms have no per-sample timestamp
-   channels and are not gap sources.
+   each numeric channel, intervals connect successive non-NaN samples, even
+   when missing rows lie between them; the locator retains the earlier
+   sample's original row index. For even interval counts the median is
+   represented exactly as the sum of the two middle intervals; a gap is
+   included only when it is strictly greater than twice the channel's median.
+   Channels with fewer than two sampled values and `Uniform` waveforms (which
+   have no per-sample timestamp channels) are not gap sources.
 4. The fingerprint is the first 16 lowercase hex characters of SHA-256 over
    UTF-8 `drs-finding/v1|<run_id>|<kind>|<locator>`. The exact vectors,
    including the two distinct sub-millisecond gaps from #104, live in

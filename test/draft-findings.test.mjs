@@ -51,6 +51,7 @@ async function fixture(t, {
   captureMarkers = [stepMarker(2000)],
   iotraceOffsetsUs,
   unsampledChannel = false,
+  partiallySampledChannel = false,
   tdmsRunId = runId,
   markerMismatch = false,
   missingArtifacts = false,
@@ -106,7 +107,13 @@ async function fixture(t, {
         channels: [
           { name: 'Time_s', type: 'float64', values: timesNs.map((time) => Number(time - t0Ns) / 1e9) },
           { name: 'Time', type: 'timestamp', values: timesNs },
-          { name: 'Signal', type: 'float64', values: timesNs.map((_, index) => index) },
+          {
+            name: 'Signal',
+            type: 'float64',
+            values: partiallySampledChannel
+              ? [10, 11, 12, Number.NaN, Number.NaN, 15, 16, 17]
+              : timesNs.map((_, index) => index),
+          },
           ...(unsampledChannel ? [{ name: 'Never sampled', type: 'float64', values: timesNs.map(() => Number.NaN) }] : []),
         ],
       },
@@ -251,6 +258,18 @@ test('DRS-REQ-027 skips timing drafts for wholly unsampled numeric channels', as
   const f = await fixture(t, {
     timesS: [0, 1, 2, 5, 6, 7],
     unsampledChannel: true,
+  });
+  const result = await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot });
+  assert.equal(result.code, 0, result.message);
+  assert.deepEqual(result.drafts.filter((draft) => draft.kind === 'timing-gap').map((draft) => draft.locator), [
+    'group:0|channel:2|sample:2',
+  ]);
+});
+
+test('DRS-REQ-027 finds gaps between sampled values and keeps the earlier row index', async (t) => {
+  const f = await fixture(t, {
+    timesS: [0, 1, 2, 3, 4, 5, 6, 7],
+    partiallySampledChannel: true,
   });
   const result = await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot });
   assert.equal(result.code, 0, result.message);
