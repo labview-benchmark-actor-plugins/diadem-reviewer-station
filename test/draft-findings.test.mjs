@@ -13,7 +13,7 @@ import { appendDrafts, draftFindings, findingFingerprint } from '../src/draft-fi
 import { encodeTdms, unixMsToNs } from '../src/tdms-writer.mjs';
 import { readTdms } from '../src/tdms-reader.mjs';
 import { validateSchema, assertSupportedSchema } from '../src/json-schema.mjs';
-import { convertRun, RUN_SCHEMA, runSourceDigest, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
+import { convertRun, RUN_SCHEMA, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
 import { ioTraceXmlExport, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import {
   treeDigest, readCalls, runEntry, skipWithoutPowerShell, stationWithout, writeStub,
