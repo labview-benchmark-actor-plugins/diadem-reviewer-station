@@ -40,10 +40,37 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    directly in it. A regular file gives `<name>\0<byte count>\0<SHA-256 hex>\n`,
    a missing input `<name>\0-\0absent\n`, any other kind
    `<name>\0-\0not-a-file\n`, and an existing `NITraces/` gives
-   `NITraces/\0-\0folder\n`. The converter takes the digest before it reads
-   any input, and the command takes it before reading and again after the
-   trace check, so an input that changed after or during either step refuses
-   rather than mixing stale TDMS data with current trace-check findings.
+   `NITraces/\0-\0folder\n`. An input's kind is checked before it is opened,
+   and again on the open handle, so a named pipe or device is never opened (on
+   POSIX, opening a pipe for reading waits for a writer). The converter reads a
+   trace file no further than its reader would: a `.det` over `--dett-max-mib`,
+   the DETT text export or the NI I/O Trace CSV export (read only when there
+   is no XML) over the text-export limit, or XML exports over their combined
+   limit give `<name>\0-\0over-limit\n` without being read, and the reader
+   then refuses the conversion by the file's size,
+   so a published digest never holds such a line. The command's digest has no
+   bounds, as it does not know the conversion's limits.
+
+   The converter takes the digest before it reads any input and again right
+   before each attempt to rename its staging file over `run.tdms`. If the two
+   differ it refuses with code `source-changed`: the previous `run.tdms` is
+   left byte for byte and the staging file is removed. A published digest
+   therefore equals the inputs' digest both before the first read and at the
+   last check before the rename. The converter does not exclude writers: a
+   change made after that last check, while the rename completes, is
+   published under the earlier digest and refused by the command as stale,
+   and an input changed and restored between two checks (A, then B while it
+   is read, then A again) is not detected. Convert a run only once LBA has
+   finished writing it; nothing stronger is promised without excluding
+   writers.
+
+   The command takes the source digest before reading anything and again
+   after the trace check. It reads `run.tdms` and `markers.station.json` once,
+   and before returning drafts checks that both still have the bytes it read
+   (or that the sidecar is still absent). An input, `run.tdms` or sidecar that
+   changed after or during either step, as by a reconversion or a station
+   marker edit while drafting, refuses with code 4 rather than mixing stale
+   TDMS data with current trace-check findings.
 2. The command emits one `drs-findings-draft@1` JSON object per finding:
    station markers are not preselected; timing gaps and trace-check findings
    are preselected. Trace-check findings come from the same
@@ -77,10 +104,15 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    source paths and trace text are not copied into drafts. Step and NI test IDs
    are attached only when a capture marker exactly matches the evidence
    instant, to the nanosecond, and its label has the recognized manual-step
-   form; otherwise they are omitted. A trace-check instant is exact only when
-   its trace source keeps it to the nanosecond (the dated text and XML/CSV
-   exports, or a `.det` time stamp that is a whole number of nanoseconds);
-   otherwise the evidence omits the IDs. Environment fields use only safe
+   form; otherwise they are omitted. When several recognized step markers share
+   an instant, the first in `capture.json` gives the IDs; the markers are
+   indexed by instant once per command, not searched for each draft. A
+   trace-check instant is exact only when its trace source keeps it to the
+   nanosecond (the dated text and XML/CSV exports, or a `.det` time stamp that
+   is a whole number of nanoseconds); otherwise the evidence omits the IDs.
+   Each end of a trace is decided on its own, from the stamps in that end's
+   microsecond: a stamp elsewhere that is not a whole number of nanoseconds
+   leaves both ends exact. Environment fields use only safe
    capture metadata and are empty when unavailable or unrecognized: runs of
    white space in the LabVIEW version become one space, and a version outside
    the recognized forms or the schema's 120-character limit is omitted. The

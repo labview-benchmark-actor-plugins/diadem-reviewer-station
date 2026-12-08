@@ -23,7 +23,7 @@
 // inspectTraces holds these rules for conversion and the trace check (src/trace-check.mjs, DRS-REQ-024).
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { constants as fsConstants, existsSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { dettLimits as resolveDettLimits, readDettFile } from './dett.mjs';
@@ -31,7 +31,7 @@ import { correlate } from './correlate.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
 import { MIB, UNIFORM_DEFAULT_MAX_MIB, UniformLimitError, uniformGrid, uniformGroup } from './uniform.mjs';
-import { AMBIGUOUS_UTC_OFFSET_MINUTES, UTC_OFFSET_RANGE_MINUTES, checkUtcOffset, dateTimesOfDay, dettFirstAtMidnight, formatUtcOffset, ioTraceExportSource, joinDettText, readDettText } from './text-exports.mjs';
+import { AMBIGUOUS_UTC_OFFSET_MINUTES, UTC_OFFSET_RANGE_MINUTES, checkUtcOffset, dateTimesOfDay, dettFirstAtMidnight, formatUtcOffset, ioTraceExportSource, joinDettText, readDettText, TEXT_EXPORT_MAX_MIB } from './text-exports.mjs';
 
 export { ConvertRefusal };
 
@@ -196,12 +196,23 @@ async function readText(file) {
 /** The run folder's files that convertRun reads, besides every regular file directly in `NITraces`. */
 export const SOURCE_INPUTS = Object.freeze(['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.json', 'gpu.jsonl']);
 const SOURCE_DIGEST_VERSION = 'drs-source/v1';
+// O_NONBLOCK, where the platform has it, so a named pipe put in place of a checked file is not waited on either.
+const SOURCE_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
 
-/** One source-digest line: a regular file's byte count and SHA-256, or `absent`/`not-a-file`. */
-async function sourceDigestLine(path, name) {
+/**
+ * One source-digest line: a regular file's byte count and SHA-256, or `absent`/`not-a-file`. The kind is checked
+ * before anything is opened, so a named pipe or device is never opened (POSIX blocks opening a pipe for reading),
+ * and again on the open handle. A file over `maxBytes` gives `<name>\0-\0over-limit` unread; at most maxBytes + 1
+ * bytes of one are read.
+ */
+async function sourceDigestLine(path, name, maxBytes = Infinity) {
+  const info = await stat(path).catch((error) => (['ENOENT', 'ENOTDIR'].includes(error.code) ? null : Promise.reject(error)));
+  if (info === null) return `${name}\0-\0absent\n`;
+  if (!info.isFile()) return `${name}\0-\0not-a-file\n`;
+  if (info.size > maxBytes) return `${name}\0-\0over-limit\n`;
   let handle;
   try {
-    handle = await open(path, 'r');
+    handle = await open(path, SOURCE_OPEN_FLAGS);
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return `${name}\0-\0absent\n`;
     if (error.code === 'EISDIR') return `${name}\0-\0not-a-file\n`;
@@ -213,10 +224,11 @@ async function sourceDigestLine(path, name) {
     const buffer = Buffer.allocUnsafe(1 << 20);
     let size = 0;
     for (;;) {
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, maxBytes + 1 - size), null);
       if (bytesRead === 0) break;
-      hash.update(buffer.subarray(0, bytesRead));
       size += bytesRead;
+      if (size > maxBytes) return `${name}\0-\0over-limit\n`;
+      hash.update(buffer.subarray(0, bytesRead));
     }
     return `${name}\0${size}\0${hash.digest('hex')}\n`;
   } finally {
@@ -224,14 +236,51 @@ async function sourceDigestLine(path, name) {
   }
 }
 
+/** The `.det` input limit of these reader limits; none when they are invalid, as the DETT reader then refuses them. */
+function dettInputLimit(limits) {
+  try {
+    return resolveDettLimits(limits).maxInputBytes;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The most bytes the converter reads of each file of `NITraces` (`files`), as its readers bound them; a file without
+ * an entry is read whole or not at all. `limits` gives the bounds in bytes: `det` for the `.det`, `txt` for the DETT
+ * text export, `xml` for the NI I/O Trace XML exports together and `csv` for the CSV one, which is read only when
+ * there is no XML. The XML files are bounded by what remains of the combined limit after the others' sizes.
+ */
+async function traceReadBounds(nitracesDir, files, limits) {
+  const bounds = new Map();
+  const xml = files.filter((name) => traceKindOf(name) === '.xml');
+  for (const name of files) {
+    const kind = traceKindOf(name);
+    if (kind === '.det' && limits.det !== undefined) bounds.set(name, limits.det);
+    if (kind === '.txt' && limits.txt !== undefined) bounds.set(name, limits.txt);
+    if (kind === '.csv' && limits.csv !== undefined && xml.length === 0) bounds.set(name, limits.csv);
+  }
+  if (xml.length > 0 && limits.xml !== undefined) {
+    const sizes = new Map();
+    for (const name of xml) sizes.set(name, (await stat(join(nitracesDir, name)).catch(() => null))?.size ?? 0);
+    const total = [...sizes.values()].reduce((sum, size) => sum + size, 0);
+    for (const name of xml) bounds.set(name, total > limits.xml ? -1 : limits.xml - (total - sizes.get(name)));
+  }
+  return bounds;
+}
+
 /**
  * The run's source digest (root property `source_digest`, DRS-REQ-027, ADR-0023): lowercase SHA-256 hex over UTF-8
  * `drs-source/v1\n` and then one line per input of the conversion, in ordinal name order. A regular file gives
  * `<name>\0<bytes>\0<SHA-256 hex>\n`, a missing one `<name>\0-\0absent\n`, anything else `<name>\0-\0not-a-file\n`.
  * The inputs are SOURCE_INPUTS, `NITraces/` (the folder itself: `-\0folder`, absent or not-a-file) and
- * `NITraces/<name>` for each regular file directly in it, as inspectTraces lists them. It only reads.
+ * `NITraces/<name>` for each regular file directly in it, as inspectTraces lists them. It only reads, and opens
+ * no file that is not a regular file.
+ *
+ * `readLimits` ({ det, txt, xml, csv } in bytes, as traceReadBounds takes them) is the converter's: a trace file over
+ * what its reader reads is then not read, and gives `<name>\0-\0over-limit\n`, so the reader refuses it unread.
  */
-export async function runSourceDigest(runDir) {
+export async function runSourceDigest(runDir, readLimits = {}) {
   const runPath = resolve(runDir);
   const lines = [];
   for (const name of SOURCE_INPUTS) lines.push([name, await sourceDigestLine(join(runPath, name), name)]);
@@ -242,10 +291,11 @@ export async function runSourceDigest(runDir) {
   else if (!folder.isDirectory()) lines.push([folderName, `${folderName}\0-\0not-a-file\n`]);
   else {
     lines.push([folderName, `${folderName}\0-\0folder\n`]);
-    for (const entry of await readdir(nitracesDir, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      const name = `${NITRACES_DIR}/${entry.name}`;
-      lines.push([name, await sourceDigestLine(join(nitracesDir, entry.name), name)]);
+    const files = (await readdir(nitracesDir, { withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => entry.name);
+    const bounds = await traceReadBounds(nitracesDir, files, readLimits);
+    for (const file of files) {
+      const name = `${NITRACES_DIR}/${file}`;
+      lines.push([name, await sourceDigestLine(join(nitracesDir, file), name, bounds.get(file))]);
     }
   }
   lines.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
@@ -947,7 +997,7 @@ export async function traceUniformLimit({ runPath, capture: { capture, meta }, t
  * @param {object} [options.fs] replaces node:fs/promises' open and rename (and optionally rm) for the output in tests
  * @param {string} [options.stagingName] the staging file's name in the station run folder, for tests (default random)
  */
-export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa = ioTraceExportSource(), utcOffset, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { open, rename }, stagingName }) {
+export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa, utcOffset, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, fs = { open, rename }, stagingName }) {
   if (!(typeof uniformMaxMib === 'number' && Number.isFinite(uniformMaxMib) && uniformMaxMib > 0)) {
     throw new RangeError('--uniform-max-mib must be a positive number of MiB');
   }
@@ -962,8 +1012,21 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   if (!info?.isDirectory()) refuse('bad-run-folder', `${runDir} is not a folder`);
   // The run's identity is the name the file system lists, so another case of a Windows path names the same run.
   const lbaRun = await onDiskName(runPath);
-  // Taken before the inputs are read: a run changed during or after conversion no longer matches its run.tdms.
-  const sourceDigest = await runSourceDigest(runPath);
+  // Taken before the inputs are read, and again right before run.tdms is replaced: a run whose inputs changed
+  // meanwhile is refused, so the published digest is that of the bytes this conversion read (ADR-0023 decision 1).
+  // Trace files are read no further than their readers read them, so one over its limit is refused by its reader
+  // without having been read for the digest.
+  const sourceReadLimits = {
+    txt: TEXT_EXPORT_MAX_MIB * MIB,
+    ...(dett === undefined ? { det: dettInputLimit(dettLimits) } : {}),
+    ...(visa === undefined ? { xml: TEXT_EXPORT_MAX_MIB * MIB, csv: TEXT_EXPORT_MAX_MIB * MIB } : {}),
+  };
+  const sourceDigest = await runSourceDigest(runPath, sourceReadLimits);
+  const checkSource = async () => {
+    if (await runSourceDigest(runPath, sourceReadLimits) !== sourceDigest) {
+      refuse('source-changed', `${runDir} changed while it was converted, so ${RUN_FILE} was not replaced; convert it again once LBA has finished writing the run (ADR-0023)`);
+    }
+  };
 
   const captureText = await readText(join(runPath, 'capture.json'));
   if (captureText === null) refuse('bad-run-folder', `${runDir} has no capture.json`);
@@ -1081,8 +1144,12 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
     } finally {
       await handle.close();
     }
-    // The write is a wait too: check the station root again right before the rename, and after each retry's wait.
-    await renameReplacing(staging, tdmsPath, fs.rename, () => checkStationRoot(stationRoot, runDir));
+    // The write is a wait too: check the station root and the run's inputs again right before the rename, and after
+    // each retry's wait.
+    await renameReplacing(staging, tdmsPath, fs.rename, async () => {
+      await checkStationRoot(stationRoot, runDir);
+      await checkSource();
+    });
   } catch (error) {
     // EEXIST from the exclusive create means the file is someone else's. Otherwise remove the staging file only if
     // the path still names the very file this call created; else leave it and say where it may be. A root swapped

@@ -82,21 +82,35 @@ function makeDraft({ runId, kind, locator, title, body, target, preselected, evi
   };
 }
 
-function stepEvidence(capture, instantNs, t0Ns) {
-  if (!Array.isArray(capture.markers)) return {};
+const STEP_LABEL = /^(ie|af)\/(\d+)\/(\d+)\/(\d+)\s+(?:pass|fail|blocked|done)$/i;
+
+/**
+ * capture.json's recognized step markers by their exact Unix ns, built once per request so that each lookup is one
+ * map access: at an instant with several, the first in capture order wins; other markers are skipped.
+ */
+function stepMarkerIndex(capture, t0Ns) {
+  const steps = new Map();
+  if (!Array.isArray(capture.markers)) return steps;
   for (const marker of capture.markers) {
     if (marker === null || typeof marker !== 'object' || !Number.isFinite(marker.instantMs)
       || typeof marker.label !== 'string') continue;
-    const markerNs = t0Ns + BigInt(Math.round(marker.instantMs * 1e6));
-    if (markerNs !== instantNs) continue;
-    const match = /^(ie|af)\/(\d+)\/(\d+)\/(\d+)\s+(?:pass|fail|blocked|done)$/i.exec(marker.label);
+    const match = STEP_LABEL.exec(marker.label);
     if (match === null) continue;
-    return {
+    const scaled = marker.instantMs * 1e6;
+    if (!Number.isFinite(scaled)) continue;
+    const markerNs = t0Ns + BigInt(Math.round(scaled));
+    if (steps.has(markerNs)) continue;
+    steps.set(markerNs, {
       step_id: `${match[1].toLowerCase()}/${match[2]}/${match[3]}/${match[4]}`,
       ni_test_id: match[2],
-    };
+    });
   }
-  return {};
+  return steps;
+}
+
+function stepEvidence(steps, instantNs) {
+  const step = steps.get(instantNs);
+  return step === undefined ? {} : { ...step };
 }
 
 function markerRows(tdms) {
@@ -171,7 +185,7 @@ function medianTwice(intervals) {
     : sorted[middle - 1] + sorted[middle];
 }
 
-function timingDrafts({ runId, groups, target, environment, t0Ns, capture }) {
+function timingDrafts({ runId, groups, target, environment, t0Ns, steps }) {
   const drafts = [];
   for (const { groupOrdinal, group, timesNs } of groups) {
     for (const [channelOrdinal, [channelName, channel]] of [...group.channels.entries()].entries()) {
@@ -196,7 +210,7 @@ function timingDrafts({ runId, groups, target, environment, t0Ns, capture }) {
           relative_time_s: Number(startNs - t0Ns) / 1e9,
           absolute_time: unixNsToIso(startNs),
           duration_s: Number(durationNs) / 1e9,
-          ...stepEvidence(capture, startNs, t0Ns),
+          ...stepEvidence(steps, startNs),
         }];
         drafts.push(makeDraft({
           runId, kind: 'timing-gap', locator,
@@ -222,15 +236,15 @@ function traceSubject(finding, check) {
   return 'run';
 }
 
-function traceEvidence(finding, check, instants, t0Ns, capture) {
+function traceEvidence(finding, check, instants, t0Ns, steps) {
   const trace = finding.id.startsWith('dett') ? 'dett' : finding.id.startsWith('iotrace') ? 'ioTrace' : null;
   const summary = trace === null ? null : check[trace];
   if (!summary) return [];
   const atLast = finding.id.endsWith('after-stop');
   const relative = atLast ? summary.lastS : summary.firstS;
   if (typeof relative !== 'number' || !Number.isFinite(relative)) return [];
-  // Step IDs need the instant exactly: the summary's seconds come from whole microseconds, so a trace that keeps no
-  // exact instant gets none.
+  // Step IDs need the instant exactly: the summary's seconds come from whole microseconds, so an end that the trace
+  // does not keep exactly gets none.
   const extent = instants?.[trace] ?? null;
   const exactNs = extent === null ? null : atLast ? extent.lastNs : extent.firstNs;
   const instantNs = exactNs ?? t0Ns + BigInt(Math.round(relative * 1e9));
@@ -239,11 +253,11 @@ function traceEvidence(finding, check, instants, t0Ns, capture) {
     relative_time_s: exactNs === null ? relative : Number(exactNs - t0Ns) / 1e9,
     absolute_time: unixNsToIso(instantNs),
     duration_s: 0,
-    ...(exactNs === null ? {} : stepEvidence(capture, exactNs, t0Ns)),
+    ...(exactNs === null ? {} : stepEvidence(steps, exactNs)),
   }];
 }
 
-function traceDrafts({ runId, check, instants, target, environment, t0Ns, capture }) {
+function traceDrafts({ runId, check, instants, target, environment, t0Ns, steps }) {
   if (check.verdict === 'pass') return [];
   return check.findings
     .filter((finding) => finding.level === 'fail' || finding.level === 'warn')
@@ -260,7 +274,7 @@ function traceDrafts({ runId, check, instants, target, environment, t0Ns, captur
         body: `Trace-check rule \`${finding.id}\` reported \`${verdict}\`.`,
         target: LBA_TARGET,
         preselected: true,
-        evidence: traceEvidence(finding, check, instants, t0Ns, capture),
+        evidence: traceEvidence(finding, check, instants, t0Ns, steps),
         environment,
         verdict,
       });
@@ -271,6 +285,16 @@ async function regularFile(path) {
   const info = await lstat(path).catch(() => null);
   return info !== null && info.isFile() && !info.isSymbolicLink();
 }
+
+/** A station artifact's bytes, or null when it is absent; anything but a regular file (or a link) is refused. */
+async function readStationFile(path) {
+  const info = await lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (info === null) return null;
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error('station artifact is not a regular file');
+  return readFile(path);
+}
+
+const digestOf = (bytes) => (bytes === null ? 'absent' : createHash('sha256').update(bytes).digest('hex'));
 
 export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } = {}) {
   const runPath = typeof runFolder === 'string' ? resolve(runFolder) : '';
@@ -304,36 +328,34 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
   // The name the file system lists, as the converter records it, so another case of a Windows path is the same run.
   const runId = await onDiskName(runPath);
   const stationRunDir = join(rootPath, runId);
-  const outputDir = await lstat(stationRunDir).catch(() => null);
-  if (!outputDir?.isDirectory() || outputDir.isSymbolicLink()
-    || !(await regularFile(join(stationRunDir, RUN_FILE)))) {
-    return { code: 4, message: refusal };
-  }
+  const tdmsPath = join(stationRunDir, RUN_FILE);
   const sidecarPath = join(stationRunDir, 'markers.station.json');
-  let sidecarInfo;
-  try {
-    sidecarInfo = await lstat(sidecarPath);
-  } catch (error) {
-    if (error.code !== 'ENOENT') return { code: 4, message: refusal };
-    sidecarInfo = null;
-  }
-  if (sidecarInfo !== null && (!sidecarInfo.isFile() || sidecarInfo.isSymbolicLink())) {
+  const outputDir = await lstat(stationRunDir).catch(() => null);
+  if (!outputDir?.isDirectory() || outputDir.isSymbolicLink() || !(await regularFile(tdmsPath))) {
     return { code: 4, message: refusal };
   }
 
   let drafts;
   try {
     // The run's inputs must be those the conversion read (ADR-0023 decision 1): taken before anything is read and
-    // again after the trace check, so a change on either side of the drafting refuses too.
+    // again after the trace check, so a change on either side of the drafting refuses too. It is compared before
+    // capture.json is read, so an input that is no longer a regular file is refused without being opened.
     const sourceDigest = await runSourceDigest(runPath);
-    const { capture, meta } = readCapture(await readFile(join(runPath, 'capture.json'), 'utf8'));
-    const t0Ns = unixMsToNs(capture.startMs);
-    const tdms = readTdms(await readFile(join(stationRunDir, RUN_FILE)));
+    // The station artifacts are taken once and checked again before the drafts are returned (ADR-0023 decision 1):
+    // a run.tdms or markers sidecar replaced while drafting, by a reconversion or a marker edit, refuses too.
+    const tdmsBytes = await readStationFile(tdmsPath);
+    if (tdmsBytes === null) throw new Error('run.tdms missing');
+    const tdmsDigest = digestOf(tdmsBytes);
+    const sidecarDigest = digestOf(await readStationFile(sidecarPath));
+    const tdms = readTdms(tdmsBytes);
     if (tdms.properties.drs_schema !== RUN_SCHEMA || tdms.properties.lba_run !== runId
-      || tdms.properties.t0_unix_ms !== capture.startMs
       || typeof tdms.properties.source_digest !== 'string' || tdms.properties.source_digest !== sourceDigest) {
       throw new Error('TDMS root metadata differs');
     }
+    const { capture, meta } = readCapture(await readFile(join(runPath, 'capture.json'), 'utf8'));
+    if (tdms.properties.t0_unix_ms !== capture.startMs) throw new Error('TDMS root metadata differs');
+    const t0Ns = unixMsToNs(capture.startMs);
+    const steps = stepMarkerIndex(capture, t0Ns);
     const sidecarMarkers = await readStationMarkers(stationRunDir);
     const rows = markerRows(tdms);
     if (sidecarMarkers === null) {
@@ -364,16 +386,20 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
           relative_time_s: Number(instantNs - t0Ns) / 1e9,
           absolute_time: unixNsToIso(instantNs),
           duration_s: 0,
-          ...stepEvidence(capture, instantNs, t0Ns),
+          ...stepEvidence(steps, instantNs),
         }],
         environment,
       }));
     }
 
-    appendDrafts(drafts, timingDrafts({ runId, groups, target, environment, t0Ns, capture }));
+    appendDrafts(drafts, timingDrafts({ runId, groups, target, environment, t0Ns, steps }));
     const { check, instants } = await traceCheckDetails({ runDir: runPath, expectUtcOffset: expectedOffset });
-    appendDrafts(drafts, traceDrafts({ runId, check, instants, target, environment, t0Ns, capture }));
+    appendDrafts(drafts, traceDrafts({ runId, check, instants, target, environment, t0Ns, steps }));
     if (await runSourceDigest(runPath) !== sourceDigest) throw new Error('run changed while drafting');
+    if (digestOf(await readStationFile(tdmsPath)) !== tdmsDigest
+      || digestOf(await readStationFile(sidecarPath)) !== sidecarDigest) {
+      throw new Error('station artifacts changed while drafting');
+    }
   } catch {
     return { code: 4, message: refusal };
   }

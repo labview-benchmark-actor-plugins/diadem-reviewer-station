@@ -118,19 +118,32 @@ function exactNs(item) {
   return ns !== null && typeof item.epochUs === 'bigint' && floorUs(ns) === item.epochUs ? ns : null;
 }
 
-/** The exact first and last Unix ns of the stamps that timing() measures, or null when any one is not exact. */
+/**
+ * The exact first and last Unix ns of the stamps that timing() measures, each decided on its own from the stamps in
+ * its microsecond (the one timing() reports): an inexact stamp may lie anywhere in its microsecond, so an endpoint
+ * whose microsecond holds one is null, whatever the stamps elsewhere are. Null when no stamp has an `epochUs`.
+ */
 function exactExtent(items) {
   if (!Array.isArray(items)) return null;
-  let first = null;
-  let last = null;
+  let firstUs = null;
+  let lastUs = null;
   for (const item of items) {
     if (typeof item?.epochUs !== 'bigint') continue;
-    const ns = exactNs(item);
-    if (ns === null) return null;
-    if (first === null || ns < first) first = ns;
-    if (last === null || ns > last) last = ns;
+    if (firstUs === null || item.epochUs < firstUs) firstUs = item.epochUs;
+    if (lastUs === null || item.epochUs > lastUs) lastUs = item.epochUs;
   }
-  return first === null ? null : { firstNs: first, lastNs: last };
+  if (firstUs === null) return null;
+  const endpoint = (us, later) => {
+    let found = null;
+    for (const item of items) {
+      if (item?.epochUs !== us) continue;
+      const ns = exactNs(item);
+      if (ns === null) return null;
+      if (found === null || (later ? ns > found : ns < found)) found = ns;
+    }
+    return found;
+  };
+  return { firstNs: endpoint(firstUs, false), lastNs: endpoint(lastUs, true) };
 }
 
 /** { count, firstS, lastS } of the stamps' `epochUs` in seconds after T0: null for what is unknown. */
@@ -212,8 +225,9 @@ export async function checkTraces(options) {
 
 /**
  * checkTraces' result as `check`, with `instants`: for `dett` and `ioTrace`, { firstNs, lastNs } as exact Unix ns of
- * the stamps behind firstS and lastS, or null when the trace source does not keep them exactly (DRS-REQ-027 matches
- * a step marker only at an exact instant). The instants are not part of drs-trace-check@1.
+ * the stamps behind firstS and lastS, each null when the trace source does not keep that end exactly (DRS-REQ-027
+ * matches a step marker only at an exact instant), or null for a trace without stamps. The instants are not part of
+ * drs-trace-check@1.
  */
 export async function traceCheckDetails({ runDir, expectUtcOffset, dett, dettLimits = {}, visa }) {
   if (expectUtcOffset !== undefined) checkUtcOffset(expectUtcOffset, 'expectUtcOffset');

@@ -97,7 +97,10 @@ later, as CI runs.
   `lba_run` is the run folder's name as its parent lists it, whatever case the given path uses. `source_digest`
   fingerprints the converter's inputs (`capture.json`, `ring.json`, `frames.jsonl`, `resources.jsonl`, `gpu.json`,
   `gpu.jsonl` and every regular file directly in `NITraces`; ADR-0023, decision 1), so findings drafts can refuse a
-  `run.tdms` whose run changed after conversion.
+  `run.tdms` whose run changed after conversion. The converter takes it before reading the inputs and again right
+  before it replaces `run.tdms`; a run whose inputs changed meanwhile is refused with `source-changed`, keeping the
+  previous `run.tdms` and leaving no staging file. A trace file over its reader's limit is refused by its size
+  without being read for the digest, and an input that is not a regular file (a named pipe) is never opened.
 - `src/text-exports.mjs`: DETT text reading and joining, the UTC offset and dates of ADR-0005, and NI I/O Trace
   XML and CSV parsing; bounded reads limit each export, and the entire XML family, to 256 MiB.
 - Markers ([ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)): the `Markers`
@@ -392,14 +395,17 @@ detect/contact DIAdem. Missing, stale or inconsistent artifacts are refused:
 the TDMS root `drs_schema`, `lba_run` and `t0_unix_ms` must agree with the
 run, and its `source_digest` must equal a fresh, read-only digest of the run's
 converter inputs, so a capture sample or trace file changed, added or removed
-after conversion refuses until the run is converted again.
+after conversion refuses until the run is converted again. The inputs,
+`run.tdms` and `markers.station.json` are checked again before drafts are
+returned, so a reconversion or marker edit while the command drafts refuses
+too.
 
 On success it prints one ASCII JSON line, `{"code":0,"drafts":[...]}`; each
 draft is validated against
 [`drs-findings-draft@1`](src/drs-findings-draft.schema.json) before success,
 and a LabVIEW version outside its forms is omitted. Step and NI test IDs are
 attached only when a step marker matches the evidence instant to the
-nanosecond. A marker locator
+nanosecond (the first recognized one when several share it). A marker locator
 is `station-marker:<zero-based sidecar index>`. A timing locator is
 `group:<serialized zero-based TDMS group ordinal>|channel:<zero-based channel ordinal>|sample:<earlier-sample index>`;
 the gap is included only when strictly greater than twice the median interval.

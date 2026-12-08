@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile, rm, stat } from 'node:fs/promises';
+import fsSync from 'node:fs';
+import fsp, { open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { mkdir, writeFile } from 'node:fs/promises';
 import http from 'node:http';
-import { basename, dirname, join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appendDrafts, draftFindings, findingFingerprint } from '../src/draft-findings.mjs';
 import { encodeTdms, unixMsToNs } from '../src/tdms-writer.mjs';
 import { readTdms } from '../src/tdms-reader.mjs';
 import { validateSchema, assertSupportedSchema } from '../src/json-schema.mjs';
-import { convertRun, RUN_SCHEMA, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
+import { convertRun, RUN_SCHEMA, runSourceDigest, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
 import { ioTraceXmlExport, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import {
   treeDigest, readCalls, runEntry, skipWithoutPowerShell, stationWithout, writeStub,
@@ -69,6 +71,7 @@ async function fixture(t, {
   prefixGroup = false,
   ioTraceXml,
   sourceDigest,
+  traceFiles = {},
 } = {}) {
   const parent = join(work.dir, `UserNameSentinel-${Math.random().toString(16).slice(2)}`);
   const runDir = join(parent, 'captures', runId);
@@ -98,6 +101,7 @@ async function fixture(t, {
     const xml = ioTraceXmlExport(calls, { offsetMinutes: 60 });
     await writeFile(join(runDir, 'NITraces', 'invented-capture.xml'), ioTraceXml === undefined ? xml : ioTraceXml(xml));
   }
+  for (const [name, content] of Object.entries(traceFiles)) await writeFile(join(runDir, 'NITraces', name), content);
   const convertedMarkers = markerMismatch
     ? markers.map((marker, index) => index === 1 ? { ...marker, label: 'changed after conversion' } : marker)
     : markers;
@@ -231,16 +235,27 @@ const guardHook = pathToFileURL(join(here, 'helpers', 'side-effect-guard.mjs')).
 const negativeControl = join(here, 'helpers', 'side-effect-negative-control.mjs');
 const drsEntry = join(here, '..', 'tools', 'drs-entry.mjs');
 
-/** Runs Node.js with `args` and `input` on stdin; resolves { status, stdout, stderr }. */
-function runNode(args, { env = {}, input = '' } = {}) {
-  return new Promise((resolve, reject) => {
+/**
+ * Runs Node.js with `args` and `input` on stdin; resolves { status, stdout, stderr, timedOut }. With `timeoutMs`, a
+ * child still running then is killed, so a step that never returns fails the test instead of hanging the suite.
+ */
+function runNode(args, { env = {}, input = '', timeoutMs } = {}) {
+  return new Promise((done, reject) => {
     const child = spawn(process.execPath, args, { env: { ...process.env, ...env }, windowsHide: true });
     let stdout = '';
     let stderr = '';
+    let timedOut = false;
+    const timer = timeoutMs === undefined ? null : setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
     child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
     child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
     child.on('error', reject);
-    child.on('close', (status) => resolve({ status, stdout, stderr }));
+    child.on('close', (status) => {
+      if (timer !== null) clearTimeout(timer);
+      done({ status, stdout, stderr, timedOut });
+    });
     child.stdin.end(input);
   });
 }
@@ -736,4 +751,234 @@ test('DRS-REQ-027 drafting makes no file-system write or network use, directly a
     assert.deepEqual(await readCalls(f.stub), []);
   }
   assert.equal(await treeDigest(f.parent), before);
+});
+
+const fifoSkip = process.platform === 'win32'
+  ? 'named pipes in a folder are POSIX FIFOs'
+  : spawnSync('mkfifo', ['--help']).error ? 'mkfifo is not available' : false;
+const moduleUrl = (name) => JSON.stringify(pathToFileURL(join(here, '..', 'src', name)).href);
+
+test('DRS-REQ-027 a named pipe in place of an input is fingerprinted, converted and drafted without being opened', { skip: fifoSkip }, async () => {
+  const s = await convertedRun('fifo');
+  const pipe = join(s.run.runDir, 'resources.jsonl');
+  await rm(pipe);
+  execFileSync('mkfifo', [pipe]);
+  // In a child bounded by a timeout: POSIX blocks opening a pipe for reading until a writer comes, which none does.
+  const steps = `
+    const { convertRun, runSourceDigest } = await import(${moduleUrl('convert.mjs')});
+    const { draftFindings } = await import(${moduleUrl('draft-findings.mjs')});
+    const { DRS_RUN: runDir, DRS_ROOT: stationRoot } = process.env;
+    const digest = await runSourceDigest(runDir);
+    const drafted = (await draftFindings({ runFolder: runDir, stationRoot })).code;
+    const converted = await convertRun({ runDir, stationRoot }).then(() => 'converted', (error) => error.code);
+    process.stdout.write(JSON.stringify({ digest, drafted, converted }));
+  `;
+  const result = await runNode(['--input-type=module', '-e', steps], {
+    env: { DRS_RUN: s.run.runDir, DRS_ROOT: s.stationRoot }, timeoutMs: 60_000,
+  });
+  assert.equal(result.timedOut, false, 'a step waited on the named pipe');
+  assert.equal(result.status, 0, result.stderr);
+  const { digest, drafted, converted } = JSON.parse(result.stdout);
+  assert.equal(digest, await expectedSourceDigest(s.run.runDir), 'the pipe is fingerprinted as not-a-file');
+  assert.equal(drafted, 4);
+  assert.equal(converted, 'bad-input');
+});
+
+/** Calls `step` while `trigger` runs once, synchronously, when the trace check first looks for the run's NITraces. */
+async function duringTraceCheck(runDir, trigger, step) {
+  const nitraces = resolve(runDir, 'NITraces');
+  const { existsSync } = fsSync;
+  let fired = false;
+  fsSync.existsSync = (path) => {
+    if (!fired && typeof path === 'string' && resolve(path) === nitraces) {
+      fired = true;
+      trigger();
+    }
+    return existsSync(path);
+  };
+  syncBuiltinESMExports();
+  try {
+    return { result: await step(), fired };
+  } finally {
+    fsSync.existsSync = existsSync;
+    syncBuiltinESMExports();
+  }
+}
+
+test('DRS-REQ-027 refuses drafts when run.tdms or the markers sidecar is replaced while drafting', async () => {
+  const markers = makeMarkers([{ instantMs: 1000, label: 'kept' }, { instantMs: 3000, label: 'removed meanwhile' }]);
+  const cases = {
+    'a marker removed and the run converted again': (before, after) => after,
+    'the markers sidecar alone': (before, after) => ({ sidecar: after.sidecar }),
+    'run.tdms alone': (before, after) => ({ tdms: after.tdms }),
+    'both written again with the same bytes': (before) => before,
+  };
+  for (const [name, replacement] of Object.entries(cases)) {
+    const s = await convertedRun('replaced-while-drafting');
+    const sidecarPath = join(dirname(s.tdmsPath), 'markers.station.json');
+    const artifacts = async (kept) => {
+      await writeFile(sidecarPath, `${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers: kept })}\n`);
+      await convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot });
+      return { sidecar: await readFile(sidecarPath), tdms: await readFile(s.tdmsPath) };
+    };
+    const after = await artifacts(markers.slice(0, 1));
+    const before = await artifacts(markers);
+    const { sidecar, tdms } = replacement(before, after);
+    const { result, fired } = await duringTraceCheck(s.run.runDir, () => {
+      if (sidecar) fsSync.writeFileSync(sidecarPath, sidecar);
+      if (tdms) fsSync.writeFileSync(s.tdmsPath, tdms);
+    }, () => draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot }));
+    assert.ok(fired, `${name}: replaced during the trace check`);
+    if (replacement(before, after) === before) {
+      assert.equal(result.code, 0, `${name}: ${result.message}`);
+      assert.equal(result.drafts.filter((draft) => draft.kind === 'marker').length, 2, name);
+    } else {
+      assert.deepEqual(result, { code: 4, message: REFUSAL }, name);
+    }
+  }
+});
+
+test('DRS-REQ-027 looks capture step markers up in one index per request, not once per draft', async (t) => {
+  const captureMarkers = [
+    { instantMs: 2000, label: 'not a step' },
+    stepMarker(2000, 'af/1/2/3 pass'),
+    stepMarker(2000, 'ie/9/9/9 fail'),
+    ...Array.from({ length: 397 }, (_, index) => stepMarker(5000 + index)),
+  ];
+  // Intervals of 1, 1 and 10 µs, repeated: each 10 µs one is a timing gap.
+  const timesWithGaps = (gaps) => Array.from({ length: 3 * gaps + 1 }, (_, index) => (
+    Math.floor(index / 3) * 12 + [0, 1, 2][index % 3]) / 1e6);
+  const drafted = async (gaps) => {
+    const f = await fixture(t, { captureMarkers, timesS: timesWithGaps(gaps) });
+    let visits = 0;
+    const parse = JSON.parse;
+    JSON.parse = function (...args) {
+      const value = parse.apply(this, args);
+      if (value?.schema === 'labview-benchmark-actor/launch-capture@1' && Array.isArray(value.markers)) {
+        value.markers = value.markers.map((marker) => new Proxy(marker, {
+          get(target, key, receiver) {
+            if (key === 'instantMs') visits += 1;
+            return Reflect.get(target, key, receiver);
+          },
+        }));
+      }
+      return value;
+    };
+    let result;
+    try {
+      result = await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot });
+    } finally {
+      JSON.parse = parse;
+    }
+    assert.equal(result.code, 0, result.message);
+    assert.equal(result.drafts.filter((draft) => draft.kind === 'timing-gap').length, gaps);
+    return { visits, drafts: result.drafts };
+  };
+  const few = await drafted(1);
+  const many = await drafted(800);
+  assert.ok(few.visits > 0, 'the capture markers were read');
+  assert.equal(many.visits, few.visits, 'the markers are read as often whatever the number of drafts that look them up');
+  assert.ok(many.visits <= 3 * captureMarkers.length, `${many.visits} reads of ${captureMarkers.length} markers`);
+  // At one instant, the first recognized step marker wins.
+  const atTwo = many.drafts.find((draft) => draft.kind === 'marker' && draft.evidence[0].relative_time_s === 2);
+  assert.deepEqual([atTwo.evidence[0].step_id, atTwo.evidence[0].ni_test_id], ['af/1/2/3', '1']);
+});
+
+test('DRS-REQ-027 keeps the step IDs of an exact trace end when another stamp of the trace is not whole nanoseconds', async (t) => {
+  const f = await fixture(t, { traceFiles: { 'invented-trace.det': '' } });
+  const t0Ns = unixMsToNs(START_MS);
+  const event = (index, offsetNs, extra = '') => {
+    const labviewNs = t0Ns + offsetNs + 2_082_844_800n * 1_000_000_000n;
+    return {
+      index, eventType: 25, evtSubType: 0, threadID: 1, callChainID: 1,
+      timeStamp: `${labviewNs / 1_000_000_000n}.${(labviewNs % 1_000_000_000n).toString().padStart(9, '0')}${extra}`,
+      epochUs: ((t0Ns + offsetNs) / 1000n).toString(),
+    };
+  };
+  // +2 s, +3.0000000001 s (not a whole number of ns) and +4 s.
+  const events = [event(0, 2_000_000_000n), event(1, 3_000_000_000n, '1'), event(2, 4_000_000_000n)];
+  const result = await runNode(['--import', pathToFileURL(join(here, 'helpers', 'dett-events-hook.mjs')).href, drsEntry], {
+    env: { DRS_TEST_DETT_EVENTS: JSON.stringify(events) },
+    input: JSON.stringify({ action: 'draft-findings', runFolder: f.runDir, stationRoot: f.stationRoot }),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { drafts } = JSON.parse(result.stdout);
+  checkDrafts(drafts);
+  const draft = drafts.find((item) => item.locator === 'dett-no-overlap|dett');
+  assert.ok(draft, JSON.stringify(drafts.map(({ locator }) => locator)));
+  const [evidence] = draft.evidence;
+  assert.deepEqual([evidence.step_id, evidence.ni_test_id, evidence.absolute_time], ['ie/1692477/2/3', '1692477', '2031-01-01T00:00:02.000000000Z']);
+});
+
+test('DRS-REQ-027 conversion refuses, keeping the previous run.tdms and no staging file, when an input changes before run.tdms is replaced', async () => {
+  const s = await convertedRun('changed-while-converted');
+  const previous = await readFile(s.tdmsPath);
+  const resources = join(s.run.runDir, 'resources.jsonl');
+  const text = await readFile(resources, 'utf8');
+  assert.match(text, /"cpuPct":11,/);
+  let staged = 0;
+  // The output seam: the change lands after the inputs were read, once the staging file is open.
+  const changeWhenStaged = {
+    rename,
+    open: async (...args) => {
+      const handle = await open(...args);
+      staged += 1;
+      await writeFile(resources, text.replace('"cpuPct":11,', '"cpuPct":12,'));
+      return handle;
+    },
+  };
+  await assert.rejects(convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot, fs: changeWhenStaged }), (error) => {
+    assert.equal(error.code, 'source-changed', String(error));
+    return true;
+  });
+  assert.equal(staged, 1);
+  assert.ok((await readFile(s.tdmsPath)).equals(previous), 'the previous run.tdms is kept byte for byte');
+  assert.deepEqual(await readdir(dirname(s.tdmsPath)), ['run.tdms']);
+  // Converted again with nothing changing meanwhile, the run is published and drafts.
+  await convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot });
+  assert.ok(!(await readFile(s.tdmsPath)).equals(previous), 'the refused conversion would have replaced run.tdms');
+  const drafted = await draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot });
+  assert.equal(drafted.code, 0, drafted.message);
+});
+
+test('DRS-REQ-027 conversion refuses a .det over --dett-max-mib without reading it for the source digest', async () => {
+  const parent = join(work.dir, `over-limit-${randomUUID().slice(0, 8)}`);
+  const run = await writeSyntheticRun(parent, {
+    dett: false,
+    gpu: false,
+    markers: [],
+    resources: { atMs: [0, 1, 2, 5, 6, 7], disks: [], counters: [] },
+    visa: false,
+    nitraceFiles: { 'invented-trace.det': Buffer.alloc(4096, 1) },
+  });
+  const stationRoot = join(parent, 'station');
+  const converted = async (dettMaxMib) => {
+    let reads = 0;
+    const { open: realOpen, readFile: realReadFile } = fsp;
+    const counted = (real) => function (path, ...rest) {
+      if (/\.det$/i.test(String(path))) reads += 1;
+      return real.call(this, path, ...rest);
+    };
+    fsp.open = counted(realOpen);
+    fsp.readFile = counted(realReadFile);
+    syncBuiltinESMExports();
+    try {
+      await convertRun({ runDir: run.runDir, stationRoot, dettLimits: { dettMaxMib } });
+      return { reads, error: null };
+    } catch (error) {
+      return { reads, error };
+    } finally {
+      fsp.open = realOpen;
+      fsp.readFile = realReadFile;
+      syncBuiltinESMExports();
+    }
+  };
+  // 4096 bytes over a limit of 1024: refused by its size, never opened.
+  const over = await converted(1 / 1024);
+  assert.equal(over.error?.code, 'limit-input', String(over.error));
+  assert.equal(over.reads, 0, 'the over-limit .det was opened');
+  // Within the limit the same file is read, so the count sees reads.
+  const within = await converted(1);
+  assert.ok(within.reads > 0, 'a .det within the limit is read');
+  assert.notEqual(within.error?.code, 'limit-input');
 });
