@@ -110,7 +110,7 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
 ### DRS-REQ-008: UTC offset of text exports
 
 - Status: Accepted
-- Statement: The converter shall convert a local time of day from a text export only with the UTC offset derived from the DETT `.det` and `.txt` pair, recorded in `capture.json` as `meta.utcOffsetMinutes`, or given with `--utc-offset`; an explicit offset shall agree with capture metadata when present.
+- Statement: The converter shall convert a local time of day from a text export only with the UTC offset derived from the DETT `.det` and `.txt` pair, recorded at capture start in `capture.json` as `meta.utcOffsetMinutes` with `meta.stopUtcOffsetMinutes` also recorded at stop, or given with `--utc-offset`; an explicit offset shall agree with capture metadata when present.
 - Rationale: A text export has no date or UTC offset; the pair, capture metadata or explicit input provides that evidence, unlike the converting machine's current time zone (ADR-0005, ADR-0024).
 - Acceptance Criteria:
   1. A pair recorded at +02:00, converted in another time zone, gives `utc_offset_minutes` 120 and `utc_offset_source` `dett-pair`.

@@ -766,7 +766,7 @@ export async function inspectTraces({
       );
     }
     if (offset.source === 'none') {
-      refuse('no-utc-offset', `${txtFile} holds local times of day and the run has no UTC offset (the capture UTC offset is missing): record capture.json meta.utcOffsetMinutes or pass --utc-offset <+hh:mm> (ADR-0005)`);
+      refuse('no-utc-offset', `${txtFile} holds local times of day and the run has no UTC offset (the capture UTC offset is missing): use a capture that recorded both meta.utcOffsetMinutes (start) and meta.stopUtcOffsetMinutes (stop) in capture.json as integer minutes east of UTC, or pass --utc-offset <+hh:mm> (ADR-0005)`);
     }
     const datedRows = textOnlyRows.length === 0 ? [] : dateTimesOfDay(
       textOnlyRows.map((row) => ({ ...row, durationS: 0 })),
@@ -787,7 +787,7 @@ export async function inspectTraces({
   if (visaSource === null) absent.push('iotrace-export');
   else if (visaSource.timesOfDay === true) {
     if (offset.source === 'none') {
-      refuse('no-utc-offset', `${visaSource.file} holds local times of day and the run has no UTC offset (the capture UTC offset is missing): record capture.json meta.utcOffsetMinutes or pass --utc-offset <+hh:mm> (ADR-0005)`);
+      refuse('no-utc-offset', `${visaSource.file} holds local times of day and the run has no UTC offset (the capture UTC offset is missing): use a capture that recorded both meta.utcOffsetMinutes (start) and meta.stopUtcOffsetMinutes (stop) in capture.json as integer minutes east of UTC, or pass --utc-offset <+hh:mm> (ADR-0005)`);
     }
     visaSource = { ...visaSource, calls: dateTimesOfDay(visaSource.calls, { t0Ns, offsetMinutes: offset.minutes, file: visaSource.file }) };
   }

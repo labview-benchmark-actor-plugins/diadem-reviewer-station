@@ -288,9 +288,11 @@ test('T-029: explicit and capture offsets must agree even without text exports',
 
 test('T-029.3: text-only DETT needs a capture or explicit UTC offset', async () => {
   const s = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
-  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'no-utc-offset', /invented-trace\.txt.*capture UTC offset/);
+  const recovery = /capture that recorded both meta\.utcOffsetMinutes \(start\) and meta\.stopUtcOffsetMinutes \(stop\) in capture\.json as integer minutes east of UTC.*--utc-offset/;
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'no-utc-offset', recovery);
   const checked = await checkTraces({ runDir: s.run.runDir });
   assert.deepEqual(checked.findings.map(({ reason }) => reason), ['no-utc-offset']);
+  assert.match(checked.findings[0].fix, recovery);
   const expectedOnly = await checkTraces({ runDir: s.run.runDir, expectUtcOffset: 60 });
   assert.equal(expectedOnly.findings[0].reason, 'no-utc-offset', 'expected offset must not mask a converter refusal');
   const converted = read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 60 }));

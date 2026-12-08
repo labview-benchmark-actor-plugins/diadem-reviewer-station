@@ -57,7 +57,7 @@ function refusalFinding(stage, error, { pairOffset, captureUtcOffset }) {
       default: [`The DETT .det file is not a trace the converter reads (${reason})`, DETT_SAVE_FIX],
     },
     'dett-txt': {
-      'no-utc-offset': ['The DETT text export holds local times of day and the run has no capture UTC offset', 'Use LBA 3.1.0 or later to record meta.utcOffsetMinutes in capture.json, or convert with --utc-offset.'],
+      'no-utc-offset': ['The DETT text export holds local times of day and the run has no capture UTC offset', 'Use a capture that recorded both meta.utcOffsetMinutes (start) and meta.stopUtcOffsetMinutes (stop) in capture.json as integer minutes east of UTC, or convert with --utc-offset.'],
       'dett-text-relative-ambiguous': ['The text-only DETT export starts within 1 µs of midnight and could use relative time, which a UTC offset cannot disambiguate', 'Supply the matching .det and absolute-time .txt pair, or record and export again with an unambiguous absolute start time.'],
       'relative-time': ['The DETT .txt export has relative times, not absolute times of day', DETT_ABSOLUTE_FIX],
       'dett-pair': ['The DETT .txt export does not match its .det event by event', 'In DETT, open the trace saved as the .det and use File » Export (Ctrl+E) to write its .txt again into the same NITraces folder, with the default columns and an absolute time of day.'],
@@ -81,7 +81,7 @@ function refusalFinding(stage, error, { pairOffset, captureUtcOffset }) {
     'iotrace-export': {
       'no-utc-offset': [
         'The NI I/O Trace export holds local times of day, and the run has no UTC offset',
-        'Use LBA 3.1.0 or later to record meta.utcOffsetMinutes in capture.json, or convert with --utc-offset.',
+        'Use a capture that recorded both meta.utcOffsetMinutes (start) and meta.stopUtcOffsetMinutes (stop) in capture.json as integer minutes east of UTC, or convert with --utc-offset.',
       ],
       'split-traces': ['The NI I/O Trace XML split set is incomplete or inconsistent', 'Keep one base XML file and its contiguous numbered parts together in NITraces, or export one unsplit XML file.'],
       'bad-export': ['The NI I/O Trace export is not in a format the converter reads', 'In NI I/O Trace, open the .nitrace with File » Open and use File » Export, Comma Delimited, to write a .csv into NITraces in place of the refused export.'],
