@@ -16,7 +16,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMIT } from './native-evidence-gate.mjs';
 import { Refusal, checkCheckout, checkEvidenceDir } from './native-evidence.mjs';
@@ -118,7 +118,9 @@ const lower = (text) => text.replaceAll('/', '\\').toLowerCase();
  * staging and received folders and the checkout), which differ between laptops and runs.
  */
 export function parseState(text, localPaths = []) {
-  const forbidden = localPaths.filter(Boolean).map((path) => lower(resolve(path)).replace(/\\+$/, ''));
+  // win32.normalize keeps a drive or UNC path absolute on any platform, where resolve() would prefix a POSIX cwd.
+  const forbidden = localPaths.filter(Boolean)
+    .map((path) => lower(win32.isAbsolute(path) ? win32.normalize(path) : resolve(path)).replace(/\\+$/, ''));
   const state = {};
   for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     if (line === '') continue;
