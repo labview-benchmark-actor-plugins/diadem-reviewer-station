@@ -280,8 +280,10 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
    - Node finds both anchors before DIAdem is contacted. A run without the
      anchor (no DETT input, fewer than `n` run-close events, no such marker)
      or with two matching markers is refused with exit code 4 and its
-     reason; it is never aligned anyway. Two anchors, `n` < 1, or a run
-     compared with itself is exit code 2.
+     reason; it is never aligned anyway. Two anchors, `n` < 1, a run
+     compared with itself (also through a junction or link), or two runs
+     with the same folder name is exit code 2. Both runs are checked before
+     either is converted.
    - **Alignment.** `diadem/compare.vbs` loads run B's `Frames` group into
      the review as `DRS Compare run B` and adds to each run's `Frames` a new
      channel `AlignedTime_s` = `Time_s` − that run's anchor, with DIAdem's

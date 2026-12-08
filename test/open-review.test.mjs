@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import test from 'node:test';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import {
@@ -105,7 +105,19 @@ const CASES = [
   ['a run folder that does not exist', { args: (f) => ['-RunFolder', join(f.parent, 'absent'), '-StationRoot', f.stationRoot], code: 2, line: /is not a folder\. Select a finished LBA run folder/ }],
   ['a UNC run folder', { args: (f) => ['-RunFolder', '\\\\server\\share\\run', '-StationRoot', f.stationRoot], code: 2, line: /^The run folder \\\\server\\share\\run is not on a local drive\. Give -RunFolder as a drive-letter path/ }],
   ['an anchor without -CompareRunFolder', { args: (f) => [...reviewArgs(f), '-AnchorMarker', 'm-1234-1'], code: 2, line: /^-AnchorRunClose and -AnchorMarker choose the anchor of -CompareRunFolder\./ }],
-  ['a run compared with itself', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', f.runDir], code: 2, line: /^Give -CompareRunFolder as a second, different finished LBA run folder\. Nothing was written and DIAdem was not contacted\.$/ }],
+  ['a run compared with itself', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', f.runDir], code: 2, line: /^-CompareRunFolder is the same folder as -RunFolder, directly or through a junction or link\. Give a second, different finished LBA run folder; nothing was written and DIAdem was not contacted\.$/ }],
+  // E4 checks both runs before converting either, so none of these writes run A.
+  ['a run compared with a junction to it', {
+    skip: process.platform === 'win32' ? false : 'a directory junction exists only on Windows',
+    setup: async (f) => { f.runB = join(f.parent, 'links', `run-${randomUUID()}`); await mkdir(join(f.parent, 'links')); await symlink(f.runDir, f.runB, 'junction'); },
+    args: (f) => [...reviewArgs(f), '-CompareRunFolder', f.runB], code: 2, line: /^-CompareRunFolder is the same folder as -RunFolder, directly or through a junction or link\./,
+  }],
+  ['two runs of the same folder name', {
+    setup: async (f) => { f.runB = join(f.parent, 'other', basename(f.runDir)); await cp(f.runDir, f.runB, { recursive: true }); },
+    args: (f) => [...reviewArgs(f), '-CompareRunFolder', f.runB], code: 2, line: /^Both run folders are named run-[0-9a-f-]+, so they would share one station copy\. Give -CompareRunFolder as a run with a different folder name; nothing was written and DIAdem was not contacted\.$/,
+  }],
+  ['a run B that does not exist', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', join(f.parent, 'captures', `run-${randomUUID()}`)], code: 2, line: /^The run folder .* is not a folder\. Select a finished LBA run folder; nothing was written\.$/ }],
+  ['a relative run B', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', 'captures'], code: 2, line: /^Give -CompareRunFolder and -StationRoot as absolute paths\. Nothing was written and DIAdem was not contacted\.$/ }],
   ['two anchors', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', join(f.parent, 'b'), '-AnchorMarker', 'x', '-AnchorRunClose', '1'], code: 2, line: /^Choose one anchor: give either a marker or a run-close event as the anchor, not both\. Nothing was written/ }],
   ['a run-close anchor that is not a whole number', { args: (f) => [...reviewArgs(f), '-CompareRunFolder', join(f.parent, 'b'), '-AnchorRunClose', '0'], code: 2, line: /^Choose one anchor: give the run-close event as a whole number from 1 to 1000000\./ }],
   ['a comparison on the developer route', { args: (f) => ['-Tdms', join(f.parent, 'run.tdms'), '-CompareRunFolder', f.runDir], code: 2, line: /^-Tdms and -UseOpenDIAdem cannot be combined with -RunFolder, -StationRoot or -CompareRunFolder\./ }],
@@ -170,7 +182,7 @@ const CASES = [
 ];
 
 test('T-018: each refusal exits with its code and one line, and leaves the run folder unchanged', { skip, concurrency: 4 }, async (t) => {
-  await Promise.all(CASES.map(([name, options]) => t.test(name, (st) => refusal(st, options))));
+  await Promise.all(CASES.map(([name, options]) => t.test(name, { skip: options.skip ?? false }, (st) => refusal(st, options))));
 });
 
 test('T-019: the live route refuses an unlisted DIAdem release before conversion or DIAdem contact', { skip }, async (t) => {
