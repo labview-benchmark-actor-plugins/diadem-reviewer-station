@@ -52,10 +52,12 @@ laptop, carrying the aggregate verdict only (#49).
    contexts.
 6. **Producer.** `tools/native-evidence-produce.ps1` writes the received
    files. It runs the poster's checks first (clean checkout, received
-   directories outside every working tree and empty of received files, the
-   name rule), opens the run through `tools/open-review.ps1`, starts
-   `diadem/evidence.vbs` in that DIAdem and closes, without saving, only the
-   one DIAdem that started after its launch (none if two did).
+   directories outside every working tree, the run folder and the station
+   root, by real path, and empty of received files, the name rule), opens the
+   run through `tools/open-review.ps1`, starts `diadem/evidence.vbs` in that
+   DIAdem and closes, without saving, only the one DIAdem that started after
+   its launch (none if two did), also when a step after the launch fails. A
+   staging file older than the checkout is refused as stale.
    The VBScript sets the review's cursor with the review's own cursor move at
    two fixed positions, `open` and `mid`, and writes A5 as canonical JSON
    without paths, times, durations or ids. A6 uses only REPORT's documented

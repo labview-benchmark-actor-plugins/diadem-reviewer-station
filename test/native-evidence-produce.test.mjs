@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
@@ -279,7 +281,10 @@ test('the state refuses local paths and lines it cannot read', () => {
   assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('First VI: C:\\x\\y.vi')]]), /holds a local path/);
   assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('First VI: d:/x/y.vi')]]), /holds a local path/);
   assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('First VI: \\\\server\\share\\y.vi')]]), /holds a local path/);
+  assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('opened (C:/x)')]]), /holds a local path/);
+  assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('file:///C:/x')]]), /holds a local path/);
   assert.doesNotThrow(bad([['view.sheets[0].areas[2].text', 's', hex('First VI: Lib.lvlib:Foo.vi')]]));
+  assert.doesNotThrow(bad([['view.sheets[0].areas[2].text', 's', hex('see https://example.invalid/task/1')]]));
   assert.throws(bad([['view.cursor.x1', 'n', '1,5']]), /is not a number/);
   assert.throws(bad([['x', 'b', 'yes']]), /is not True or False/);
   assert.throws(bad([['x', 'q', '']]), /unknown kind/);
@@ -511,4 +516,63 @@ test('only the one DIAdem started after the launch is the producer\'s to close; 
   ]);
   assert.deepEqual(lines, ['one owned|11', 'one foreign|none', 'foreign and owned|13', 'two after|stop 7|2 DIAdem processes (ids 14, 15) '
     + 'started while the review opened, so this tool closes none. Close each without saving; no received file was written.', 'none|none']);
+});
+
+test('a received directory in the run folder or station root, also through a junction, is refused, writing nothing', (t) => {
+  const { root, head, git: run } = checkout(t);
+  const base = scratch(t);
+  const runFolder = join(base, 'run');
+  const stationRoot = join(base, 'station');
+  const outside = dirs(t, mkdtempSync(join(base, 'out-')));
+  const inRun = join(runFolder, 'evidence', 'a5');
+  mkdirSync(inRun, { recursive: true });
+  mkdirSync(join(stationRoot, 'a6'), { recursive: true });
+  const link = join(base, 'link');
+  symlinkSync(join(runFolder, 'evidence'), link, 'junction');
+  const inputs = [runFolder, stationRoot];
+  const inside = /received directory is the run folder or station root or inside one/;
+  assert.throws(() => preflight({ git: run, root, a5: inRun, a6: outside.a6, inputs }), inside);
+  assert.throws(() => preflight({ git: run, root, a5: outside.a5, a6: runFolder, inputs }), inside);
+  assert.throws(() => preflight({ git: run, root, a5: outside.a5, a6: join(stationRoot, 'a6'), inputs }), inside);
+  assert.throws(() => preflight({ git: run, root, a5: join(link, 'a5'), a6: outside.a6, inputs }), inside);
+  assert.doesNotThrow(() => preflight({ git: run, root, ...outside, inputs }));
+  const source = staging(t);
+  assert.throws(() => finalize({ git: run, root, staging: source, a5: join(link, 'a5'), a6: outside.a6, commit: head, localPaths: inputs }), inside);
+  const stdout = output();
+  assert.equal(main(['preflight', '--a5-received', join(link, 'a5'), '--a6-received', outside.a6, '--forbid', runFolder, '--forbid', stationRoot],
+    { stdout, root, git: run }), 1);
+  assert.match(stdout.text(), /^REFUSED: the A5 received directory is the run folder or station root or inside one/);
+  assert.deepEqual([...readdirSync(inRun), ...readdirSync(outside.a5), ...readdirSync(outside.a6)], []);
+});
+
+test('a staging file older than the checkout is refused before any output is written', (t) => {
+  const { root, head, git: run } = checkout(t);
+  const source = staging(t);
+  const target = dirs(t);
+  const old = new Date(Date.now() - 3600 * 1000);
+  utimesSync(join(source, 'report-e5.png'), old, old);
+  assert.throws(() => finalize({ git: run, root, staging: source, ...target, commit: head }),
+    /a staging file is older than the checkout of this commit/);
+  assert.deepEqual([...readdirSync(target.a5), ...readdirSync(target.a6)], []);
+});
+
+test('a refusal of open-review on stderr is its own line with exit 8 and still closes the DIAdem it started', windowsOnly, (t) => {
+  const stub = join(scratch(t), 'open-review.ps1');
+  writeFileSync(stub, "[Console]::Error.WriteLine('The run folder holds no finished run. Choose a finished run.')\r\nexit 4\r\n");
+  const lines = runEntryFunctions(['Invoke-DrsChild', 'Select-DrsOwnedDIAdem', 'Get-DrsNotClosedFailure', 'Invoke-DrsEvidenceSession'], [
+    'function Get-DrsDIAdemInstances { return @([pscustomobject]@{ Id = 4242; StartTime = [DateTime]::Now }) }',
+    'function Close-DrsDIAdem([int] $Id) { [Console]::Out.WriteLine("close $Id"); return $true }',
+    `try { $null = Invoke-DrsEvidenceSession 'run' 'station' '${stub}' } catch { [Console]::Out.WriteLine(('{0}|{1}' -f $_.Exception.Data['DrsExitCode'], $_.Exception.Message)) }`,
+  ]);
+  assert.deepEqual(lines, ['close 4242', '8|tools/open-review.ps1 did not open the run (exit 4): The run folder holds no finished run. Choose a finished run.']);
+});
+
+test('a refusal of the Node.js step is its own line with exit 1, also after a stderr warning', windowsOnly, (t) => {
+  const stub = join(scratch(t), 'node-refusal.mjs');
+  writeFileSync(stub, "process.stderr.write('(node:1) Warning: a warning\\n');\nprocess.stdout.write('REFUSED: the checkout is dirty; nothing was written.\\n');\nprocess.exitCode = 1;\n");
+  const lines = runEntryFunctions(['Invoke-DrsChild', 'Invoke-DrsEvidenceNode'], [
+    `$DrsEvidenceNode = '${stub}'`,
+    "try { $null = Invoke-DrsEvidenceNode @('preflight') } catch { [Console]::Out.WriteLine(('{0}|{1}' -f $_.Exception.Data['DrsExitCode'], $_.Exception.Message)) }",
+  ]);
+  assert.deepEqual(lines, ['1|REFUSED: the checkout is dirty; nothing was written.']);
 });

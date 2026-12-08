@@ -14,12 +14,14 @@ All notable changes to this repository are recorded here. The format follows
   timed sample; `mid`: the ⌈W/2⌉-th written frame) and closes, without saving, only the one DIAdem that started
   after its launch (none, and a stop, if two did). It writes
   `diadem-open.received.json` and `diadem-mid.received.json` (canonical JSON of the VIEW, Data Portal, E1 and E5
-  state, without paths, times or ids; a drive path or UNC prefix anywhere in a value is refused) and
+  state, without paths, times or ids; a drive path or UNC prefix anywhere in a value is refused, a URL is not) and
   `view.received.png` and `report-e5.received.png` (REPORT
   `Sheet.ExportToImage` at 1684 x 1191 pixels). `tools/native-evidence-produce.mjs` refuses, writing nothing, a
   dirty checkout, a received directory inside a git working tree or already holding received files, and a broken
-  output name, as `tools/native-evidence.mjs` does; a write failing part-way removes every file it wrote. The test
-  plan's laptop step names the command and positions.
+  output name, as `tools/native-evidence.mjs` does, and a received directory in the run folder or station root (by
+  real path) and a staging file older than the checkout; a write failing part-way removes every file it wrote. A
+  refusal of `tools/open-review.ps1` or of the Node.js step is reported as its own line, and every failure after the
+  launch still closes the producer's DIAdem. The test plan's laptop step names the command and positions.
 - Compare two runs, E4 (FC-LAYOUT slice B2, DRS-REQ-023, ADR-0009 decision 2, ADR-0019 decision 7, #86):
   `tools\open-review.ps1 -RunFolder <A> -StationRoot <S> -CompareRunFolder <B>` converts both runs and opens run A's
   review with run B's frame picture and text beside run A's. The runs are aligned on the n-th DETT run-close event

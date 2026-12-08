@@ -1,13 +1,14 @@
 // DRS-REQ-025 / ADR-0022 (#49): the laptop side of the A5 and A6 received files. tools/native-evidence-produce.ps1
 // runs `preflight` before it contacts DIAdem and `finalize` after diadem/evidence.vbs has written its staging folder:
 //
-//   node tools/native-evidence-produce.mjs preflight --a5-received <dir> --a6-received <dir>
-//   node tools/native-evidence-produce.mjs finalize --commit <sha> --staging <dir> --a5-received <dir> --a6-received <dir>
+//   node tools/native-evidence-produce.mjs preflight --a5-received <dir> --a6-received <dir> [--forbid <path>]...
+//   node tools/native-evidence-produce.mjs finalize --commit <sha> --staging <dir> --a5-received <dir> --a6-received <dir> [--forbid <path>]...
 //
 // Both refuse, with one line and nothing written, as tools/native-evidence.mjs refuses to post: a checkout with
 // changes or untracked files, a received directory that is missing or inside a git working tree, an output name that
-// breaks the name rule, and a received directory that already holds received files. finalize turns each state-*.txt
-// into canonical JSON (sorted keys, two-space indent, LF), refuses a value that names a local path, checks
+// breaks the name rule, a received directory that already holds received files, and one that is a --forbid path (the
+// run folder and station root) or inside one. finalize refuses a staging file older than the checkout, turns each
+// state-*.txt into canonical JSON (sorted keys, two-space indent, LF), refuses a value that names a local path, checks
 // both PNG files decode, and writes:
 //
 //   <a5>/diadem-open.received.json  <a5>/diadem-mid.received.json  <a6>/view.received.png  <a6>/report-e5.received.png
@@ -15,11 +16,11 @@
 // Exit codes: 0 written (or preflight passed), 1 refused, 2 usage.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, win32 } from 'node:path';
+import { copyFileSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMIT } from './native-evidence-gate.mjs';
-import { Refusal, checkCheckout, checkEvidenceDir } from './native-evidence.mjs';
+import { Refusal, checkCheckout, checkEvidenceDir, checkFresh } from './native-evidence.mjs';
 import { decodePng } from './png.mjs';
 
 export const STATE_SCHEMA = 'diadem-reviewer-station/a5-state@1';
@@ -51,23 +52,44 @@ export function checkNames(names) {
   }
 }
 
-/** Every check that comes before DIAdem is contacted; returns HEAD and the two received directories' real paths. */
-export function preflight({ git, root, a5, a6, a5Names = Object.keys(A5_OUTPUTS), a6Names = Object.keys(A6_OUTPUTS), commit }) {
+/**
+ * Every check that comes before DIAdem is contacted; returns HEAD, when HEAD last moved (checkCheckout) and the two
+ * received directories' real paths. `inputs` are the run folder and station root: a received directory equal to or
+ * inside one, by real path (so a junction counts), is refused.
+ */
+export function preflight({ git, root, a5, a6, a5Names = Object.keys(A5_OUTPUTS), a6Names = Object.keys(A6_OUTPUTS), commit, inputs = [] }) {
   checkNames([...a5Names, ...a6Names]);
   const head = git(['rev-parse', '--verify', 'HEAD^{commit}']);
   if (head.status !== 0) throw new Refusal('cannot read HEAD with git rev-parse');
   const sha = commit ?? head.stdout.trim();
-  checkCheckout({ git, commit: sha });
+  const since = checkCheckout({ git, commit: sha });
   const dirs = {
     a5: checkEvidenceDir({ git, root, dir: a5, label: 'the A5 received' }),
     a6: checkEvidenceDir({ git, root, dir: a6, label: 'the A6 received' }),
   };
+  const owned = inputs.filter(Boolean).map(realPath);
   for (const [label, dir] of [['A5', dirs.a5], ['A6', dirs.a6]]) {
+    if (owned.some((input) => isInside(dir, input))) {
+      throw new Refusal(`the ${label} received directory is the run folder or station root or inside one; keep received files apart from both`);
+    }
     if (readdirSync(dir).some((name) => RECEIVED.test(name))) {
       throw new Refusal(`the ${label} received directory already holds received files; give an empty directory for each run`);
     }
   }
-  return { head: sha, ...dirs };
+  return { head: sha, since, ...dirs };
+}
+
+function realPath(path) {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function isInside(child, parent) {
+  const rel = relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 function unhex(text) {
@@ -114,7 +136,8 @@ const lower = (text) => text.replaceAll('/', '\\').toLowerCase();
 
 /**
  * One state-*.txt of diadem/evidence.vbs as a value. Refuses any line it cannot read, a picture or image that is not
- * a bare file name, a text holding a drive path (C:\ or C:/) or a UNC prefix (\\) anywhere, and a text holding one of
+ * a bare file name, a text holding a drive path (C:\ or C:/, its letter not after a letter or digit, so a URL such as
+ * https://host/ is not one) or a UNC prefix (\\) anywhere, and a text holding one of
  * the local paths given (the staging and received folders and the checkout), which differ between laptops and runs.
  * A library-qualified VI name such as Lib.lvlib:Foo.vi is not a path.
  */
@@ -133,7 +156,7 @@ export function parseState(text, localPaths = []) {
       if (/(?:^|\.)(?:picture|image)$/.test(path) && /[\\/:]/.test(value)) {
         throw new Refusal(`the state value at ${path} is not a bare file name; evidence never names a local path`);
       }
-      if (/[A-Za-z]:[\\/]|\\\\/.test(value) || forbidden.some((local) => lower(value).includes(local))) {
+      if (/(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\/.test(value) || forbidden.some((local) => lower(value).includes(local))) {
         throw new Refusal(`the state value at ${path} holds a local path; evidence never names a local path`);
       }
     } else if (kind === 'n') {
@@ -161,14 +184,21 @@ export function writeOutput(output) {
 
 /**
  * Turn the staging folder into the received files. The checks of preflight run again first; every output is made in
- * memory before the first is written, and a failed write removes what this call wrote. `write` (tests only) writes one
- * output.
+ * memory before the first is written, and a failed write removes what this call wrote. A staging file older than the
+ * checkout of HEAD is refused, as tools/native-evidence.mjs refuses a stale received file. `localPaths` are the run
+ * folder and station root (preflight's `inputs`). `write` (tests only) writes one output.
  */
 export function finalize({ git, root, staging, a5, a6, commit, localPaths = [], write = writeOutput }) {
-  const dirs = preflight({ git, root, a5, a6, commit });
+  const dirs = preflight({ git, root, a5, a6, commit, inputs: localPaths });
   const present = new Set(readdirSync(staging));
   const missing = STAGING_FILES.filter((name) => !present.has(name));
   if (missing.length) throw new Refusal(`DIAdem did not write ${missing.join(', ')}`);
+  try {
+    checkFresh(STAGING_FILES.map((name) => join(staging, name)), dirs.since);
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    throw new Refusal('a staging file is older than the checkout of this commit; run the producer again on this commit');
+  }
   const outputs = [];
   for (const [name, position] of Object.entries(A5_OUTPUTS)) {
     const state = parseState(readFileSync(join(staging, `state-${position}.txt`), 'utf16le'), [...localPaths, staging, a5, a6, root, dirs.a5, dirs.a6]);
@@ -203,7 +233,7 @@ export function finalize({ git, root, staging, a5, a6, commit, localPaths = [], 
 }
 
 const USAGE = [
-  'Usage: node tools/native-evidence-produce.mjs preflight --a5-received <dir> --a6-received <dir>',
+  'Usage: node tools/native-evidence-produce.mjs preflight --a5-received <dir> --a6-received <dir> [--forbid <path>]...',
   '       node tools/native-evidence-produce.mjs finalize --commit <sha> --staging <dir> --a5-received <dir> --a6-received <dir> [--forbid <path>]...',
 ].join('\n');
 
@@ -214,7 +244,7 @@ function parseArgs(argv) {
   const options = { action, forbid: [] };
   for (let i = 0; i < rest.length; i += 2) {
     if (i + 1 >= rest.length) return null;
-    if (action === 'finalize' && rest[i] === '--forbid') {
+    if (rest[i] === '--forbid') {
       options.forbid.push(rest[i + 1]);
       continue;
     }
@@ -234,7 +264,7 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, r
   }
   try {
     if (options.action === 'preflight') {
-      const { head } = preflight({ git, root, a5: options['a5-received'], a6: options['a6-received'] });
+      const { head } = preflight({ git, root, a5: options['a5-received'], a6: options['a6-received'], inputs: options.forbid });
       stdout.write(`preflight passed on ${head}\n`);
     } else {
       const { files } = finalize({

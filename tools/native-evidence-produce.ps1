@@ -6,8 +6,9 @@
 #       -A5Received <empty directory outside git> -A6Received <empty directory outside git>
 #
 # 1. tools/native-evidence-produce.mjs preflight: the checkout has no change or untracked file, both received
-#    directories exist outside every git working tree and hold no received file, and every output name keeps the name
-#    rule of tools/native-evidence.mjs. A refusal is one line and nothing is written.
+#    directories exist outside every git working tree, the run folder and the station root and hold no received file,
+#    and every output name keeps the name rule of tools/native-evidence.mjs. A refusal is one line and nothing is
+#    written.
 # 2. It refuses while any DIAdem runs, so it starts, uses and closes only its own DIAdem.
 # 3. tools/open-review.ps1 opens the run through the production route (DRS-REQ-018).
 # 4. diadem/evidence.vbs, started with ScriptStart over DIAdem.ToCommand as tools/diadem-agent.ps1 starts
@@ -42,15 +43,27 @@ function ConvertFrom-DrsHex([string] $Hex) {
     return -join ([regex]::Matches($Hex, '.{4}') | ForEach-Object { [char] [Convert]::ToInt32($_.Value, 16) })
 }
 
-# Runs tools/native-evidence-produce.mjs; its refusal line becomes this entry's failure.
+# Runs a child process and returns its exit code and its stdout and stderr as one line. drs-entry.ps1 sets
+# $ErrorActionPreference to Stop, under which Windows PowerShell 5.1 turns the first stderr line of `& exe 2>&1` into
+# a terminating RemoteException; here the preference is Continue, so stderr is only output.
+function Invoke-DrsChild([string] $File, [string[]] $ChildArguments) {
+    $ErrorActionPreference = 'Continue'
+    $output = & $File @ChildArguments 2>&1
+    $code = $LASTEXITCODE
+    $out = @($output | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { [string] $_ }) -join ' '
+    $err = @($output | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { $_.Exception.Message }) -join ' '
+    $text = ($output | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string] $_ } }) -join ' '
+    return [pscustomobject]@{ Code = $code; Out = (Format-DrsLine $out); Err = (Format-DrsLine $err); Line = (Format-DrsLine $text) }
+}
+
+# Runs tools/native-evidence-produce.mjs; its refusal line (stdout, or stderr for a usage error) becomes this entry's
+# failure.
 function Invoke-DrsEvidenceNode([string[]] $NodeArguments) {
     $node = Get-Command -Name node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $node) { Stop-DrsEntry $DrsExit.Station 'Node.js is not on PATH. Install Node.js 24 or later and retry.' }
-    $output = & $node.Source $DrsEvidenceNode @NodeArguments 2>&1
-    $code = $LASTEXITCODE
-    $line = Format-DrsLine (($output | ForEach-Object { [string] $_ }) -join ' ')
-    if ($code -ne 0) { Stop-DrsEntry $DrsExit.Station $line }
-    return $line
+    $child = Invoke-DrsChild $node.Source (@($DrsEvidenceNode) + $NodeArguments)
+    if ($child.Code -ne 0) { Stop-DrsEntry $DrsExit.Station $(if ($child.Out) { $child.Out } else { $child.Err }) }
+    return $child.Out
 }
 
 function Invoke-DrsEvidenceScript($Automation, [string] $Procedure) {
@@ -187,36 +200,26 @@ function Read-DrsEvidenceArguments([object[]] $Arguments, [string[]] $Names, [st
     return $options
 }
 
-Invoke-DrsEntry -SuccessFromBody -Body {
-    $usage = 'Use: native-evidence-produce.ps1 -RunFolder <finished LBA run folder> -StationRoot <station root> -A5Received <dir> -A6Received <dir>.'
-    # As Read-DrsArguments of tools/drs-entry.ps1, whose names have no digits.
-    $options = Read-DrsEvidenceArguments $arguments @('RunFolder', 'StationRoot', 'A5Received', 'A6Received') $usage
-    $a5 = [string] $options['A5Received']
-    $a6 = [string] $options['A6Received']
-    $null = Invoke-DrsEvidenceNode @('preflight', '--a5-received', $a5, '--a6-received', $a6)
-    $commit = (& git -C (Split-Path -Parent $PSScriptRoot) rev-parse --verify 'HEAD^{commit}').Trim()
-    if ($LASTEXITCODE -ne 0) { Stop-DrsEntry $DrsExit.Station 'git cannot read HEAD. Run from a git checkout of the commit under test.' }
-    Assert-Drs64BitHost
-    if (-not (Test-Path -LiteralPath $DrsEvidenceScript -PathType Leaf)) { Stop-DrsEntry $DrsExit.Station 'diadem/evidence.vbs is missing. Use a full checkout.' }
-    if (@(Get-DrsDIAdemInstances).Count -gt 0) {
-        Stop-DrsEntry $DrsExit.Session 'A DIAdem is running. Close every DIAdem first; this tool starts and closes its own. No received file was written.'
-    }
-    $stationRoot = [string] $options['StationRoot']
-    if (-not (Test-Path -LiteralPath $stationRoot -PathType Container)) { Stop-DrsEntry $DrsExit.StationRoot 'The station root is not a folder. Create an empty one and retry.' }
-
+# Opens the run with $OpenReview in a 64-bit Windows PowerShell, runs diadem/evidence.vbs in that DIAdem and closes it
+# without saving; returns the staging folder holding DIAdem's files. Every failure after the launch, including a refusal
+# of $OpenReview, still reaches the close of the DIAdem this call started (Select-DrsOwnedDIAdem).
+function Invoke-DrsEvidenceSession([string] $RunFolder, [string] $StationRoot, [string] $OpenReview) {
     $host64 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $launchedAt = [DateTime]::Now
-    $openOutput = & $host64 -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File (Join-Path $PSScriptRoot 'open-review.ps1') `
-        -RunFolder ([string] $options['RunFolder']) -StationRoot $stationRoot 2>&1
-    $openCode = $LASTEXITCODE
-    $diademProcess = Select-DrsOwnedDIAdem $launchedAt
     # Not below the station root: DIAdem's image export writes nothing below a folder whose name starts with a dot.
     $staging = Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('drs-evidence-staging-' + [guid]::NewGuid().ToString('N'))
+    $diademProcess = $null
     $result = $null
     $failure = $null
+    $launchedAt = [DateTime]::Now
     try {
-        if ($openCode -ne 0 -or (($openOutput | ForEach-Object { [string] $_ }) -join "`n") -notmatch 'DRS Review opened') {
-            Stop-DrsEntry $DrsExit.NotConfirmed ('tools/open-review.ps1 did not open the run (exit {0}): {1}' -f $openCode, (Format-DrsLine (($openOutput | ForEach-Object { [string] $_ }) -join ' ')))
+        try {
+            $open = Invoke-DrsChild $host64 @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', $OpenReview,
+                '-RunFolder', $RunFolder, '-StationRoot', $StationRoot)
+        } finally {
+            $diademProcess = Select-DrsOwnedDIAdem $launchedAt
+        }
+        if ($open.Code -ne 0 -or $open.Line -notmatch 'DRS Review opened') {
+            Stop-DrsEntry $DrsExit.NotConfirmed ('tools/open-review.ps1 did not open the run (exit {0}): {1}' -f $open.Code, $open.Line)
         }
         $null = New-Item -ItemType Directory -Path $staging
         $diadem = $null
@@ -259,6 +262,26 @@ Invoke-DrsEntry -SuccessFromBody -Body {
         if ($null -eq $result) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
         if (-not $closed -and $null -ne $failure) { throw (Get-DrsNotClosedFailure $failure) }
     }
+    return $staging
+}
+Invoke-DrsEntry -SuccessFromBody -Body {
+    $usage = 'Use: native-evidence-produce.ps1 -RunFolder <finished LBA run folder> -StationRoot <station root> -A5Received <dir> -A6Received <dir>.'
+    # As Read-DrsArguments of tools/drs-entry.ps1, whose names have no digits.
+    $options = Read-DrsEvidenceArguments $arguments @('RunFolder', 'StationRoot', 'A5Received', 'A6Received') $usage
+    $a5 = [string] $options['A5Received']
+    $a6 = [string] $options['A6Received']
+    $null = Invoke-DrsEvidenceNode @('preflight', '--a5-received', $a5, '--a6-received', $a6,
+        '--forbid', [string] $options['RunFolder'], '--forbid', [string] $options['StationRoot'])
+    $commit = (& git -C (Split-Path -Parent $PSScriptRoot) rev-parse --verify 'HEAD^{commit}').Trim()
+    if ($LASTEXITCODE -ne 0) { Stop-DrsEntry $DrsExit.Station 'git cannot read HEAD. Run from a git checkout of the commit under test.' }
+    Assert-Drs64BitHost
+    if (-not (Test-Path -LiteralPath $DrsEvidenceScript -PathType Leaf)) { Stop-DrsEntry $DrsExit.Station 'diadem/evidence.vbs is missing. Use a full checkout.' }
+    if (@(Get-DrsDIAdemInstances).Count -gt 0) {
+        Stop-DrsEntry $DrsExit.Session 'A DIAdem is running. Close every DIAdem first; this tool starts and closes its own. No received file was written.'
+    }
+    $stationRoot = [string] $options['StationRoot']
+    if (-not (Test-Path -LiteralPath $stationRoot -PathType Container)) { Stop-DrsEntry $DrsExit.StationRoot 'The station root is not a folder. Create an empty one and retry.' }
+    $staging = Invoke-DrsEvidenceSession ([string] $options['RunFolder']) $stationRoot (Join-Path $PSScriptRoot 'open-review.ps1')
     try {
         $null = Invoke-DrsEvidenceNode @('finalize', '--commit', $commit, '--staging', $staging, '--a5-received', $a5, '--a6-received', $a6,
             '--forbid', [string] $options['RunFolder'], '--forbid', $stationRoot)
