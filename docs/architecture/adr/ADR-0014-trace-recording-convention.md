@@ -166,3 +166,33 @@ supported.
    rules to conversion and the read-only trace check. The check covers the
    copied run, not the source inbox; a copied set alone does not establish
    trace completeness or a passing review.
+
+## Amendment 3 (2026-12-08): decimal-comma times in the NI I/O Trace XML
+
+Raised by #106. A Windows guest's NI I/O Trace XML export wrote every `input`
+and `output` time with a comma before its fraction (`hh:mm:ss,ffff`). Its
+elements and attributes were those of the operator's exports, and its DETT
+text used a period. The probable cause, not yet confirmed by the operator, is
+the guest's regional format. Decision 4 still holds: the parser accepts only
+forms it knows.
+
+1. **Either separator in the XML.** An `input` or `output` time is a time of
+   day `hh:mm:ss`, optionally followed by a period or a comma and 1 to 9
+   fractional digits. Both separators give the same nanoseconds. Any other
+   form is refused with `bad-export`: a separator without digits, more than
+   nine digits, a second separator, or any other character.
+2. **One separator per writer.** One NI writer uses one regional format. An
+   export whose fractional times mix the period and the comma is refused with
+   `bad-export`, naming the line and call of the differing time and of the
+   first. A split set (amendment 2, item 4) whose files mix them is refused
+   with `split-traces`, since its files then come from different sources.
+   Whole-second times carry no separator and mix with neither.
+3. **DETT text and CSV unchanged.** DETT text times remain period-only, as the
+   native evidence shows; a comma there is refused with `relative-time`, as
+   before. The CSV fallback is unchanged until a native comma-locale CSV
+   sample exists: its fields are still split on commas, so a comma in its
+   start time is refused with `bad-export`.
+4. **One rule.** Conversion and the read-only trace check still share one
+   path (amendment 2, item 5), so they accept and refuse the same exports.
+   The tests use synthetic exports only; native comma-locale acceptance is
+   pending.

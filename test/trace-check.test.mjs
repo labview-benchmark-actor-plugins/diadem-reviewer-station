@@ -8,7 +8,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, injectedVisaSource, TRACE_KINDS } from '../src/convert.mjs';
-import { dettTextExport, syntheticVisaCalls, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
+import { dettTextExport, ioTraceXmlExport, syntheticVisaCalls, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { checkTraces, TRACE_CHECK_SCHEMA, TRACE_CHECK_TOLERANCE_S } from '../src/trace-check.mjs';
 import { treeDigest } from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -99,6 +99,11 @@ const REFUSALS = [
   }), (s) => pairWith(s.run.dettTrace), 'dett-text-relative-ambiguous', 'utc-offset'],
   ...['xml', 'csv'].map((format) => [`an I/O Trace ${format} with no UTC offset`, () => syntheticRun({ dett: false, iotrace: { format, offsetMinutes: -300 } }), () => ({}), 'no-utc-offset', 'iotrace-export']),
   ['an I/O Trace XML that is not XML', () => syntheticRun({ dett: false, nitraceFiles: { 'invented-capture.xml': 'not xml' } }), () => ({}), 'bad-export', 'iotrace-export'],
+  ['an I/O Trace XML that mixes decimal separators', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false }, ({ run, nitraces }) => writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(run.visaCalls, { offsetMinutes: 60, decimalSeparator: ',' }).replace(/(<output time="\d\d:\d\d:\d\d),/, '$1.'))), (s) => pairWith(s.run.dettTrace), 'bad-export', 'iotrace-export'],
+  ['an I/O Trace XML split set that mixes decimal separators', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false }, async ({ run, nitraces }) => {
+    await writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(run.visaCalls.slice(0, 2), { offsetMinutes: 60, decimalSeparator: ',' }));
+    await writeFile(join(nitraces, 'invented-capture.000001.xml'), ioTraceXmlExport(run.visaCalls.slice(1), { offsetMinutes: 60 }));
+  }), (s) => pairWith(s.run.dettTrace), 'split-traces', 'iotrace-export'],
   ['I/O Trace calls over 12 hours', () => syntheticRun({ dettText: { offsetMinutes: 0 }, visa: { offsetsUs: [-HOUR_US, 5 * HOUR_US, 11 * HOUR_US + 1_000_000] }, iotrace: { format: 'xml', offsetMinutes: 0 } }), (s) => pairWith(s.run.dettTrace), 'time-span', 'iotrace-export'],
   ['traces too long for the Uniform group', () => syntheticRun({ dett: { offsetsUs: [-5 * HOUR_US, 1, 5 * HOUR_US] } }), (s) => pairWith(s.run.dettTrace), 'uniform-limit', 'trace-span-limit'],
 ];
@@ -119,6 +124,11 @@ test('T-024.1: each trace refusal of convertRun is a fail finding with its reaso
 // [name, run, options, warnings]: runs convertRun accepts with trace timing within the tolerance.
 const ACCEPTED = [
   ['a DETT pair and an I/O Trace XML', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: { format: 'xml', offsetMinutes: 60 } }), (s) => pairWith(s.run.dettTrace), []],
+  ['a DETT pair and a decimal-comma I/O Trace XML', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: { format: 'xml', offsetMinutes: 60, decimalSeparator: ',' } }), (s) => pairWith(s.run.dettTrace), []],
+  ['a DETT pair and a decimal-comma I/O Trace XML split set', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false }, async ({ run, nitraces }) => {
+    await writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(run.visaCalls.slice(0, 2), { offsetMinutes: 60, decimalSeparator: ',' }));
+    await writeFile(join(nitraces, 'invented-capture.000001.xml'), ioTraceXmlExport(run.visaCalls.slice(1), { offsetMinutes: 60, decimalSeparator: ',' }));
+  }), (s) => pairWith(s.run.dettTrace), []],
   ['a DETT pair and an I/O Trace CSV at -05:00', () => syntheticRun({ dettText: { offsetMinutes: -300 }, iotrace: { format: 'csv', offsetMinutes: -300 } }), (s) => pairWith(s.run.dettTrace), []],
   ['a DETT pair at +12:00', () => syntheticRun({ dettText: { offsetMinutes: 720 } }), (s) => pairWith(s.run.dettTrace), []],
   ['a DETT pair, its .nitrace and the XML', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: { format: 'xml', offsetMinutes: 60 }, nitraceFiles: { 'invented-capture.nitrace': 'x' } }), (s) => pairWith(s.run.dettTrace), []],

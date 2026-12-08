@@ -156,9 +156,12 @@ const callParts = (call) => {
 
 /**
  * NI I/O Trace's XML export of `calls` (synthetic parsed calls with epochUs), in the schema of the operator's exports
- * (ADR-0014): times of day with four decimals at `offsetMinutes` east of UTC.
+ * (ADR-0014): times of day with four decimals at `offsetMinutes` east of UTC, with `decimalSeparator` ('.' or ',', as
+ * the writer's regional format gives it) before the decimals.
  */
-export function ioTraceXmlExport(calls, { offsetMinutes = 0 } = {}) {
+export function ioTraceXmlExport(calls, { offsetMinutes = 0, decimalSeparator = '.' } = {}) {
+  if (decimalSeparator !== '.' && decimalSeparator !== ',') throw new RangeError('decimalSeparator must be "." or ","');
+  const time = (ns) => timeOfDayText(ns, offsetMinutes, 4).replace('.', decimalSeparator);
   const lines = ['<?xml version="1.0" encoding="utf-8" standalone="yes"?>', '<iotracelog> '];
   for (const c of calls) {
     const { description, parameters } = callParts(c);
@@ -167,11 +170,11 @@ export function ioTraceXmlExport(calls, { offsetMinutes = 0 } = {}) {
     lines.push(
       `\t<call type="${xmlEscape(c.type)}" description="${xmlEscape(description)}" process="${hex32(c.processId)}" thread="${hex32(c.threadId)}">`,
       `\t\t<status type="${c.statusCode < 0 ? 'error' : 'success'}" code="${hex32(c.statusCode)}" name="${xmlEscape(c.statusName)}">Invented status text.</status>`,
-      `\t\t<input time="${timeOfDayText(start, offsetMinutes, 4)}">`,
+      `\t\t<input time="${time(start)}">`,
       ...parameters.map((p, k) => `\t\t\t<parameter name="&amp;param${k}">${xmlEscape(p)}</parameter>`),
       '\t\t\t<buffer name="buf" size="4">invented buffer</buffer>',
       '\t\t</input>',
-      `\t\t<output time="${timeOfDayText(end, offsetMinutes, 4)}" />`,
+      `\t\t<output time="${time(end)}" />`,
       '\t</call>',
     );
   }
@@ -195,8 +198,8 @@ export function ioTraceCsvExport(calls, { offsetMinutes = 0 } = {}) {
  * an object overrides the defaults. `resources.atMs` and `gpu.atMs` give the samples' offsets in ms (irregular, with
  * gaps) instead of `count`, `firstMs` and `intervalMs`. `detBytes` (a Buffer) is written as `NITraces/<detName>`;
  * `nitraceFiles` adds other files to `NITraces` ({ name: content }). `dettText` ({ offsetMinutes, decimals, rows,
- * name }) writes the DETT trace's text export; `iotrace` ({ format: 'xml' | 'csv', offsetMinutes, name }) writes
- * the calls' I/O Trace export.
+ * name }) writes the DETT trace's text export; `iotrace` ({ format: 'xml' | 'csv', offsetMinutes, decimalSeparator,
+ * name }) writes the calls' I/O Trace export (decimalSeparator for the XML only).
  */
 export async function writeSyntheticRun(parentDir, options = {}) {
   const pick = (key) => (options[key] === false ? false : { ...DEFAULTS[key], ...(options[key] ?? {}) });
