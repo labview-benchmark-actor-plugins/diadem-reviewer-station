@@ -31,7 +31,7 @@ import { correlate } from './correlate.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
 import { MIB, UNIFORM_DEFAULT_MAX_MIB, UniformLimitError, uniformGrid, uniformGroup } from './uniform.mjs';
-import { AMBIGUOUS_UTC_OFFSET_MINUTES, checkUtcOffset, dateTimesOfDay, dettFirstAtMidnight, formatUtcOffset, ioTraceExportSource, joinDettText, readDettText } from './text-exports.mjs';
+import { AMBIGUOUS_UTC_OFFSET_MINUTES, UTC_OFFSET_RANGE_MINUTES, checkUtcOffset, dateTimesOfDay, dettFirstAtMidnight, formatUtcOffset, ioTraceExportSource, joinDettText, readDettText } from './text-exports.mjs';
 
 export { ConvertRefusal };
 
@@ -283,8 +283,9 @@ export function readCapture(textValue) {
     if (meta[field] !== undefined) {
       try {
         checkUtcOffset(meta[field], `capture.json meta.${field}`);
-      } catch (error) {
-        refuse('bad-input', error.message);
+      } catch {
+        const { min, max } = UTC_OFFSET_RANGE_MINUTES;
+        refuse('bad-input', `capture.json meta.${field} must be an integer number of minutes east of UTC, from ${min} to ${max} (not a string)`);
       }
     }
   }

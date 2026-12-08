@@ -226,16 +226,18 @@ test('T-029.2: incomplete split XML and capture-time-zone transitions are refuse
 });
 
 test('T-029: capture UTC offset metadata is bounded and complete', async () => {
-  for (const [start, stop] of [
-    ['60', 60],
-    [60.5, 60],
-    [841, 841],
-    [60, -721],
-    [undefined, 60],
+  for (const [start, stop, field] of [
+    ['60', 60, 'utcOffsetMinutes'],
+    [60.5, 60, 'utcOffsetMinutes'],
+    [841, 841, 'utcOffsetMinutes'],
+    [60, -721, 'stopUtcOffsetMinutes'],
+    [undefined, 60, null],
   ]) {
     const s = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
     await setCaptureOffsets(s.run.runDir, start, stop);
-    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'bad-input', /capture\.json meta\.|both meta\.utcOffsetMinutes/);
+    const message = field === null ? /both meta\.utcOffsetMinutes/
+      : new RegExp(`capture\\.json meta\\.${field} must be an integer number of minutes east of UTC, from -720 to 840`);
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'bad-input', message);
     await assert.rejects(checkTraces({ runDir: s.run.runDir }), (error) => error.code === 'bad-input');
   }
 
