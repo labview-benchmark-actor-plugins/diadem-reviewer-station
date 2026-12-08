@@ -291,9 +291,11 @@ pixels in one image, to four decimals. `drs/self-test/A5` and
    cursor, and the E5 page's objects. It holds no absolute path, wall-clock
    time, duration, process or session id: a picture is named by its file name
    only, and a value holding a drive path (`C:\`, `C:/`, its letter not after
-   a letter or digit) or a UNC prefix (`\\`) anywhere is refused (a
-   library-qualified VI name such as `Lib.lvlib:Foo.vi` and a URL such as
-   `https://example.invalid/` are not paths). Both PNGs are REPORT's `Sheet.ExportToImage` at a fixed 1684 x 1191
+   a letter or digit) or two separators in a row in any mix of `\` and `/`
+   (a UNC prefix such as `\\`, `//`, `\/` or `/\`) anywhere is refused (a
+   library-qualified VI name such as `Lib.lvlib:Foo.vi` is not a path, and a
+   web URL, `http`, `https`, `ftp`, `ftps`, `ws` or `wss` then exactly `://`,
+   is accepted up to its first space or backslash; a `file:` URL is refused). Both PNGs are REPORT's `Sheet.ExportToImage` at a fixed 1684 x 1191
    pixels, 24 bits per pixel: `report-e5` is the E5 page at the cursor, and
    `view` is the review sheet drawn on a REPORT sheet, each area at its place
    with the same curves, X range and cursor, because DIAdem documents no image

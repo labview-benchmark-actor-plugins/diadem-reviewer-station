@@ -134,12 +134,17 @@ export function canonicalJson(value) {
 
 const lower = (text) => text.replaceAll('/', '\\').toLowerCase();
 
+const WEB_URL = /\b(?:https?|ftps?|wss?):\/\/(?![\\/])[^\s\\]*/gi;
+
 /**
  * One state-*.txt of diadem/evidence.vbs as a value. Refuses any line it cannot read, a picture or image that is not
  * a bare file name, a text holding a drive path (C:\ or C:/, its letter not after a letter or digit, so a URL such as
- * https://host/ is not one) or a UNC prefix (\\) anywhere, and a text holding one of
- * the local paths given (the staging and received folders and the checkout), which differ between laptops and runs.
- * A library-qualified VI name such as Lib.lvlib:Foo.vi is not a path.
+ * https://host/ is not one) anywhere, a text holding two or more separators in a row in any mix of \ and / (Windows
+ * takes \\server, //server, \/server and /\server as UNC), and a text holding one of the local paths given (the
+ * staging and received folders and the checkout), which differ between laptops and runs. The one exception is a web
+ * URL: http, https, ftp, ftps, ws or wss at a word boundary, then exactly "://" and the rest of the URL up to a space
+ * or backslash, so its "//" and any "//" later in its path are allowed; file: URLs are refused. A library-qualified
+ * VI name such as Lib.lvlib:Foo.vi is not a path.
  */
 export function parseState(text, localPaths = []) {
   // win32.normalize keeps a drive or UNC path absolute on any platform, where resolve() would prefix a POSIX cwd.
@@ -156,7 +161,8 @@ export function parseState(text, localPaths = []) {
       if (/(?:^|\.)(?:picture|image)$/.test(path) && /[\\/:]/.test(value)) {
         throw new Refusal(`the state value at ${path} is not a bare file name; evidence never names a local path`);
       }
-      if (/(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\/.test(value) || forbidden.some((local) => lower(value).includes(local))) {
+      if (/(?<![A-Za-z0-9])[A-Za-z]:[\\/]/.test(value) || /[\\/]{2}/.test(value.replace(WEB_URL, ''))
+        || forbidden.some((local) => lower(value).includes(local))) {
         throw new Refusal(`the state value at ${path} holds a local path; evidence never names a local path`);
       }
     } else if (kind === 'n') {

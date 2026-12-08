@@ -14,7 +14,7 @@ All notable changes to this repository are recorded here. The format follows
   timed sample; `mid`: the ⌈W/2⌉-th written frame) and closes, without saving, only the one DIAdem that started
   after its launch (none, and a stop, if two did). It writes
   `diadem-open.received.json` and `diadem-mid.received.json` (canonical JSON of the VIEW, Data Portal, E1 and E5
-  state, without paths, times or ids; a drive path or UNC prefix anywhere in a value is refused, a URL is not) and
+  state, without paths, times or ids; a drive path or a UNC prefix, two separators in a row in any mix of `\` and `/`, anywhere in a value is refused, a web URL is not) and
   `view.received.png` and `report-e5.received.png` (REPORT
   `Sheet.ExportToImage` at 1684 x 1191 pixels; `view`'s texts wrap, else are cut with "...", inside their areas).
   `tools/native-evidence-produce.mjs` refuses, writing nothing, a

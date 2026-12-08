@@ -340,6 +340,15 @@ test('the state refuses local paths and lines it cannot read', () => {
   assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('file:///C:/x')]]), /holds a local path/);
   assert.doesNotThrow(bad([['view.sheets[0].areas[2].text', 's', hex('First VI: Lib.lvlib:Foo.vi')]]));
   assert.doesNotThrow(bad([['view.sheets[0].areas[2].text', 's', hex('see https://example.invalid/task/1')]]));
+  for (const text of ['First VI: //private-server/captures/Example.vi', 'see \\/server\\share', 'see /\\server/share',
+    'see \\\\server/share', '(//server/x)', 'file://server/share/x.vi', 'FILE://server/share', 'see https:\\\\server\\share',
+    'https:///server/share', 'xhttps://server/share']) {
+    assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex(text)]]), /holds a local path/, text);
+  }
+  for (const text of ['see https://example.invalid/task/1', 'http://example.invalid/x', 'HTTPS://Example.invalid/a//b',
+    'wss://example.invalid/s', 'First VI: Lib.lvlib:Foo.vi', '3 I/O Trace calls', 'and/or']) {
+    assert.doesNotThrow(bad([['view.sheets[0].areas[2].text', 's', hex(text)]]), text);
+  }
   assert.throws(bad([['view.cursor.x1', 'n', '1,5']]), /is not a number/);
   assert.throws(bad([['x', 'b', 'yes']]), /is not True or False/);
   assert.throws(bad([['x', 'q', '']]), /unknown kind/);
