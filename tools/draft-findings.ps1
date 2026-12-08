@@ -7,10 +7,10 @@
 #
 # Success is exit 0 and one ASCII JSON line {"code":0,"drafts":[...]}. Refusals print nothing to stdout and one
 # line "<cause>. <fix hint>" to stderr:
-#   1 station incomplete/unexpected error
+#   1 station incomplete/unexpected error (a fixed, path-free line)
 #   2 bad or missing arguments / invalid expected UTC offset
 #   3 station-root safety refusal
-#   4 unconverted or inconsistent run artifacts
+#   4 unconverted, stale (source_digest differs) or inconsistent run artifacts, or a draft outside the schema
 
 $arguments = $args
 try {
@@ -48,5 +48,5 @@ Invoke-DrsEntry -SuccessFromBody -Body {
     }
     $request = @{ action = 'draft-findings'; runFolder = $runFolder; stationRoot = $stationRoot }
     if ($options.ContainsKey('ExpectUtcOffset')) { $request['expectUtcOffset'] = [string] $options['ExpectUtcOffset'] }
-    Invoke-DrsNode $request -Raw
+    Invoke-DrsNode $request -Raw -FailureLine 'The station is incomplete: the findings module could not be loaded. Reinstall the pinned station release and retry.'
 }

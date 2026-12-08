@@ -757,7 +757,8 @@ export function parseIoTraceCsv(text, file) {
  * than 12 hours later. Each end follows its start, wrapping midnight. Calls whose starts and ends span more than 12
  * hours are refused. Only then does the first start take the date that puts it within 12 hours of T0 in local time; the
  * others keep their distance from it. All become UTC with `offsetMinutes`.
- * Returns the calls with epochUs (BigInt Unix microseconds) in place of timeOfDayNs and the end.
+ * Returns the calls with epochUs (BigInt Unix microseconds, rounded down) and epochNs (the exact BigInt Unix ns) in
+ * place of timeOfDayNs and the end.
  */
 export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
   const offsetNs = BigInt(offsetMinutes) * NS_PER_MIN;
@@ -808,7 +809,7 @@ export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
   const shift = calls.length === 0 ? 0n : t0Local + wrapHalfDay(calls[0].timeOfDayNs - t0TimeOfDay) - unwrapped[0];
   return calls.map(({ timeOfDayNs, endTimeOfDayNs, endTime, ...call }, k) => {
     const utcNs = unwrapped[k] + shift - offsetNs;
-    return { ...call, epochUs: (utcNs - mod(utcNs, 1000n)) / 1000n };
+    return { ...call, epochUs: (utcNs - mod(utcNs, 1000n)) / 1000n, epochNs: utcNs };
   });
 }
 

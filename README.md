@@ -94,6 +94,10 @@ later, as CI runs.
   binary-only overflow, start index and message count; numeric event types are unknown (`-1`), so Compare
   needs a capture or station marker instead of a run-close event. The root properties `utc_offset_minutes` and
   `utc_offset_source` (`dett-pair`, `capture`, `operator` or `none`) say which UTC offset dated the text exports.
+  `lba_run` is the run folder's name as its parent lists it, whatever case the given path uses. `source_digest`
+  fingerprints the converter's inputs (`capture.json`, `ring.json`, `frames.jsonl`, `resources.jsonl`, `gpu.json`,
+  `gpu.jsonl` and every regular file directly in `NITraces`; ADR-0023, decision 1), so findings drafts can refuse a
+  `run.tdms` whose run changed after conversion.
 - `src/text-exports.mjs`: DETT text reading and joining, the UTC offset and dates of ADR-0005, and NI I/O Trace
   XML and CSV parsing; bounded reads limit each export, and the entire XML family, to 256 MiB.
 - Markers ([ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)): the `Markers`
@@ -381,14 +385,21 @@ powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned 
 
 `-ExpectUtcOffset` is optional and accepts `+hh:mm` or `-hh:mm`. The command
 checks the station-root safety guard and run UUID basename, then reads only
-`<StationRoot>\<run-id>\run.tdms` and its sibling `markers.station.json`.
-It does not use TDMS `lba_run_dir`, reconvert, write any files, make network
-requests or detect/contact DIAdem. Missing, stale or inconsistent artifacts
-are refused.
+`<StationRoot>\<run-id>\run.tdms` and its sibling `markers.station.json`,
+where `<run-id>` is the run folder's name as its parent lists it. It does not
+use TDMS `lba_run_dir`, reconvert, write any files, make network requests or
+detect/contact DIAdem. Missing, stale or inconsistent artifacts are refused:
+the TDMS root `drs_schema`, `lba_run` and `t0_unix_ms` must agree with the
+run, and its `source_digest` must equal a fresh, read-only digest of the run's
+converter inputs, so a capture sample or trace file changed, added or removed
+after conversion refuses until the run is converted again.
 
 On success it prints one ASCII JSON line, `{"code":0,"drafts":[...]}`; each
-draft conforms to
-[`drs-findings-draft@1`](src/drs-findings-draft.schema.json). A marker locator
+draft is validated against
+[`drs-findings-draft@1`](src/drs-findings-draft.schema.json) before success,
+and a LabVIEW version outside its forms is omitted. Step and NI test IDs are
+attached only when a step marker matches the evidence instant to the
+nanosecond. A marker locator
 is `station-marker:<zero-based sidecar index>`. A timing locator is
 `group:<serialized zero-based TDMS group ordinal>|channel:<zero-based channel ordinal>|sample:<earlier-sample index>`;
 the gap is included only when strictly greater than twice the median interval.

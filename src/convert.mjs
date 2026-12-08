@@ -22,7 +22,7 @@
 // `.det` row by row. Local times use the DETT pair's offset, LBA's capture-time offset, or utcOffset (ADR-0005).
 // inspectTraces holds these rules for conversion and the trace check (src/trace-check.mjs, DRS-REQ-024).
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -191,6 +191,94 @@ async function readText(file) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
+}
+
+/** The run folder's files that convertRun reads, besides every regular file directly in `NITraces`. */
+export const SOURCE_INPUTS = Object.freeze(['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.json', 'gpu.jsonl']);
+const SOURCE_DIGEST_VERSION = 'drs-source/v1';
+
+/** One source-digest line: a regular file's byte count and SHA-256, or `absent`/`not-a-file`. */
+async function sourceDigestLine(path, name) {
+  let handle;
+  try {
+    handle = await open(path, 'r');
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return `${name}\0-\0absent\n`;
+    if (error.code === 'EISDIR') return `${name}\0-\0not-a-file\n`;
+    throw error;
+  }
+  try {
+    if (!(await handle.stat()).isFile()) return `${name}\0-\0not-a-file\n`;
+    const hash = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(1 << 20);
+    let size = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      hash.update(buffer.subarray(0, bytesRead));
+      size += bytesRead;
+    }
+    return `${name}\0${size}\0${hash.digest('hex')}\n`;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * The run's source digest (root property `source_digest`, DRS-REQ-027, ADR-0023): lowercase SHA-256 hex over UTF-8
+ * `drs-source/v1\n` and then one line per input of the conversion, in ordinal name order. A regular file gives
+ * `<name>\0<bytes>\0<SHA-256 hex>\n`, a missing one `<name>\0-\0absent\n`, anything else `<name>\0-\0not-a-file\n`.
+ * The inputs are SOURCE_INPUTS, `NITraces/` (the folder itself: `-\0folder`, absent or not-a-file) and
+ * `NITraces/<name>` for each regular file directly in it, as inspectTraces lists them. It only reads.
+ */
+export async function runSourceDigest(runDir) {
+  const runPath = resolve(runDir);
+  const lines = [];
+  for (const name of SOURCE_INPUTS) lines.push([name, await sourceDigestLine(join(runPath, name), name)]);
+  const nitracesDir = join(runPath, NITRACES_DIR);
+  const folder = await stat(nitracesDir).catch((error) => (['ENOENT', 'ENOTDIR'].includes(error.code) ? null : Promise.reject(error)));
+  const folderName = `${NITRACES_DIR}/`;
+  if (folder === null) lines.push([folderName, `${folderName}\0-\0absent\n`]);
+  else if (!folder.isDirectory()) lines.push([folderName, `${folderName}\0-\0not-a-file\n`]);
+  else {
+    lines.push([folderName, `${folderName}\0-\0folder\n`]);
+    for (const entry of await readdir(nitracesDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const name = `${NITRACES_DIR}/${entry.name}`;
+      lines.push([name, await sourceDigestLine(join(nitracesDir, entry.name), name)]);
+    }
+  }
+  lines.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  const hash = createHash('sha256').update(`${SOURCE_DIGEST_VERSION}\n`, 'utf8');
+  for (const [, line] of lines) hash.update(line, 'utf8');
+  return hash.digest('hex');
+}
+
+/**
+ * The name the file system lists for `path`'s last component: the given basename when its parent lists it exactly,
+ * else the one entry that differs from it only in case and is the same file (dev and ino), as when a Windows folder
+ * is named in other case. Distinct entries of a case-sensitive file system are never merged.
+ */
+export async function onDiskName(path) {
+  const absolute = resolve(path);
+  const name = basename(absolute);
+  const parent = dirname(absolute);
+  let entries;
+  try {
+    entries = await readdir(parent);
+  } catch {
+    return name;
+  }
+  if (entries.includes(name)) return name;
+  const lower = name.toLowerCase();
+  const candidates = entries.filter((entry) => entry.toLowerCase() === lower);
+  if (candidates.length !== 1) return name;
+  const [given, listed] = await Promise.all([
+    stat(absolute, { bigint: true }).catch(() => null),
+    stat(join(parent, candidates[0]), { bigint: true }).catch(() => null),
+  ]);
+  return given !== null && listed !== null && given.ino !== 0n && given.dev === listed.dev && given.ino === listed.ino
+    ? candidates[0] : name;
 }
 
 function parseJson(textValue, name) {
@@ -683,7 +771,7 @@ export async function inspectTraces({
   runPath, t0Ns, dett, dettLimits = {}, visa = ioTraceExportSource(), utcOffset,
   captureUtcOffset, stopUtcOffset, progress = {},
 }) {
-  const textEvent = (row, epochUs) => ({
+  const textEvent = (row, epochUs, epochNs) => ({
     index: row.number,
     eventType: -1,
     evtSubType: -1,
@@ -691,6 +779,7 @@ export async function inspectTraces({
     callChainID: -1,
     cpuId: row.cpuId ?? -1,
     ...(epochUs === undefined ? {} : { epochUs }),
+    ...(epochNs === undefined ? {} : { epochNs }),
     vi: row.vi,
     event: row.event,
     details: row.details,
@@ -776,7 +865,7 @@ export async function inspectTraces({
       ...dettSource,
       trace: {
         ...dettSource.trace,
-        events: datedRows.map((row) => textEvent(row, row.epochUs)),
+        events: datedRows.map((row) => textEvent(row, row.epochUs, row.epochNs)),
       },
     };
     progress.dettSource = dettSource;
@@ -868,10 +957,13 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   }
   const root = await checkStationRoot(stationRoot, runDir);
   const runPath = resolve(runDir);
-  const lbaRun = basename(runPath);
-  if (!RUN_DIRECTORY.test(lbaRun)) refuse('bad-run-folder', `${runDir} is not an LBA run folder (run-<uuid>)`);
+  if (!RUN_DIRECTORY.test(basename(runPath))) refuse('bad-run-folder', `${runDir} is not an LBA run folder (run-<uuid>)`);
   const info = await stat(runPath).catch(() => null);
   if (!info?.isDirectory()) refuse('bad-run-folder', `${runDir} is not a folder`);
+  // The run's identity is the name the file system lists, so another case of a Windows path names the same run.
+  const lbaRun = await onDiskName(runPath);
+  // Taken before the inputs are read: a run changed during or after conversion no longer matches its run.tdms.
+  const sourceDigest = await runSourceDigest(runPath);
 
   const captureText = await readText(join(runPath, 'capture.json'));
   if (captureText === null) refuse('bad-run-folder', `${runDir} has no capture.json`);
@@ -944,6 +1036,7 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
       drs_schema: RUN_SCHEMA,
       lba_run: lbaRun,
       lba_run_dir: runPath,
+      source_digest: sourceDigest,
       t0_utc: { type: 'timestamp', value: t0Ns },
       t0_unix_ms: startMs,
       utc_offset_minutes: offset.minutes,

@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
+import draftSchema from './drs-findings-draft.schema.json' with { type: 'json' };
 import {
-  RUN_DIRECTORY, RUN_FILE, RUN_SCHEMA, STATION_MARKER_KIND, checkStationRoot, readCapture, readStationMarkers,
+  RUN_DIRECTORY, RUN_FILE, RUN_SCHEMA, STATION_MARKER_KIND, checkStationRoot, onDiskName, readCapture,
+  readStationMarkers, runSourceDigest,
 } from './convert.mjs';
+import { assertSupportedSchema, validateSchema } from './json-schema.mjs';
 import { parseUtcOffset } from './text-exports.mjs';
 import { tdmsTimeToUnixNs, readTdms } from './tdms-reader.mjs';
-import { checkTraces } from './trace-check.mjs';
+import { traceCheckDetails } from './trace-check.mjs';
 import { unixMsToNs } from './tdms-writer.mjs';
 
 export const FINDING_DRAFT_SCHEMA = 'drs-findings-draft@1';
@@ -14,6 +17,9 @@ const LBA_TARGET = 'svelderrainruiz/labview-benchmark-actor';
 const IE_TARGET = 'labview-benchmark-actor-plugins/labview-icon-editor';
 const AF_TARGET = 'labview-benchmark-actor-plugins/actor-framework';
 const refusal = 'The converted run artifacts are missing or inconsistent. Convert the run under this station root, then retry; nothing was written.';
+const outOfContract = 'A finding draft did not conform to drs-findings-draft@1, so no drafts were returned. Report this station defect with the station release; nothing was written.';
+const LABVIEW_MAX_LENGTH = draftSchema.properties.environment.properties.labview.maxLength;
+assertSupportedSchema(draftSchema);
 
 export function findingFingerprint(runId, kind, locator) {
   const input = `drs-finding/v1|${runId}|${kind}|${locator}`;
@@ -33,9 +39,11 @@ function safeRunTarget(capture, meta) {
 
 function safeEnvironment(capture, meta) {
   const rawLabview = capture.labview ?? capture.labviewVersion ?? meta.labview ?? meta.labviewVersion ?? '';
-  const labview = typeof rawLabview === 'string'
-    && /^(?:LabVIEW(?: Community Edition)?(?: Version)? )?\d{4}(?: Q[1-4])?(?: 64-bit|\s+\(64-bit\))?(?: [0-9]+(?:\.[0-9]+){1,2}[a-z]?[0-9]*)?$/.test(rawLabview)
-    ? rawLabview : '';
+  // Runs of whitespace become one space, so padding cannot carry a recognized version past the schema's limit.
+  const normalizedLabview = typeof rawLabview === 'string' ? rawLabview.replace(/\s+/g, ' ').trim() : '';
+  const labview = normalizedLabview.length <= LABVIEW_MAX_LENGTH
+    && /^(?:LabVIEW(?: Community Edition)?(?: Version)? )?\d{4}(?: Q[1-4])?(?: 64-bit| \(64-bit\))?(?: [0-9]{1,6}(?:\.[0-9]{1,6}){1,2}[a-z]?[0-9]{0,6})?$/.test(normalizedLabview)
+    ? normalizedLabview : '';
   const planes = [capture.plane, meta.plane].filter((value) => value === 'WIN' || value === 'LINUX');
   const plane = planes.length > 0 && planes.every((value) => value === planes[0]) ? planes[0] : '';
   const rawOs = capture.os ?? meta.os;
@@ -214,23 +222,28 @@ function traceSubject(finding, check) {
   return 'run';
 }
 
-function traceEvidence(finding, check, t0Ns, capture) {
-  const summary = finding.id.startsWith('dett') ? check.dett
-    : finding.id.startsWith('iotrace') ? check.ioTrace : null;
+function traceEvidence(finding, check, instants, t0Ns, capture) {
+  const trace = finding.id.startsWith('dett') ? 'dett' : finding.id.startsWith('iotrace') ? 'ioTrace' : null;
+  const summary = trace === null ? null : check[trace];
   if (!summary) return [];
-  const relative = finding.id.endsWith('after-stop') ? summary.lastS : summary.firstS;
+  const atLast = finding.id.endsWith('after-stop');
+  const relative = atLast ? summary.lastS : summary.firstS;
   if (typeof relative !== 'number' || !Number.isFinite(relative)) return [];
-  const instantNs = t0Ns + BigInt(Math.round(relative * 1e9));
+  // Step IDs need the instant exactly: the summary's seconds come from whole microseconds, so a trace that keeps no
+  // exact instant gets none.
+  const extent = instants?.[trace] ?? null;
+  const exactNs = extent === null ? null : atLast ? extent.lastNs : extent.firstNs;
+  const instantNs = exactNs ?? t0Ns + BigInt(Math.round(relative * 1e9));
   return [{
     kind: 'trace-check',
-    relative_time_s: relative,
+    relative_time_s: exactNs === null ? relative : Number(exactNs - t0Ns) / 1e9,
     absolute_time: unixNsToIso(instantNs),
     duration_s: 0,
-    ...stepEvidence(capture, instantNs, t0Ns),
+    ...(exactNs === null ? {} : stepEvidence(capture, exactNs, t0Ns)),
   }];
 }
 
-function traceDrafts({ runId, check, target, environment, t0Ns, capture }) {
+function traceDrafts({ runId, check, instants, target, environment, t0Ns, capture }) {
   if (check.verdict === 'pass') return [];
   return check.findings
     .filter((finding) => finding.level === 'fail' || finding.level === 'warn')
@@ -247,7 +260,7 @@ function traceDrafts({ runId, check, target, environment, t0Ns, capture }) {
         body: `Trace-check rule \`${finding.id}\` reported \`${verdict}\`.`,
         target: LBA_TARGET,
         preselected: true,
-        evidence: traceEvidence(finding, check, t0Ns, capture),
+        evidence: traceEvidence(finding, check, instants, t0Ns, capture),
         environment,
         verdict,
       });
@@ -266,8 +279,7 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
     || typeof stationRoot !== 'string' || !isAbsolute(stationRoot) || /^[\\/]{2}/.test(stationRoot)) {
     return { code: 2, message: 'Give -RunFolder and -StationRoot as absolute local paths. Nothing was checked or written.' };
   }
-  const runId = basename(runPath);
-  if (!RUN_DIRECTORY.test(runId)) {
+  if (!RUN_DIRECTORY.test(basename(runPath))) {
     return { code: 4, message: 'The run folder is not named run-<uuid>. Select a finished LBA run and retry; nothing was written.' };
   }
   let expectedOffset;
@@ -289,6 +301,8 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
   if (!(await stat(rootPath).catch(() => null))?.isDirectory()) {
     return { code: 3, message: 'Station root refused because it is not an existing folder. Choose the station root used for this run; nothing was written.' };
   }
+  // The name the file system lists, as the converter records it, so another case of a Windows path is the same run.
+  const runId = await onDiskName(runPath);
   const stationRunDir = join(rootPath, runId);
   const outputDir = await lstat(stationRunDir).catch(() => null);
   if (!outputDir?.isDirectory() || outputDir.isSymbolicLink()
@@ -307,12 +321,19 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
     return { code: 4, message: refusal };
   }
 
+  let drafts;
   try {
+    // The run's inputs must be those the conversion read (ADR-0023 decision 1): taken before anything is read and
+    // again after the trace check, so a change on either side of the drafting refuses too.
+    const sourceDigest = await runSourceDigest(runPath);
     const { capture, meta } = readCapture(await readFile(join(runPath, 'capture.json'), 'utf8'));
     const t0Ns = unixMsToNs(capture.startMs);
     const tdms = readTdms(await readFile(join(stationRunDir, RUN_FILE)));
     if (tdms.properties.drs_schema !== RUN_SCHEMA || tdms.properties.lba_run !== runId
-      || tdms.properties.t0_unix_ms !== capture.startMs) throw new Error('TDMS root metadata differs');
+      || tdms.properties.t0_unix_ms !== capture.startMs
+      || typeof tdms.properties.source_digest !== 'string' || tdms.properties.source_digest !== sourceDigest) {
+      throw new Error('TDMS root metadata differs');
+    }
     const sidecarMarkers = await readStationMarkers(stationRunDir);
     const rows = markerRows(tdms);
     if (sidecarMarkers === null) {
@@ -324,7 +345,7 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
     const groups = validateTimedGroups(tdms, t0Ns);
     const target = safeRunTarget(capture, meta);
     const environment = safeEnvironment(capture, meta);
-    const drafts = [];
+    drafts = [];
 
     for (let index = 0; index < markers.length; index += 1) {
       const marker = markers[index];
@@ -350,10 +371,17 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
     }
 
     appendDrafts(drafts, timingDrafts({ runId, groups, target, environment, t0Ns, capture }));
-    const check = await checkTraces({ runDir: runPath, expectUtcOffset: expectedOffset });
-    appendDrafts(drafts, traceDrafts({ runId, check, target, environment, t0Ns, capture }));
-    return { code: 0, drafts };
+    const { check, instants } = await traceCheckDetails({ runDir: runPath, expectUtcOffset: expectedOffset });
+    appendDrafts(drafts, traceDrafts({ runId, check, instants, target, environment, t0Ns, capture }));
+    if (await runSourceDigest(runPath) !== sourceDigest) throw new Error('run changed while drafting');
   } catch {
     return { code: 4, message: refusal };
   }
+  if (!draftsConform(drafts)) return { code: 4, message: outOfContract };
+  return { code: 0, drafts };
+}
+
+/** Whether every draft validates against the committed drs-findings-draft@1 schema; none is returned otherwise. */
+function draftsConform(drafts) {
+  return drafts.every((draft) => validateSchema(draft, draftSchema) === null);
 }

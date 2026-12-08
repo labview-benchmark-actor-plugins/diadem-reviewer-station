@@ -20,15 +20,36 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    accepts optional `-ExpectUtcOffset`. It calls the existing station-root
    safety guard, validates the source run's `run-<uuid>` basename, then reads
    only `<StationRoot>\<run-id>\run.tdms` and its sibling
-   `markers.station.json`. It requires the TDMS root `drs_schema`,
-   `lba_run` and `t0_unix_ms` to agree with the source run. It never uses the
-   TDMS `lba_run_dir` property to locate anything. Missing, stale or
-   inconsistent artifacts, including a mismatch between sidecar markers and
-   converted marker rows, refuse; the command never reconverts or writes.
+   `markers.station.json`. The run ID is the folder name as its parent lists
+   it, so a Windows path that names the run in other case is the same run;
+   the converter records `lba_run` the same way, and names that differ only in
+   case stay distinct on a case-sensitive file system. It requires the TDMS
+   root `drs_schema`, `lba_run` and `t0_unix_ms` to agree with the source run,
+   and the root `source_digest` to equal the source run's current digest. It
+   never uses the TDMS `lba_run_dir` property to locate anything. Missing,
+   stale or inconsistent artifacts, including a mismatch between sidecar
+   markers and converted marker rows, refuse; the command never reconverts or
+   writes.
+
+   `source_digest` is written by the converter and recomputed read-only by the
+   command with the same function (`runSourceDigest` in `src/convert.mjs`):
+   lowercase SHA-256 hex over UTF-8 `drs-source/v1\n` followed by one line per
+   converter input in ordinal name order. The inputs are `capture.json`,
+   `ring.json`, `frames.jsonl`, `resources.jsonl`, `gpu.json`, `gpu.jsonl`,
+   the `NITraces/` folder itself, and `NITraces/<name>` for every regular file
+   directly in it. A regular file gives `<name>\0<byte count>\0<SHA-256 hex>\n`,
+   a missing input `<name>\0-\0absent\n`, any other kind
+   `<name>\0-\0not-a-file\n`, and an existing `NITraces/` gives
+   `NITraces/\0-\0folder\n`. The converter takes the digest before it reads
+   any input, and the command takes it before reading and again after the
+   trace check, so an input that changed after or during either step refuses
+   rather than mixing stale TDMS data with current trace-check findings.
 2. The command emits one `drs-findings-draft@1` JSON object per finding:
    station markers are not preselected; timing gaps and trace-check findings
    are preselected. Trace-check findings come from the same
    `checkTraces()` inspection as `drs-trace-check@1`; `pass` creates none.
+   Every draft is validated against the committed JSON Schema before exit 0;
+   otherwise no draft is returned and the command refuses with code 4.
    The command neither detects nor contacts DIAdem, and makes no network call.
 3. Every draft carries its locator:
    - marker: `station-marker:<zero-based index in markers.station.json markers[]>`;
@@ -55,10 +76,16 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
 5. Evidence is limited to decision-7 fields. Marker labels, channel names,
    source paths and trace text are not copied into drafts. Step and NI test IDs
    are attached only when a capture marker exactly matches the evidence
-   instant and its label has the recognized manual-step form; otherwise they
-   are omitted. Environment fields use only safe capture metadata and are
-   empty when unavailable or unrecognized. The committed JSON Schema defines
-   the required fields, kind-specific locator grammar and verdict rules.
+   instant, to the nanosecond, and its label has the recognized manual-step
+   form; otherwise they are omitted. A trace-check instant is exact only when
+   its trace source keeps it to the nanosecond (the dated text and XML/CSV
+   exports, or a `.det` time stamp that is a whole number of nanoseconds);
+   otherwise the evidence omits the IDs. Environment fields use only safe
+   capture metadata and are empty when unavailable or unrecognized: runs of
+   white space in the LabVIEW version become one space, and a version outside
+   the recognized forms or the schema's 120-character limit is omitted. The
+   committed JSON Schema defines the required fields, kind-specific locator
+   grammar and verdict rules.
 6. Proposed targets for markers/timing gaps follow the capture's subject:
    IE and AF select their plugins copies; every other or absent subject selects
    LBA. Trace-check drafts target LBA. All targets are fixed repository names,
@@ -67,7 +94,10 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    including the explicit locator and fingerprint fields.
 8. The station release archive includes the PowerShell entry, Node module and
    JSON Schema so an installed station can run the same contract as the source
-   tree (`tools/package_release.py`).
+   tree (`tools/package_release.py`). The packaging tests check the unpacked
+   archive itself for the entry and every file it loads, not the manifest that
+   built it. When the Node.js step gives no result, the findings entry prints
+   a fixed, path-free line instead of Node.js's error text.
 
 ## Consequences
 

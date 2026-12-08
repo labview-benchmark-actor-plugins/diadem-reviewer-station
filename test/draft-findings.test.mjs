@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile, rm, stat } from 'node:fs/promises';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import http from 'node:http';
+import { basename, dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appendDrafts, draftFindings, findingFingerprint } from '../src/draft-findings.mjs';
 import { encodeTdms, unixMsToNs } from '../src/tdms-writer.mjs';
+import { readTdms } from '../src/tdms-reader.mjs';
 import { validateSchema, assertSupportedSchema } from '../src/json-schema.mjs';
 import { convertRun, RUN_SCHEMA, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
 import { ioTraceXmlExport, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
@@ -13,6 +17,7 @@ import {
   treeDigest, readCalls, runEntry, skipWithoutPowerShell, stationWithout, writeStub,
 } from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
+import { expectedSourceDigest } from './helpers/source-digest.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, '..', 'tools', 'draft-findings.ps1');
@@ -56,10 +61,14 @@ async function fixture(t, {
   partiallySampledChannel = false,
   integerSignal = false,
   tdmsRunId = runId,
+  lbaRunDir = 'C:\\Users\\PrivateUser\\captures\\untrusted-source',
   markerMismatch = false,
   missingArtifacts = false,
   maliciousMetadata = false,
+  labview,
   prefixGroup = false,
+  ioTraceXml,
+  sourceDigest,
 } = {}) {
   const parent = join(work.dir, `UserNameSentinel-${Math.random().toString(16).slice(2)}`);
   const runDir = join(parent, 'captures', runId);
@@ -70,7 +79,7 @@ async function fixture(t, {
   const meta = {
     subject,
     plane,
-    labview: maliciousMetadata ? 'C:\\Users\\Sensitive\\LabVIEW 2026 64-bit' : 'LabVIEW 2026 64-bit',
+    labview: labview ?? (maliciousMetadata ? 'C:\\Users\\Sensitive\\LabVIEW 2026 64-bit' : 'LabVIEW 2026 64-bit'),
     os: 'Windows',
     commit: '0123456789abcdef0123456789abcdef01234567',
     ...(expectedOffset === undefined ? {} : { utcOffsetMinutes: 60, stopUtcOffsetMinutes: 60 }),
@@ -86,7 +95,8 @@ async function fixture(t, {
   await writeFile(join(runDir, 'capture.json'), `${JSON.stringify(capture)}\n`);
   if (iotraceOffsetsUs !== undefined) {
     const calls = syntheticVisaCalls(BigInt(START_MS) * 1000n, { offsetsUs: iotraceOffsetsUs });
-    await writeFile(join(runDir, 'NITraces', 'invented-capture.xml'), ioTraceXmlExport(calls, { offsetMinutes: 60 }));
+    const xml = ioTraceXmlExport(calls, { offsetMinutes: 60 });
+    await writeFile(join(runDir, 'NITraces', 'invented-capture.xml'), ioTraceXml === undefined ? xml : ioTraceXml(xml));
   }
   const convertedMarkers = markerMismatch
     ? markers.map((marker, index) => index === 1 ? { ...marker, label: 'changed after conversion' } : marker)
@@ -140,7 +150,8 @@ async function fixture(t, {
     const rootProperties = {
       drs_schema: RUN_SCHEMA,
       lba_run: tdmsRunId,
-      lba_run_dir: 'C:\\Users\\PrivateUser\\captures\\untrusted-source',
+      lba_run_dir: lbaRunDir,
+      ...(sourceDigest === null ? {} : { source_digest: sourceDigest ?? await expectedSourceDigest(runDir) }),
       t0_unix_ms: START_MS,
     };
     await writeFile(join(stationRunDir, 'run.tdms'), encodeTdms({ properties: rootProperties, groups }));
@@ -191,6 +202,68 @@ function refused(result, code) {
   assert.match(result.stderr.trim(), /\S\. \S.*\.$/);
   assert.doesNotMatch(result.stderr, /UserNameSentinel|PrivateUser|Sensitive|[A-Za-z]:\\\\|\\\\\\\\/);
 }
+
+const REFUSAL = 'The converted run artifacts are missing or inconsistent. Convert the run under this station root, then retry; nothing was written.';
+
+/**
+ * A synthetic run with resources and an NI I/O Trace XML, dated by LBA's capture-time UTC offset, converted by
+ * convertRun under `<parent>/station`.
+ */
+async function convertedRun(name, { parent = join(work.dir, `${name}-${randomUUID().slice(0, 8)}`), ...options } = {}) {
+  const run = await writeSyntheticRun(parent, {
+    dett: false,
+    gpu: false,
+    markers: [],
+    resources: { atMs: [0, 1, 2, 5, 6, 7], disks: [], counters: [] },
+    iotrace: { format: 'xml', offsetMinutes: 60 },
+    ...options,
+  });
+  const capturePath = join(run.runDir, 'capture.json');
+  const capture = JSON.parse(await readFile(capturePath, 'utf8'));
+  Object.assign(capture.meta, { utcOffsetMinutes: 60, stopUtcOffsetMinutes: 60 });
+  await writeFile(capturePath, `${JSON.stringify(capture, null, 2)}\n`);
+  const stationRoot = join(parent, 'station');
+  const { tdmsPath } = await convertRun({ runDir: run.runDir, stationRoot });
+  return { parent, run, stationRoot, tdmsPath, nitraces: join(run.runDir, 'NITraces') };
+}
+
+const guardHook = pathToFileURL(join(here, 'helpers', 'side-effect-guard.mjs')).href;
+const negativeControl = join(here, 'helpers', 'side-effect-negative-control.mjs');
+const drsEntry = join(here, '..', 'tools', 'drs-entry.mjs');
+
+/** Runs Node.js with `args` and `input` on stdin; resolves { status, stdout, stderr }. */
+function runNode(args, { env = {}, input = '' } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { env: { ...process.env, ...env }, windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+    child.stdin.end(input);
+  });
+}
+
+/** A loopback HTTP server that counts the requests it receives. */
+async function loopbackServer() {
+  let requests = 0;
+  const server = http.createServer((request, response) => {
+    requests += 1;
+    response.end('reached');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}/`,
+    requests: () => requests,
+    close: () => new Promise((resolve) => {
+      server.closeAllConnections();
+      server.close(resolve);
+    }),
+  };
+}
+
+const guardLogPath = () => join(work.dir, `side-effect-${randomUUID()}.json`);
 
 test('DRS-REQ-027 fingerprint vectors are exact and preserve the distinct sub-millisecond pair', () => {
   for (const vector of vectors.vectors) {
@@ -389,7 +462,8 @@ test('DRS-REQ-027 attaches exact step evidence to trace findings and preserves u
 
   const unmatched = await fixture(t, {
     expectedOffset: 0,
-    captureMarkers: [stepMarker(2001)],
+    // 1 ns after the I/O Trace call: the step marker is not at the finding's instant.
+    captureMarkers: [stepMarker(2000.000001)],
     iotraceOffsetsUs: [2_000_000n],
   });
   const unmatchedDrafts = parsedSuccess(await invoke(unmatched, ['-ExpectUtcOffset', '-05:00']));
@@ -404,6 +478,7 @@ test('DRS-REQ-027 refuses unconverted, stale and marker-inconsistent artifacts w
     await fixture(t, { missingArtifacts: true }),
     await fixture(t, { tdmsRunId: RUN_ID.replace('11111111', '22222222') }),
     await fixture(t, { markerMismatch: true }),
+    await fixture(t, { sourceDigest: null }),
   ];
   for (const f of cases) {
     const before = await treeDigest(f.parent);
@@ -451,5 +526,209 @@ test('DRS-REQ-027 refuses a missing or invalid markers sidecar', { skip: skipWit
   await writeFile(join(f.stationRunDir, 'markers.station.json'), '{"schema":"wrong","markers":[]}');
   const before = await treeDigest(f.parent);
   refused(await invoke(f), 4);
+  assert.equal(await treeDigest(f.parent), before);
+});
+
+test('DRS-REQ-027 refuses drafts when a converter input changed after conversion (source_digest)', async () => {
+  const fresh = await convertedRun('fresh-digest');
+  assert.equal(readTdms(await readFile(fresh.tdmsPath)).properties.source_digest, await expectedSourceDigest(fresh.run.runDir));
+  const unchanged = await draftFindings({ runFolder: fresh.run.runDir, stationRoot: fresh.stationRoot });
+  assert.equal(unchanged.code, 0, unchanged.message);
+  assert.ok(unchanged.drafts.some((draft) => draft.kind === 'timing-gap'));
+
+  const xmlName = 'invented-capture.xml';
+  const edits = {
+    'a changed resources sample': async ({ run }) => {
+      const path = join(run.runDir, 'resources.jsonl');
+      const text = await readFile(path, 'utf8');
+      assert.match(text, /"cpuPct":11,/);
+      await writeFile(path, text.replace('"cpuPct":11,', '"cpuPct":12,'));
+    },
+    'a changed capture.json': async ({ run }) => {
+      const path = join(run.runDir, 'capture.json');
+      const capture = JSON.parse(await readFile(path, 'utf8'));
+      capture.meta.labview = 'LabVIEW 2025 64-bit';
+      await writeFile(path, `${JSON.stringify(capture, null, 2)}\n`);
+    },
+    'a trace call moved by 1 ns': async ({ nitraces }) => {
+      const path = join(nitraces, xmlName);
+      const text = await readFile(path, 'utf8');
+      const changed = text.replace(/(<input time="\d\d:\d\d:\d\d\.\d{4})"/, (_, head) => `${head}00001"`);
+      assert.notEqual(changed, text);
+      await writeFile(path, changed);
+    },
+    'an added NITraces file': ({ nitraces }) => writeFile(join(nitraces, 'operator-notes.log'), 'added after conversion\n'),
+    'a removed trace file': ({ nitraces }) => rm(join(nitraces, xmlName)),
+  };
+  for (const [name, edit] of Object.entries(edits)) {
+    const s = await convertedRun('stale');
+    await edit(s);
+    const before = await treeDigest(s.parent);
+    assert.deepEqual(await draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot }), { code: 4, message: REFUSAL }, name);
+    assert.equal(await treeDigest(s.parent), before, name);
+  }
+});
+
+test('DRS-REQ-027 refuses a run.tdms without source_digest or with a digest of other inputs', async (t) => {
+  for (const sourceDigest of [null, '0'.repeat(64)]) {
+    const f = await fixture(t, { sourceDigest });
+    const before = await treeDigest(f.parent);
+    assert.deepEqual(await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot }), { code: 4, message: REFUSAL }, String(sourceDigest));
+    assert.equal(await treeDigest(f.parent), before);
+  }
+});
+
+test('DRS-REQ-027 names the run as its folder is listed when a Windows path gives it in other case', {
+  skip: process.platform === 'win32' ? false : 'only Windows names one folder in several cases',
+}, async () => {
+  const s = await convertedRun('case-alias');
+  const alias = join(dirname(s.run.runDir), s.run.runName.toUpperCase());
+  assert.notEqual(alias, s.run.runDir);
+  const viaAlias = await draftFindings({ runFolder: alias, stationRoot: s.stationRoot });
+  assert.equal(viaAlias.code, 0, viaAlias.message);
+  assert.ok(viaAlias.drafts.length > 0);
+  assert.ok(viaAlias.drafts.every((draft) => draft.run_id === s.run.runName));
+  checkDrafts(viaAlias.drafts);
+  // The converter given the alias records the listed name too, so the run keeps one run_id and one fingerprint.
+  await convertRun({ runDir: alias, stationRoot: s.stationRoot });
+  assert.equal(readTdms(await readFile(s.tdmsPath)).properties.lba_run, s.run.runName);
+  const direct = await draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot });
+  assert.equal(direct.code, 0, direct.message);
+  assert.deepEqual(direct.drafts.map((draft) => draft.fingerprint), viaAlias.drafts.map((draft) => draft.fingerprint));
+});
+
+test('DRS-REQ-027 keeps runs whose names differ only in case apart on a case-sensitive file system', async (t) => {
+  const parent = join(work.dir, `case-sensitive-${randomUUID().slice(0, 8)}`);
+  await mkdir(parent, { recursive: true });
+  await writeFile(join(parent, 'case-probe'), '');
+  if (await stat(join(parent, 'CASE-PROBE')).then(() => true, () => false)) {
+    t.skip('this file system ignores case');
+    return;
+  }
+  const id = ['abcdef01', 'abcd', '4bcd', '8bcd', 'abcdef012345'].join('-');
+  const lower = await convertedRun('lower', { parent, runId: id });
+  const upper = await convertedRun('upper', { parent, runId: id.toUpperCase() });
+  const drafted = [];
+  for (const s of [lower, upper]) {
+    const result = await draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot });
+    assert.equal(result.code, 0, result.message);
+    assert.ok(result.drafts.every((draft) => draft.run_id === s.run.runName));
+    drafted.push(result.drafts[0].fingerprint);
+  }
+  assert.notEqual(drafted[0], drafted[1]);
+});
+
+test('DRS-REQ-027 attaches step IDs only when the trace event is at the step marker to the nanosecond', async (t) => {
+  // +2 s is 01:00:02 at the fixture's +01:00; the event, not the marker, moves 1 ns later.
+  const displaced = (xml) => {
+    const changed = xml.replace('<input time="01:00:02.0000"', '<input time="01:00:02.000000001"');
+    assert.notEqual(changed, xml);
+    return changed;
+  };
+  const evidenceOf = async (options) => {
+    const f = await fixture(t, { expectedOffset: 0, iotraceOffsetsUs: [2_000_000n], ...options });
+    const result = await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot });
+    assert.equal(result.code, 0, result.message);
+    checkDrafts(result.drafts);
+    const draft = result.drafts.find((item) => item.locator === 'iotrace-no-overlap|iotrace');
+    assert.ok(draft, JSON.stringify(result.drafts.map(({ locator }) => locator)));
+    return draft.evidence[0];
+  };
+  const exact = await evidenceOf({});
+  assert.deepEqual([exact.step_id, exact.ni_test_id, exact.absolute_time], ['ie/1692477/2/3', '1692477', '2031-01-01T00:00:02.000000000Z']);
+  const late = await evidenceOf({ ioTraceXml: displaced });
+  assert.deepEqual([late.step_id, late.ni_test_id, late.absolute_time], [undefined, undefined, '2031-01-01T00:00:02.000000001Z']);
+  const both = await evidenceOf({ ioTraceXml: displaced, captureMarkers: [stepMarker(2000.000001)] });
+  assert.deepEqual([both.step_id, both.ni_test_id, both.absolute_time], ['ie/1692477/2/3', '1692477', '2031-01-01T00:00:02.000000001Z']);
+});
+
+test('DRS-REQ-027 normalizes or omits LabVIEW metadata outside drs-findings-draft@1 before success', async (t) => {
+  const cases = [
+    [`2026${' '.repeat(109)}(64-bit)`, '2026 (64-bit)'],
+    ['2026 (64-bit)', '2026 (64-bit)'],
+    [`LabVIEW 2026 64-bit ${'9'.repeat(200)}.1`, ''],
+  ];
+  for (const [labview, expected] of cases) {
+    const f = await fixture(t, { labview });
+    const result = await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot });
+    assert.equal(result.code, 0, result.message);
+    assert.ok(result.drafts.length > 0);
+    checkDrafts(result.drafts);
+    assert.ok(result.drafts.every((draft) => draft.environment.labview === expected), `${labview.length} characters`);
+  }
+});
+
+test('DRS-REQ-027 drafts from the explicit run folder and station root, whatever lba_run_dir names', async (t) => {
+  const decoy = await fixture(t, { labview: 'LabVIEW 2025 64-bit' });
+  const f = await fixture(t, { lbaRunDir: decoy.runDir });
+  const result = await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot });
+  assert.equal(result.code, 0, result.message);
+  assert.ok(result.drafts.length > 0);
+  assert.ok(result.drafts.every((draft) => draft.run_id === RUN_ID && draft.environment.labview === 'LabVIEW 2026 64-bit'));
+});
+
+test('DRS-REQ-027 returns the fixed path-free refusal when tools/drs-entry.mjs is missing', { skip: skipWithoutPowerShell }, async (t) => {
+  const f = await fixture(t);
+  const script = await stationWithout(join(f.parent, 'incomplete-station'), 'tools/drs-entry.mjs', 'draft-findings.ps1');
+  const before = await treeDigest(f.runDir);
+  const result = await runEntry(['-RunFolder', f.runDir, '-StationRoot', f.stationRoot], { stub: f.stub, script });
+  refused(result, 1);
+  assert.equal(result.stderr.trim(),
+    'The station is incomplete: the findings module could not be loaded. Reinstall the pinned station release and retry.');
+  assert.equal(await treeDigest(f.runDir), before);
+  assert.deepEqual(await readCalls(f.stub), []);
+});
+
+test('DRS-REQ-027 side-effect guard: a transient write and loopback requests that a tree digest misses are caught', async () => {
+  const dir = join(work.dir, `negative-control-${randomUUID().slice(0, 8)}`);
+  await mkdir(dir, { recursive: true });
+  const server = await loopbackServer();
+  try {
+    const env = { DRS_NEGATIVE_CONTROL_DIR: dir, DRS_NEGATIVE_CONTROL_URL: server.url };
+    const before = await treeDigest(dir);
+    const unguarded = await runNode([negativeControl], { env });
+    assert.equal(unguarded.status, 0, unguarded.stderr);
+    assert.equal(await treeDigest(dir), before, 'a final tree digest cannot see the transient file');
+    assert.equal(server.requests(), 2, 'both loopback requests went out unnoticed');
+
+    const log = guardLogPath();
+    const guarded = await runNode(['--import', guardHook, negativeControl], { env: { ...env, DRS_SIDE_EFFECT_LOG: log } });
+    assert.equal(guarded.status, 0, guarded.stderr);
+    const { pid, violations } = JSON.parse(await readFile(log, 'utf8'));
+    assert.notEqual(pid, process.pid);
+    assert.deepEqual(violations, ['fs.promises.writeFile', 'http.get', 'fetch']);
+    assert.equal(server.requests(), 2, 'the guard denied both requests');
+    await assert.rejects(stat(join(dir, 'transient.txt')), { code: 'ENOENT' });
+  } finally {
+    await server.close();
+  }
+});
+
+test('DRS-REQ-027 drafting makes no file-system write or network use, directly and through PowerShell', async (t) => {
+  const f = await fixture(t, { expectedOffset: 0, iotraceOffsetsUs: [2_000_000n] });
+  const stale = await fixture(t, { sourceDigest: null });
+  const before = await treeDigest(f.parent);
+  const runs = [[f, 0], [stale, 4]];
+  for (const [run, code] of runs) {
+    const log = guardLogPath();
+    const request = JSON.stringify({ action: 'draft-findings', runFolder: run.runDir, stationRoot: run.stationRoot });
+    const result = await runNode(['--import', guardHook, drsEntry], { env: { DRS_SIDE_EFFECT_LOG: log }, input: request });
+    assert.equal(result.status, code, result.stderr);
+    assert.equal(JSON.parse(result.stdout).code, code);
+    assert.deepEqual(JSON.parse(await readFile(log, 'utf8')).violations, []);
+  }
+  if (skipWithoutPowerShell) {
+    t.diagnostic(skipWithoutPowerShell);
+  } else {
+    const log = guardLogPath();
+    const result = await runEntry(['-RunFolder', f.runDir, '-StationRoot', f.stationRoot], {
+      stub: f.stub, script, env: { NODE_OPTIONS: `--import=${guardHook}`, DRS_SIDE_EFFECT_LOG: log },
+    });
+    assert.ok(parsedSuccess(result).length > 0);
+    const { pid, violations } = JSON.parse(await readFile(log, 'utf8'));
+    assert.notEqual(pid, process.pid);
+    assert.deepEqual(violations, []);
+    assert.deepEqual(await readCalls(f.stub), []);
+  }
   assert.equal(await treeDigest(f.parent), before);
 });

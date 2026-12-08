@@ -10,6 +10,7 @@ import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, injectedVisaSource, TRACE_KINDS } from '../src/convert.mjs';
 import { dettTextExport, ioTraceXmlExport, syntheticVisaCalls, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { checkTraces, TRACE_CHECK_SCHEMA, TRACE_CHECK_TOLERANCE_S } from '../src/trace-check.mjs';
+import { readTdms } from '../src/tdms-reader.mjs';
 import { treeDigest } from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -192,7 +193,16 @@ test('T-028.2: a Linux run converts identically with foreign absolute metadata p
   await writeFile(path, JSON.stringify(capture));
   const before = await treeDigest(s.run.runDir);
   await convertRun({ runDir: s.run.runDir, stationRoot: s.station });
-  assert.deepEqual(await readFile(tdmsPath), original);
+  // Only source_digest, the fingerprint of the input bytes (ADR-0023), may differ: capture.json's bytes changed.
+  const converted = await readFile(tdmsPath);
+  const digestOf = (bytes) => readTdms(bytes).properties.source_digest;
+  assert.notEqual(digestOf(converted), digestOf(original));
+  const withoutDigest = (bytes) => {
+    const text = bytes.toString('latin1');
+    assert.equal(text.split(digestOf(bytes)).length, 2);
+    return Buffer.from(text.replace(digestOf(bytes), '0'.repeat(64)), 'latin1');
+  };
+  assert.deepEqual(withoutDigest(converted), withoutDigest(original));
   assert.equal(await treeDigest(s.run.runDir), before);
   const result = await check(s);
   assert.deepEqual(result.findings, []);

@@ -96,6 +96,42 @@ function refusalFinding(stage, error, { pairOffset, captureUtcOffset }) {
 
 const seconds = (epochUs, t0Ns) => Number(epochUs * 1000n - t0Ns) / 1e9;
 const rounded = (value) => Number(value.toFixed(3));
+const LABVIEW_EPOCH_NS = 2_082_844_800n * 1_000_000_000n;
+const DETT_TIMESTAMP = /^(\d{1,29})(?:\.(\d{1,28}))?$/;
+const floorUs = (ns) => (ns - (((ns % 1000n) + 1000n) % 1000n)) / 1000n;
+
+/**
+ * A stamp's exact Unix ns: a dated export's `epochNs`, or a .det event's decimal `timeStamp` when it is a whole
+ * number of ns. Null when the source keeps no exact instant or it disagrees with the stamp's `epochUs`.
+ */
+function exactNs(item) {
+  let ns = null;
+  if (typeof item?.epochNs === 'bigint') {
+    ns = item.epochNs;
+  } else if (typeof item?.timeStamp === 'string') {
+    const match = DETT_TIMESTAMP.exec(item.timeStamp);
+    const fraction = match?.[2] ?? '';
+    if (match !== null && /^0*$/.test(fraction.slice(9))) {
+      ns = BigInt(match[1]) * 1_000_000_000n + BigInt(fraction.slice(0, 9).padEnd(9, '0')) - LABVIEW_EPOCH_NS;
+    }
+  }
+  return ns !== null && typeof item.epochUs === 'bigint' && floorUs(ns) === item.epochUs ? ns : null;
+}
+
+/** The exact first and last Unix ns of the stamps that timing() measures, or null when any one is not exact. */
+function exactExtent(items) {
+  if (!Array.isArray(items)) return null;
+  let first = null;
+  let last = null;
+  for (const item of items) {
+    if (typeof item?.epochUs !== 'bigint') continue;
+    const ns = exactNs(item);
+    if (ns === null) return null;
+    if (first === null || ns < first) first = ns;
+    if (last === null || ns > last) last = ns;
+  }
+  return first === null ? null : { firstNs: first, lastNs: last };
+}
 
 /** { count, firstS, lastS } of the stamps' `epochUs` in seconds after T0: null for what is unknown. */
 function timing(items, t0Ns) {
@@ -170,7 +206,16 @@ async function readCaptureOf(runPath) {
  * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
  * @param {Function} [options.visa] the NI I/O Trace source, as convertRun's
  */
-export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = {}, visa }) {
+export async function checkTraces(options) {
+  return (await traceCheckDetails(options)).check;
+}
+
+/**
+ * checkTraces' result as `check`, with `instants`: for `dett` and `ioTrace`, { firstNs, lastNs } as exact Unix ns of
+ * the stamps behind firstS and lastS, or null when the trace source does not keep them exactly (DRS-REQ-027 matches
+ * a step marker only at an exact instant). The instants are not part of drs-trace-check@1.
+ */
+export async function traceCheckDetails({ runDir, expectUtcOffset, dett, dettLimits = {}, visa }) {
   if (expectUtcOffset !== undefined) checkUtcOffset(expectUtcOffset, 'expectUtcOffset');
   const runPath = resolve(runDir);
   if (!RUN_DIRECTORY.test(basename(runPath))) refuse('bad-run-folder', 'the folder is not an LBA run folder (run-<uuid>)');
@@ -285,7 +330,7 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
   }
 
   const verdict = FINDING_LEVELS.find((level) => findings.some((f) => f.level === level)) ?? 'pass';
-  return {
+  const check = {
     schema: TRACE_CHECK_SCHEMA,
     verdict,
     inputs,
@@ -295,4 +340,9 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
     ioTrace: { calls: visaTiming.count, firstS: visaTiming.firstS, lastS: visaTiming.lastS },
     findings,
   };
+  const instants = {
+    dett: dettTrace ? exactExtent(dettTrace.events) : null,
+    ioTrace: traces?.visaSource ? exactExtent(traces.visaSource.calls) : null,
+  };
+  return { check, instants };
 }
