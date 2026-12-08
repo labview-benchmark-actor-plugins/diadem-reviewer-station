@@ -201,7 +201,7 @@ The decisions are the [ADR register](adr/README.md).
 | [ADR-0011](adr/ADR-0011-sv-analyses-that-do-not-fit.md) | DRS-REQ-012 |
 | [ADR-0012](adr/ADR-0012-fallback-measurement-data-viewer.md) | DRS-REQ-005 |
 | [ADR-0013](adr/ADR-0013-where-it-runs.md) | DRS-REQ-006, DRS-REQ-016 |
-| [ADR-0014](adr/ADR-0014-trace-recording-convention.md) | DRS-REQ-009, DRS-REQ-013, DRS-REQ-024, DRS-REQ-029 |
+| [ADR-0014](adr/ADR-0014-trace-recording-convention.md) | DRS-REQ-009, DRS-REQ-013, DRS-REQ-024, DRS-REQ-028, DRS-REQ-029 |
 | [ADR-0015](adr/ADR-0015-fixtures-and-data-boundary.md) | DRS-REQ-016 |
 | [ADR-0016](adr/ADR-0016-relation-to-lba-reviewer-station.md) | none (scope) |
 | [ADR-0024](adr/ADR-0024-text-only-dett-and-split-iotrace-exports.md) | DRS-REQ-009, DRS-REQ-024, DRS-REQ-029 |

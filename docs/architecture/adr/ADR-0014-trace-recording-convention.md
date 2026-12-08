@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-04
-- Traces to: DRS-REQ-009, DRS-REQ-013, DRS-REQ-024
+- Traces to: DRS-REQ-009, DRS-REQ-013, DRS-REQ-024, DRS-REQ-028
 
 ## Context
 
@@ -98,7 +98,11 @@ change how the converter reads a trace. It adds:
    and a `.nitrace` without an `.xml` or `.csv` export (it never reads the
    `.nitrace`). Both warn, because the review then lacks the VI names and the
    pair's UTC offset, or the I/O Trace calls. A run with no trace files warns,
-   because traces are optional.
+   because traces are optional, except a confirmed Linux capture (DRS-REQ-028):
+   LBA writes both root `plane` and `meta.plane` as `LINUX`. Only that agreement
+   suppresses the absence warning; missing, unknown or conflicting fields retain
+   it. The review host and absolute metadata paths are not capture-origin evidence.
+   Actual traces still receive all normal checks.
 4. **The expected offset.** LBA passes the host's UTC offset at the capture
    start. A DETT pair whose offset differs from it modulo 24 hours fails with
    the code `utc-offset-mismatch` of ADR-0005, amendment 1, item 2: the `.txt`

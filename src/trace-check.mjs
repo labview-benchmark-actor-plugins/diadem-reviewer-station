@@ -274,8 +274,9 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
       fix: IOTRACE_EXPORT_FIX,
     });
   }
-  // No traces only when NITraces is absent or was listed without a trace file, and never beside a fail.
-  if (progress.nitraceFiles !== undefined && !Object.values(inputs).some(Boolean) && !findings.some((f) => f.level === 'fail')) {
+  // LBA records the capture origin in both fields; missing or conflicting evidence keeps the warning.
+  const linuxCapture = capture.capture.plane === 'LINUX' && capture.meta.plane === 'LINUX';
+  if (!linuxCapture && progress.nitraceFiles !== undefined && !Object.values(inputs).some(Boolean) && !findings.some((f) => f.level === 'fail')) {
     findings.push({
       id: 'no-traces', level: 'warn', reason: null,
       message: 'The run has no DETT or NI I/O Trace files, so the review has no trace channels.',

@@ -327,7 +327,7 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
 - Rationale: DETT and NI I/O Trace are recorded by hand, and LBA guides the developer to save them into the run folder (LBA-REQ-129). A trace that conversion would refuse, or that belongs to another run, must be found when the traces are saved, not when DIAdem is opened. The check calls the trace inspection that `convertRun` calls, so it cannot drift from it (ADR-0014, amendment 1).
 - Acceptance Criteria:
   1. Each trace refusal of `convertRun` on a synthetic run gives a `fail` finding whose `reason` is the refusal's code, including traces that span too long a time for the `Uniform` group (DRS-REQ-011). A run whose `Uniform` group is refused for its own resource samples gives no trace finding.
-  2. Each synthetic run that `convertRun` accepts, with its traces within the capture, gives `pass` or `warn`: `warn` for a `.det` without its `.txt`, a `.nitrace` without an export and a run with no trace files. The result is a `drs-trace-check@1` object with the fields of the first table below, aggregates only: no path, file name, file content or event text.
+  2. Each synthetic run that `convertRun` accepts, with its traces within the capture, gives `pass` or `warn`: `warn` for a `.det` without its `.txt`, a `.nitrace` without an export and a run with no trace files, except a confirmed Linux capture (DRS-REQ-028). The result is a `drs-trace-check@1` object with the fields of the first table below, aggregates only: no path, file name, file content or event text.
   3. A DETT pair whose UTC offset differs from the expected offset modulo 24 hours gives `fail`, with `reason` `utc-offset-mismatch`. A capture offset must equal the expected offset exactly. The expected offset validates evidence; it cannot supply missing dating metadata or clear a converter refusal.
   4. A trace with no events or calls, or whose span does not overlap the capture's, gives `fail`. A trace that extends more than 2 s (ADR-0014, amendment 1) before the capture start or after its stop gives `warn`; one within 2 s gives no finding. An NI I/O Trace export of exactly 1000 calls, NI I/O Trace's default Call history depth (NI I/O Trace help, Capture Options), whose first call is more than 2 s after the capture start gives `warn` with the id `iotrace-history-depth`, because the calls before it were probably dropped; another count, or a first call within 2 s, gives no such finding.
   5. `tools/check-traces.ps1 -RunFolder <run> [-ExpectUtcOffset <+hh:mm>]` follows the argument rules of `tools/open-review.ps1`, takes no station root and neither detects nor contacts DIAdem. With a DIAdem stub whose detection would fail the case, the run folder's tree digest is unchanged and nothing is written anywhere, whatever the outcome.
@@ -355,7 +355,7 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
 
   LBA blocks the review on `fail`, asks the developer to confirm on `warn`, and opens the review without asking on
   `pass`, or when the verdict is `warn` and `no-traces` is the only finding. The check gives `no-traces` only when
-  `NITraces` is absent or was listed without a trace file, and never beside a `fail` finding.
+  `NITraces` is absent or was listed without a trace file, the capture is not confirmed Linux, and never beside a `fail` finding.
   PowerShell's `-File` splits a negative offset such as `-05:00` into two arguments, so the entry joins them again;
   `-ExpectUtcOffset:-05:00` arrives whole.
 - Verification: Test (T-024).
@@ -373,6 +373,18 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
   5. The gate's end-to-end self-test uses the contexts `drs/self-test/A5` and `drs/self-test/A6`, which never satisfy criterion 3.
   6. The `main` ruleset requires the `native-evidence` check.
 - Verification: Test (T-025).
+
+### DRS-REQ-028: Linux runs without traces
+
+- Status: Proposed
+- Statement: The station shall convert and open an LBA run captured on Linux without DETT and NI I/O Trace files and copied to another host, and its trace check shall give no finding for the absence of those files on such a run.
+- Rationale: DETT and NI I/O Trace are Windows-only; their absence on the Linux manual-test host is expected, not a finding to file (#80, ADR-0014).
+- Acceptance Criteria:
+  1. A synthetic Linux run without `NITraces`, or with an empty `NITraces`, converts and its trace check gives `pass` with no findings. Confirm Linux only when both `capture.json.plane` and `capture.json.meta.plane` equal `LINUX`, as emitted by LBA. Windows, missing, unknown or conflicting origin fields retain the `no-traces` warning; the review host, paths and other OS labels do not establish origin.
+  2. Foreign absolute paths in capture metadata are unused: adding them leaves conversion output byte-identical. Capture-recorded UTC offsets are preserved; conversion and checking leave the source run unchanged.
+  3. Actual trace files on a Linux run still receive the normal checks, warnings and refusals. The exemption suppresses only the expected absence finding.
+  4. A real Linux workstation run copied to the laptop converts and opens in DIAdem; record only permitted aggregates. Synthetic tests do not satisfy this native criterion.
+- Verification: Test (T-028).
 
 ### DRS-REQ-029: Text-only DETT and split NI I/O Trace exports
 
