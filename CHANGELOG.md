@@ -21,6 +21,10 @@ All notable changes to this repository are recorded here. The format follows
   refused with exit code 2 and nothing written. Station markers are not edited while two runs are compared. A third
   run and cross-correlation are #88. New shipped files: `diadem/compare.vbs`, `src/compare.mjs`.
 
+- P1 in the review's text box (FC-LAYOUT, DRS-REQ-023, ADR-0019, #91): below the trace, `Not sampled at this cursor:`
+  names each resource and GPU curve with no value at the cursor, with the reason the E5 page gives (before the first
+  sample, after the last sample, or no value at that sample); both use one helper in `diadem/review.vbs`.
+
 - The E7 agent's DIAdem driver (FC-LAYOUT slice C, DRS-REQ-023, #55): `drs-agent --driver=diadem` and
   `drs-agent --mcp --driver=diadem` drive the open DRS Review on the licensed DIAdem 2026 (the stub stays the
   default). `open` (with P6, at an instant or a marker), `cursor.set`, `cursor.step` (frame, marker, DETT event,
