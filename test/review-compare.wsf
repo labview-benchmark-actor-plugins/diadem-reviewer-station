@@ -46,9 +46,10 @@ Function Channel(items)
   Call Channel.Fill(items)
 End Function
 
-Function Columns(aligned, shown, index, images)
+Function Columns(times, aligned, shown, index, images)
   Dim cols
   Set cols = CreateObject("Scripting.Dictionary")
+  Set cols("Time_s") = Channel(times)
   Set cols("AlignedTime_s") = Channel(aligned)
   Set cols("ShownRow") = Channel(shown)
   Set cols("FrameIndex") = Channel(index)
@@ -60,50 +61,60 @@ Sub Fail(message)
   Err.Raise 1515, "T-023", message
 End Sub
 
-Dim fso, input, fields, n, checked, times(), shown(), anchorNs, cols, state, row, runDir
+Dim fso, input, fields, mode, checked, times(), shown(), anchorA, anchorB, cols, onA, x, state, row, stateB, rowB, runDir
 Set fso = CreateObject("Scripting.FileSystemObject")
 checked = 0
 runDir = ""
+' Parity with src/compare.mjs: "anchors" (run A's and run B's, in ns), run "A" then run "B" (frame ns, shown row), then
+' "queries" (cursor numerator, denominator, then the expected state and row of run A and of run B).
 If WScript.Arguments.Named.Exists("stdin") Then
   Set input = WScript.StdIn
+  mode = ""
   Do Until input.AtEndOfStream
     fields = Split(input.ReadLine, vbTab)
     If fields(0) = "dir" Then
       runDir = fields(1)
-    ElseIf fields(0) = "run" Then
-      anchorNs = CDbl(fields(1))
-      n = 0
-    ElseIf fields(0) = "queries" Then
-      ' The aligned channel as compare.vbs makes it, Time_s minus the anchor, from the same whole nanoseconds.
-      Set cols = CreateObject("Scripting.Dictionary")
-      Set cols("AlignedTime_s") = Channel(times)
-      Set cols("ShownRow") = Channel(shown)
-      n = -1
-    ElseIf n >= 0 Then
-      ReDim Preserve times(n), shown(n)
-      times(n) = CDbl(fields(0)) / 1000000000 - anchorNs / 1000000000
-      shown(n) = CLng(fields(1))
-      n = n + 1
+    ElseIf fields(0) = "anchors" Then
+      anchorA = CDbl(fields(1)) / 1E9
+      anchorB = CDbl(fields(2)) / 1E9
+    ElseIf fields(0) = "A" Or fields(0) = "B" Or fields(0) = "queries" Then
+      If mode = "A" Then
+        Set cols = CreateObject("Scripting.Dictionary")
+        Set cols("Time_s") = Channel(times)
+        Set cols("ShownRow") = Channel(shown)
+      ElseIf mode = "B" Then
+        onA = DrsCompareOnA(Channel(times), anchorA, anchorB)
+        Set cols("ShownRowB") = Channel(shown)
+      End If
+      mode = fields(0)
+      ReDim times(-1), shown(-1)
+    ElseIf mode = "A" Or mode = "B" Then
+      ReDim Preserve times(UBound(times) + 1), shown(UBound(shown) + 1)
+      times(UBound(times)) = CDbl(fields(0)) / 1E9
+      shown(UBound(shown)) = CLng(fields(1))
     Else
-      Call DrsComparePlace(cols, CDbl(fields(0)) / 1000000000, state, row)
-      If state <> fields(1) Or row <> CLng(fields(2)) Then
-        Call Fail("At aligned " & fields(0) & " ns: expected " & fields(1) & " row " & fields(2) & "; got " & state & " row " & row)
+      x = CDbl(fields(0)) / CDbl(fields(1))
+      Call DrsComparePlaceA(cols, x, state, row)
+      Call DrsComparePlaceB(onA, cols("ShownRowB"), x, stateB, rowB)
+      If state <> fields(2) Or row <> CLng(fields(3)) Or stateB <> fields(4) Or rowB <> CLng(fields(5)) Then
+        Call Fail("At " & fields(0) & "/" & fields(1) & " s: expected " & Join(Array(fields(2), fields(3), fields(4), fields(5)), "/") & _
+          "; got " & Join(Array(state, row, stateB, rowB), "/"))
       End If
       checked = checked + 1
     End If
   Loop
-  If checked = 0 Then Call Fail("No aligned cursor was checked.")
-  WScript.Echo "T-023 E4: " & checked & " aligned cursors select the frames alignedFrame selects (no DIAdem)."
+  If checked = 0 Then Call Fail("No cursor was checked.")
+  WScript.Echo "T-023 E4: " & checked & " cursors select the frames frameAt and alignedFrame select (no DIAdem)."
 End If
 
 ' DrsCompareCursor at cursors on run A's time; run A's anchor is at 10 s, run B's at 20 s.
 Dim Data, groups, sheet, area, name, folder, picture, caption, failed
 Set groups = CreateObject("Scripting.Dictionary")
 Set groups("Frames") = New TestGroup
-Set groups("Frames").Channels = Columns(Array(-0.2, -0.1, 0, 0.1), Array(1, 1, 3, 4), Array(1, 2, 3, 4), _
+Set groups("Frames").Channels = Columns(Array(9.8, 9.9, 10, 10.1), Array(-0.2, -0.1, 0, 0.1), Array(1, 1, 3, 4), Array(1, 2, 3, 4), _
   Array("a1.png", "", "a3.png", "a4.png"))
 Set groups(DrsCompareGroup) = New TestGroup
-Set groups(DrsCompareGroup).Channels = Columns(Array(0.05, 0.15, 0.25), Array(1, 2, 3), Array(1, 2, 3), _
+Set groups(DrsCompareGroup).Channels = Columns(Array(20.05, 20.15, 20.25), Array(0.05, 0.15, 0.25), Array(1, 2, 3), Array(1, 2, 3), _
   Array("frame-00001.png", "frame-00002.png", "frame-00003.png"))
 Set Data = New TestData
 Set Data.Root = New TestRoot
@@ -122,7 +133,8 @@ Set caption = sheet.Areas("Frame details run B").DisplayObj
 folder = runDir
 If Len(folder) = 0 Then folder = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "compare-frames")
 If Not fso.FolderExists(folder) Then Call Fail("The test's run B folder is missing: give it as dir on stdin.")
-DrsCompareState = Array(DrsCompareGroup, folder, 10, 20, "marker ""invented""")
+DrsCompareState = Array(DrsCompareGroup, folder, 10, 20, "marker ""invented""", _
+  DrsCompareOnA(groups(DrsCompareGroup).Channels("Time_s"), 10, 20))
 
 Sub Expect(x, stateA, rowA, stateB, rowB, image, line)
   Call DrsCompareCursor(sheet, x)
@@ -147,6 +159,26 @@ On Error GoTo 0
 If InStr(failed, "Run B's written frame PNG is missing") = 0 Then Call Fail("A missing run B frame was not refused: " & failed)
 If picture.FileName <> "" Then Call Fail("A missing run B frame left a picture shown.")
 WScript.Echo "T-023 E4: run B's picture shows only a frame; captions name both runs' states (no DIAdem)."
+
+' Ties. Anchors at 0.1 s and 0.3 s: run B's frame at 0.4 s is 0.1 s after its anchor, as run A's at 0.2 s, though
+' 0.4 - 0.3 > 0.2 - 0.1 in floating point; both are shown at cursor 0.2 s, where run B is not yet after its last frame.
+Set groups("Frames").Channels = Columns(Array(0.15, 0.2), Array(0.05, 0.1), Array(1, 2), Array(1, 2), Array("a1.png", "a2.png"))
+Set groups(DrsCompareGroup).Channels = Columns(Array(0.35, 0.4), Array(0.05, 0.1), Array(1, 2), Array(1, 2), _
+  Array("frame-00001.png", "frame-00001.png"))
+DrsCompareState = Array(DrsCompareGroup, folder, 0.1, 0.3, "marker ""invented""", _
+  DrsCompareOnA(groups(DrsCompareGroup).Channels("Time_s"), 0.1, 0.3))
+If Not (0.4 - 0.3 > 0.2 - 0.1) Then Call Fail("The tie is not a floating-point tie on this host.")
+Call Expect(0.2, "frame", 2, "frame", 2, fso.BuildPath(folder, "frame-00001.png"), "Run B: frame 2 at aligned")
+Call Expect(0.2 - 4E-17, "frame", 1, "frame", 1, fso.BuildPath(folder, "frame-00001.png"), "Run A: frame 1 at aligned")
+' Run A's line uses the review's own lookup on Time_s: with its anchor at 1000 s, a cursor just before its first frame
+' at 0.35 s is the same aligned instant as that frame, yet the review shows no frame there, and neither does the line.
+Set groups("Frames").Channels = Columns(Array(0.35, 0.4), Array(0.35 - 1000, 0.4 - 1000), Array(1, 2), Array(1, 2), Array("a1.png", "a2.png"))
+DrsCompareState = Array(DrsCompareGroup, folder, 1000, 0.3, "marker ""invented""", _
+  DrsCompareOnA(groups(DrsCompareGroup).Channels("Time_s"), 1000, 0.3))
+x = 0.35 - 4E-17
+If Not (x < 0.35 And x - 1000 = 0.35 - 1000) Then Call Fail("The cursor is not an aligned tie on this host.")
+Call Expect(x, "before-first", 0, "before-first", 0, "", "Run A: before its first frame")
+WScript.Echo "T-023 E4: tied frames of both runs are shown together, and run A's line follows its picture (no DIAdem)."
 DrsReviewTdms = fso.BuildPath(folder, "run.tdms")
 On Error Resume Next
 Call DrsEditStationMarkers(0, "add --instant-ns=0", "Station marker added.")

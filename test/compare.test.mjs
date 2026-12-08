@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  alignedFrame, anchorSpec, compareRuns, CompareRefusal, findAnchor, RUN_CLOSE_EVENT_TYPE,
+  alignedFrame, anchorSpec, compareRuns, CompareRefusal, findAnchor, frameAt, nanoseconds, onRunA, RUN_CLOSE_EVENT_TYPE,
 } from '../src/compare.mjs';
 import {
   convertRun, injectedDettSource, STATION_MARKER_KIND, STATION_MARKERS_FILE, STATION_MARKERS_SCHEMA,
@@ -131,16 +131,16 @@ test('E4: a run without DETT or with too few run-close events is refused, never 
   }
 });
 
-// The causal frame at an aligned instant, by scanning, to check alignedFrame's search.
-function scanned({ timeS, shownRow }, u, anchorS) {
+// The causal frame at cursor x among instants on run A's time, by scanning, to check the search.
+function scanned(times, shownRow, x) {
   let packet = 0;
-  for (const t of timeS) if (t - anchorS <= u) packet += 1;
+  for (const t of times) if (t <= x) packet += 1;
   const row = packet > 0 ? shownRow[packet - 1] : 0;
-  const state = row === 0 ? 'before-first' : packet === timeS.length && u > timeS[packet - 1] - anchorS ? 'after-last' : 'frame';
+  const state = row === 0 ? 'before-first' : packet === times.length && x > times[packet - 1] ? 'after-last' : 'frame';
   return { state, packet, row };
 }
 
-test('E4: each run shows its last written frame at or before the aligned cursor, or says why none', async (t) => {
+test('E4: each run shows its last written frame at or before the cursor, or says why none', async (t) => {
   const parent = await mkdtemp(join(tmpdir(), 'drs-compare-frames-'));
   try {
     const [a, b] = await twoRuns(parent);
@@ -151,27 +151,30 @@ test('E4: each run shows its last written frame at or before the aligned cursor,
     });
     const [fa, fb] = await Promise.all(frames);
     const cases = [];
-    for (const [run, f, anchorS] of [['A', fa, anchors.anchorA], ['B', fb, anchors.anchorB]]) {
-      const aligned = f.timeS.map((s) => s - anchorS);
-      const us = [aligned[0] - 0.001, ...aligned, ...aligned.map((s) => s + 0.0001), aligned.at(-1) + 1, 0];
-      for (const u of us) {
-        const got = alignedFrame(f, u, anchorS);
-        assert.deepEqual(got, scanned(f, u, anchorS), `run ${run} at ${u}`);
+    const runs = [
+      ['A', fa, fa.timeS, (x) => frameAt(fa, x)],
+      ['B', fb, fb.timeS.map((s) => onRunA(s, anchors)), (x) => alignedFrame(fb, x, anchors)],
+    ];
+    for (const [run, f, onA, place] of runs) {
+      const xs = [onA[0] - 0.001, ...onA, ...onA.map((s) => s + 0.0001), onA.at(-1) + 1, anchors.anchorA];
+      for (const x of xs) {
+        const got = place(x);
+        assert.deepEqual(got, scanned(onA, f.shownRow, x), `run ${run} at ${x}`);
         cases.push(got.state);
       }
-      assert.equal(alignedFrame(f, aligned[0] - 0.001, anchorS).state, 'before-first');
-      const last = alignedFrame(f, aligned.at(-1) + 1, anchorS);
+      assert.equal(place(onA[0] - 0.001).state, 'before-first');
+      const last = place(onA.at(-1) + 1);
       assert.deepEqual([last.state, f.index[last.row - 1]], ['after-last', 24]);
       // The deferred packet 7 shows written frame 6 (P1).
-      const deferred = alignedFrame(f, aligned[6], anchorS);
+      const deferred = place(onA[6]);
       assert.deepEqual([deferred.state, f.index[deferred.row - 1]], ['frame', 6]);
     }
     assert.deepEqual(new Set(cases), new Set(['before-first', 'frame', 'after-last']));
 
-    // At aligned 0 each run is at its own anchor: run A at 0.3 s shows frame 4 (0.25 s); run B at 0.55 s is past the
-    // deferred packet 7 (0.5 s), so it shows written frame 6.
-    const zeroA = alignedFrame(fa, 0, anchors.anchorA);
-    const zeroB = alignedFrame(fb, 0, anchors.anchorB);
+    // At run A's anchor each run is at its own anchor: run A at 0.3 s shows frame 4 (0.25 s); run B at 0.55 s is past
+    // the deferred packet 7 (0.5 s), so it shows written frame 6.
+    const zeroA = frameAt(fa, anchors.anchorA);
+    const zeroB = alignedFrame(fb, anchors.anchorA, anchors);
     assert.deepEqual([zeroA.state, fa.index[zeroA.row - 1], zeroA.packet], ['frame', 4, 4]);
     assert.deepEqual([zeroB.state, fb.index[zeroB.row - 1], zeroB.packet], ['frame', 6, 7]);
 
@@ -179,29 +182,72 @@ test('E4: each run shows its last written frame at or before the aligned cursor,
       t.skip('diadem/compare.vbs runs under cscript.exe, which only Windows has');
       return;
     }
-    // diadem/compare.vbs selects the same frame and state from the same aligned channel (host-free stand-ins).
+    // diadem/compare.vbs selects the same frames and states from the same instants (host-free stand-ins). Cursors are
+    // whole tenths of nanoseconds: every frame of either run on run A's time, 0.3 ns before it and 5 ms after it.
     const framesDir = join(parent, 'compare-frames');
     await mkdir(framesDir);
     await writeFile(join(framesDir, 'frame-00001.png'), placeholderPng(4, 3));
-    const lines = [`dir\t${framesDir}`];
-    const queries = [];
-    for (const [f, anchorS] of [[fa, anchors.anchorA], [fb, anchors.anchorB]]) {
-      const ns = f.timeS.map((s) => Math.round(s * 1e9));
-      const anchorNs = Math.round(anchorS * 1e9);
-      const g = { timeS: ns.map((n) => n / 1e9), shownRow: f.shownRow };
-      lines.push(`run\t${anchorNs}`, ...ns.map((n, i) => `${n}\t${f.shownRow[i]}`));
-      for (const n of [ns[0] - anchorNs - 1_000_000, ...ns.map((v) => v - anchorNs), ns.at(-1) - anchorNs + 5_000_000]) {
-        const expected = alignedFrame(g, n / 1e9, anchorNs / 1e9);
-        queries.push(`${n}\t${expected.state}\t${expected.row}`);
-      }
-      lines.push('queries', ...queries.splice(0));
+    const ns = [fa, fb].map((f) => f.timeS.map(nanoseconds));
+    const [anchorNsA, anchorNsB] = [nanoseconds(anchors.anchorA), nanoseconds(anchors.anchorB)];
+    const exact = { anchorA: anchorNsA / 1e9, anchorB: anchorNsB / 1e9 };
+    const [ga, gb] = [fa, fb].map((f, i) => ({ timeS: ns[i].map((n) => n / 1e9), shownRow: f.shownRow }));
+    const lines = [`dir\t${framesDir}`, `anchors\t${anchorNsA}\t${anchorNsB}`];
+    lines.push('A', ...ns[0].map((n, i) => `${n}\t${fa.shownRow[i]}`), 'B', ...ns[1].map((n, i) => `${n}\t${fb.shownRow[i]}`), 'queries');
+    const onA = [...ns[0], ...ns[1].map((n) => n - anchorNsB + anchorNsA)];
+    const tenths = [ns[0][0] * 10 - 10_000_000, ...onA.flatMap((n) => [n * 10, n * 10 - 3, n * 10 + 50_000_000])];
+    for (const num of tenths) {
+      const x = num / 1e10;
+      const [ra, rb] = [frameAt(ga, x), alignedFrame(gb, x, exact)];
+      lines.push(`${num}\t10000000000\t${ra.state}\t${ra.row}\t${rb.state}\t${rb.row}`);
     }
     const script = fileURLToPath(new URL('./review-compare.wsf', import.meta.url));
     const output = execFileSync('cscript.exe', ['//nologo', script, '/stdin'], { input: lines.join('\r\n'), encoding: 'utf8' });
-    assert.match(output, /T-023 E4: \d+ aligned cursors select the frames alignedFrame selects \(no DIAdem\)/);
+    assert.match(output, new RegExp(`T-023 E4: ${tenths.length} cursors select the frames frameAt and alignedFrame select \\(no DIAdem\\)`));
     assert.match(output, /T-023 E4: run B's picture shows only a frame; captions name both runs' states \(no DIAdem\)/);
+    assert.match(output, /T-023 E4: tied frames of both runs are shown together, and run A's line follows its picture \(no DIAdem\)/);
     assert.match(output, /T-023 E4: station marker edits are refused while two runs are compared \(no DIAdem\)/);
   } finally {
     await rm(parent, { recursive: true, force: true });
   }
+});
+
+// Frames of both runs at the same whole-nanosecond offset from their anchors are ties: shown at the same cursors, though
+// their offsets differ in floating point. Expectations are counted by hand.
+test('E4: run B is placed on run A\'s time in whole nanoseconds, so tied frames are shown together', () => {
+  // Copilot's example: 0.4 - 0.3 = 0.10000000000000003 > 0.2 - 0.1.
+  const close = { anchorA: 0.1, anchorB: 0.3 };
+  const b = { timeS: [0.35, 0.4], shownRow: [1, 2] };
+  assert.deepEqual(alignedFrame(b, 0.2, close), { state: 'frame', packet: 2, row: 2 }, 'tied with run B\'s last frame');
+  assert.deepEqual(alignedFrame(b, 0.2 + 1e-9, close), { state: 'after-last', packet: 2, row: 2 });
+  assert.deepEqual(alignedFrame(b, 0.15, close), { state: 'frame', packet: 1, row: 1 });
+  assert.deepEqual(alignedFrame(b, 0.1499999999, close), { state: 'before-first', packet: 0, row: 0 });
+
+  // Run B's anchor 5.2 s before run A's (a negative offset), with tied frames on both sides of the anchors.
+  const anchors = { anchorA: 7.3, anchorB: 2.1 };
+  const a = { timeS: [7.1, 7.2, 7.3, 7.4, 7.7], shownRow: [1, 2, 3, 4, 5] };
+  const bb = { timeS: [1.9, 2.0, 2.1, 2.2, 2.5], shownRow: [1, 2, 3, 4, 5] };
+  a.timeS.forEach((x, i) => {
+    assert.deepEqual(frameAt(a, x), { state: 'frame', packet: i + 1, row: i + 1 }, `run A at its frame ${i + 1}`);
+    assert.deepEqual(alignedFrame(bb, x, anchors), { state: 'frame', packet: i + 1, row: i + 1 }, `run B at run A's frame ${i + 1}`);
+    // 0.3 ns before the tied frames, both runs show the frame before it.
+    const before = (nanoseconds(x) * 10 - 3) / 1e10;
+    const previous = i === 0 ? { state: 'before-first', packet: 0, row: 0 } : { state: 'frame', packet: i, row: i };
+    assert.deepEqual(frameAt(a, before), previous, `run A 0.3 ns before its frame ${i + 1}`);
+    assert.deepEqual(alignedFrame(bb, before, anchors), previous, `run B 0.3 ns before run A's frame ${i + 1}`);
+  });
+  assert.equal(onRunA(1.9, anchors), 7.1);
+  assert.equal(alignedFrame(bb, 7.7 + 1e-9, anchors).state, 'after-last');
+
+  // Every millisecond offset up to 2 s from anchors at 0.1 s and 0.3 s: run B's frame is shown at run A's tied frame.
+  for (let ms = 1; ms < 2000; ms += 1) {
+    const x = (nanoseconds(0.1) + ms * 1e6) / 1e9;
+    const single = { timeS: [(nanoseconds(0.3) + ms * 1e6) / 1e9], shownRow: [1] };
+    assert.deepEqual(alignedFrame(single, x, close), { state: 'frame', packet: 1, row: 1 }, `offset ${ms} ms`);
+  }
+
+  // Run A's frame is the review's lookup on Time_s, not on its aligned time: with its anchor at 1000 s, a cursor just
+  // before its frame at 0.35 s has that frame's aligned instant, yet no frame is shown.
+  const justBefore = 0.35 - 4e-17;
+  assert.ok(justBefore < 0.35 && justBefore - 1000 === 0.35 - 1000);
+  assert.deepEqual(frameAt({ timeS: [0.35, 0.4], shownRow: [1, 2] }, justBefore), { state: 'before-first', packet: 0, row: 0 });
 });

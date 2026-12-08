@@ -294,10 +294,15 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
      resamples the channels onto one new time channel, which would replace
      the frame rows and cannot carry the text `Image` channel.
    - **View.** The cursor stays run A's `Time_s`; the aligned instant is
-     `u` = cursor − run A's anchor. Each run shows its own frame at `u` by
-     the causal rule (decision 4): the last written frame at or before `u`
-     on `AlignedTime_s`. Run B has its own picture and text areas, beside
-     run A's. The text names the anchor, both anchor instants and the offset,
+     `u` = cursor − run A's anchor. Each run shows the last written frame at
+     or before it (decision 4). Run A's frame is the review's own lookup on
+     `Time_s` at the cursor, so its text and picture agree. Run B's frames
+     are moved onto run A's time in whole nanoseconds, `(ns(t) − ns(anchor
+     B) + ns(anchor A)) / 1e9` with `ns(v) = floor(v·1e9 + 0.5)`, and then
+     looked up the same way. Frames of both runs at the same offset from
+     their anchors are then shown at the same cursors; floating-point
+     subtraction would split such ties. Run B has its own picture and text
+     areas, beside run A's. The text names the anchor, both anchor instants and the offset,
      and each run's state: its frame (index and aligned instant), `before its
      first frame` or `after its last frame`; run B's picture is empty in the
      last two. Run A's own areas keep the review's frame at the cursor.

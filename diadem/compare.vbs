@@ -3,7 +3,8 @@ Option Explicit
 ' on an anchor both runs hold, which tools/drs-entry.mjs found in each run (src/compare.mjs) before DIAdem was
 ' contacted. Each run's aligned time is a new channel, AlignedTime_s = Time_s - its anchor, made with DIAdem's ChnOffset
 ' ("free offset"); Time_s is never changed. At cursor x on run A's time, the aligned cursor is x - run A's anchor, and
-' each run shows its last written frame at or before it (P1), as src/compare.mjs alignedFrame selects it.
+' each run shows its last written frame at or before it (P1), as src/compare.mjs frameAt and alignedFrame select it:
+' run A by the review's own lookup on Time_s at x, run B with its frames moved onto run A's time in whole nanoseconds.
 ' Registered as user commands by diadem/launch.vbs, beside diadem/review.vbs, whose globals and helpers it uses.
 
 ' What the cursor callback shows, for automation readback: the aligned cursor, then each run's state ("before-first",
@@ -14,7 +15,7 @@ Const DrsCompareGroup = "DRS Compare run B"
 
 ' Opens run B beside the open review of run A. A refusal raises; diadem/launch.vbs then closes the whole review.
 Sub DrsCompareOpen(tdms, anchorA, anchorB, label)
-  Dim groups, sheet, frameA, frameB, countBefore, rootValues, props, i, runDirB, failures, area
+  Dim groups, sheet, frameA, frameB, countBefore, rootValues, props, i, runDirB, failures, area, onA
   DrsCompareShown = Empty
   Call DrsRequire(Not IsEmpty(DrsReviewTdms), "Open run A's review with tools\open-review.ps1 before comparing it.")
   Call DrsRequire(View.Sheets.Exists("DRS Review"), "Open run A's review with tools\open-review.ps1 before comparing it.")
@@ -56,12 +57,13 @@ Sub DrsCompareOpen(tdms, anchorA, anchorB, label)
     "Run B's Frames/ShownRow is incomplete. Reconvert run B with the current drs-convert.")
   Call DrsCompareAlign(frameA, anchorA)
   Call DrsCompareAlign(frameB, anchorB)
+  onA = DrsCompareOnA(frameB.Channels("Time_s"), anchorA, anchorB)
 
   Set area = sheet.Areas("Frame").SplitRight("Frame run B", 0.5)
   area.DisplayObjType = "Picture"
   Set area = sheet.Areas("Frame details").SplitRight("Frame details run B", 0.5)
   area.DisplayObjType = "TextBox"
-  DrsCompareState = Array(DrsCompareGroup, runDirB, anchorA, anchorB, "" & label)
+  DrsCompareState = Array(DrsCompareGroup, runDirB, anchorA, anchorB, "" & label, onA)
   Call DrsCursorChanged(sheet.Cursor)
   Call View.Refresh()
 End Sub
@@ -105,17 +107,55 @@ Sub DrsCompareAlign(group, anchor)
   Next
 End Sub
 
-' The frame a run shows at aligned instant u, as src/compare.mjs alignedFrame selects it.
-Sub DrsComparePlace(cols, u, ByRef state, ByRef row)
-  Dim times, packet, nearest
-  Set times = cols("AlignedTime_s")
-  Call DrsFramePlace(times, cols("ShownRow"), u, packet, row, nearest)
-  state = "frame"
+' An instant in whole nanoseconds, as src/compare.mjs nanoseconds: Int is the floor and keeps hours of nanoseconds,
+' which overflow a Long (CLng), and Round would round halves to even.
+Function DrsCompareNs(s)
+  DrsCompareNs = Int(s * 1E9 + 0.5)
+End Function
+
+' Run B's frame instants on run A's time, rows 1 to Size, as src/compare.mjs onRunA: each frame's nanoseconds from run
+' B's anchor, from run A's anchor, divided as the converter divides Time_s.
+Function DrsCompareOnA(times, anchorA, anchorB)
+  Dim onA(), i, shift
+  ReDim onA(times.Size)
+  shift = DrsCompareNs(anchorA) - DrsCompareNs(anchorB)
+  For i = 1 To times.Size
+    onA(i) = (DrsCompareNs(times.Values(i)) + shift) / 1E9
+  Next
+  DrsCompareOnA = onA
+End Function
+
+' A run's state from its packets at or before x: "before-first", "after-last" past its last packet, else "frame".
+Function DrsCompareStateOf(row, packet, size, x, lastTime)
+  DrsCompareStateOf = "frame"
   If row = 0 Then
-    state = "before-first"
-  ElseIf packet = times.Size Then
-    If u > times.Values(packet) Then state = "after-last"
+    DrsCompareStateOf = "before-first"
+  ElseIf packet = size Then
+    If x > lastTime Then DrsCompareStateOf = "after-last"
   End If
+End Function
+
+' Run A at cursor x: the review's own lookup on Time_s, so its line and its picture show the same frame.
+Sub DrsComparePlaceA(cols, x, ByRef state, ByRef row)
+  Dim times, packet, nearest
+  Set times = cols("Time_s")
+  Call DrsFramePlace(times, cols("ShownRow"), x, packet, row, nearest)
+  state = DrsCompareStateOf(row, packet, times.Size, x, times.Values(times.Size))
+End Sub
+
+' Run B at cursor x on run A's time, from its frames on run A's time (DrsCompareOnA), by DrsFramePlace's rule.
+Sub DrsComparePlaceB(onA, shownRows, x, ByRef state, ByRef row)
+  Dim lo, hi, mid, size, packet
+  size = UBound(onA)
+  lo = 1 : hi = size + 1
+  Do While lo < hi
+    mid = lo + (hi - lo) \ 2
+    If onA(mid) <= x Then lo = mid + 1 Else hi = mid
+  Loop
+  packet = lo - 1
+  row = 0
+  If packet > 0 Then row = shownRows.Values(packet)
+  state = DrsCompareStateOf(row, packet, size, x, onA(size))
 End Sub
 
 ' One run's line in the comparison's caption.
@@ -138,8 +178,8 @@ Sub DrsCompareCursor(sheet, x)
   Set colsA = groups("Frames").Channels
   Set colsB = groups(DrsCompareState(0)).Channels
   u = x - DrsCompareState(2)
-  Call DrsComparePlace(colsA, u, stateA, rowA)
-  Call DrsComparePlace(colsB, u, stateB, rowB)
+  Call DrsComparePlaceA(colsA, x, stateA, rowA)
+  Call DrsComparePlaceB(DrsCompareState(5), colsB("ShownRow"), x, stateB, rowB)
   Set picture = sheet.Areas("Frame run B").DisplayObj
   Set caption = sheet.Areas("Frame details run B").DisplayObj
   image = ""

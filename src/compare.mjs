@@ -5,11 +5,15 @@
 //   anchorSpec({ anchorMarker, anchorRunClose })  -> { kind: 'run-close', n } | { kind: 'marker', marker }
 //   findAnchor(file, spec, run)                   -> { timeS, label }, or a CompareRefusal naming `run`
 //   compareRuns({ tdmsA, tdmsB, spec })            -> { label, anchorA, anchorB, offsetS }
-//   alignedFrame({ timeS, shownRow }, u, anchorS)  -> { state, packet, row }
+//   frameAt({ timeS, shownRow }, x)               -> { state, packet, row }, run A at cursor x
+//   alignedFrame({ timeS, shownRow }, x, anchors)  -> { state, packet, row }, run B at cursor x
+//   onRunA(timeS, { anchorA, anchorB })            -> run B's instant on run A's time
 //
 // The anchor is the n-th DETT run-close event (EventType 26) of each run, n = 1 by default, or a marker chosen by its
 // id or label, a capture marker or a station marker (ADR-0008). A run's aligned time is its Time_s minus its anchor, so
-// both anchors are at aligned time 0; Time_s itself is never changed.
+// both anchors are at aligned time 0; Time_s itself is never changed. The cursor x is on run A's Time_s: run A's frame is
+// the review's own lookup there, and run B's frames are moved onto run A's time in whole nanoseconds, so a frame of
+// each run at the same offset from its anchor is shown at the same cursors.
 
 import { readBounded } from './bounded-read.mjs';
 import { RUN_SCHEMA } from './convert.mjs';
@@ -124,24 +128,44 @@ export async function compareRuns({ tdmsA, tdmsB, spec }) {
   return { label: a.label, anchorA: a.timeS, anchorB: b.timeS, offsetS: b.timeS - a.timeS };
 }
 
+/** A converted instant in whole nanoseconds: Time_s is a whole number of nanoseconds / 1e9 (src/convert.mjs). */
+export const nanoseconds = (s) => Math.floor(s * 1e9 + 0.5);
+
 /**
- * The frame a run shows at aligned instant `u`, as diadem/compare.vbs selects it: the last written frame at or before
- * it (P1), on the aligned channel Time_s - anchorS. state is 'before-first' when there is none, 'after-last' when `u`
- * is after the run's last packet (no frame is shown), else 'frame'. packet counts the packets at or before `u`; row is
- * the shown frame's 1-based row, or 0.
+ * Run B's instant `timeS` on run A's time: its nanoseconds from run B's anchor, from run A's anchor. The same division
+ * as the converter's, so a frame of run B at the offset of one of run A's frames gets exactly that frame's Time_s.
  */
-export function alignedFrame({ timeS, shownRow }, u, anchorS) {
-  const aligned = timeS.map((t) => t - anchorS);
+export function onRunA(timeS, { anchorA, anchorB }) {
+  return (nanoseconds(timeS) - nanoseconds(anchorB) + nanoseconds(anchorA)) / 1e9;
+}
+
+// The review's lookup (diadem/review.vbs DrsFramePlace): the upper bound keeps the last packet at or before x.
+function place(times, shownRow, x) {
   let lo = 0;
-  let hi = aligned.length;
+  let hi = times.length;
   while (lo < hi) {
     const mid = lo + Math.floor((hi - lo) / 2);
-    if (aligned[mid] <= u) lo = mid + 1;
+    if (times[mid] <= x) lo = mid + 1;
     else hi = mid;
   }
   const packet = lo;
   const row = packet > 0 ? shownRow[packet - 1] : 0;
   if (row === 0) return { state: 'before-first', packet, row };
-  if (packet === aligned.length && u > aligned[packet - 1]) return { state: 'after-last', packet, row };
+  if (packet === times.length && x > times[packet - 1]) return { state: 'after-last', packet, row };
   return { state: 'frame', packet, row };
+}
+
+/**
+ * The frame run A shows at cursor `x` on its Time_s, as the review shows it and diadem/compare.vbs names it: the last
+ * written frame at or before `x` (P1). state is 'before-first' when there is none, 'after-last' when `x` is after the
+ * run's last packet, else 'frame'. packet counts the packets at or before `x`; row is the shown frame's 1-based row,
+ * or 0.
+ */
+export function frameAt({ timeS, shownRow }, x) {
+  return place(timeS, shownRow, x);
+}
+
+/** As frameAt, for run B at cursor `x` on run A's time: its frames are compared at onRunA of their Time_s. */
+export function alignedFrame({ timeS, shownRow }, x, anchors) {
+  return place(timeS.map((t) => onRunA(t, anchors)), shownRow, x);
 }
