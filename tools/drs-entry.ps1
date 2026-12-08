@@ -123,8 +123,15 @@ function Invoke-DrsNode([hashtable] $Request, [switch] $Raw, [string] $FailureLi
     try {
         $errors = $process.StandardError.ReadToEndAsync()
         $bytes = $utf8.GetBytes((ConvertTo-Json -InputObject $Request -Compress))
-        $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-        $process.StandardInput.Close()
+        try {
+            $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+            $process.StandardInput.Close()
+        } catch {
+            # Node.js that exits without reading the request (no tools/drs-entry.mjs) ends the pipe; with -FailureLine
+            # that is the same failure as no result, and the fixed line below reports it.
+            if (-not $FailureLine) { throw }
+            try { $process.StandardInput.Dispose() } catch { }
+        }
         $output = $process.StandardOutput.ReadToEnd()
         $process.WaitForExit()
         $exitCode = $process.ExitCode

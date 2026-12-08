@@ -671,10 +671,15 @@ test('DRS-REQ-027 returns the fixed path-free refusal when tools/drs-entry.mjs i
   const f = await fixture(t);
   const script = await stationWithout(join(f.parent, 'incomplete-station'), 'tools/drs-entry.mjs', 'draft-findings.ps1');
   const before = await treeDigest(f.runDir);
-  const result = await runEntry(['-RunFolder', f.runDir, '-StationRoot', f.stationRoot], { stub: f.stub, script });
-  refused(result, 1);
-  assert.equal(result.stderr.trim(),
-    'The station is incomplete: the findings module could not be loaded. Reinstall the pinned station release and retry.');
+  // A request larger than the pipe's buffer is still being written when Node.js exits without reading it.
+  const unread = join(f.runDir, 'x'.repeat(process.platform === 'win32' ? 20_000 : 120_000));
+  for (const runFolder of [f.runDir, unread]) {
+    const result = await runEntry(['-RunFolder', runFolder, '-StationRoot', f.stationRoot], { stub: f.stub, script });
+    refused(result, 1);
+    assert.equal(result.stderr.trim(),
+      'The station is incomplete: the findings module could not be loaded. Reinstall the pinned station release and retry.',
+      `a ${runFolder.length}-character run folder`);
+  }
   assert.equal(await treeDigest(f.runDir), before);
   assert.deepEqual(await readCalls(f.stub), []);
 });
