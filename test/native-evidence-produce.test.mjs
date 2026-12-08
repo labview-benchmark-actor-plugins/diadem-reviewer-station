@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { A6_SCHEMA, Refusal, main as evidenceMain } from '../tools/native-evidence.mjs';
 import {
-  A5_OUTPUTS, A6_OUTPUTS, STATE_SCHEMA, canonicalJson, checkNames, defaultGit, finalize, main, parseState, preflight,
+  A5_OUTPUTS, A6_OUTPUTS, STATE_SCHEMA, canonicalJson, checkNames, defaultGit, finalize, main, parseState, preflight, writeOutput,
 } from '../tools/native-evidence-produce.mjs';
 import { encodeRgba, makeRgba } from './helpers/png.mjs';
 
@@ -305,6 +305,22 @@ test('finalize writes the four received files, and the same staging gives the sa
   assert.ok(readFileSync(join(first.a6, 'view.received.png')).equals(readFileSync(join(source, 'view.png'))));
 });
 
+test('a write that fails after earlier outputs were written removes them, and says nothing was kept', (t) => {
+  const { root, head, git: run } = checkout(t);
+  const source = staging(t);
+  const target = dirs(t);
+  const attempted = [];
+  const write = (item) => {
+    attempted.push(item.target);
+    if (attempted.length === 4) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    writeOutput(item);
+  };
+  assert.throws(() => finalize({ git: run, root, staging: source, ...target, commit: head, write }),
+    (error) => error instanceof Refusal && /^a received file could not be written \(ENOSPC\); nothing was kept$/.test(error.message));
+  assert.equal(attempted.length, 4);
+  assert.deepEqual([...readdirSync(target.a5), ...readdirSync(target.a6)], []);
+});
+
 test('preflight and finalize refuse, writing nothing, as tools/native-evidence.mjs refuses', (t) => {
   const { root, head, git: run } = checkout(t);
   const empty = (target) => [...readdirSync(target.a5), ...readdirSync(target.a6)];
@@ -405,4 +421,26 @@ test('the PowerShell entry refuses bad arguments and received directories inside
   assert.equal(inside.stdout, '');
   assert.match(inside.stderr.trim(), /^REFUSED: .*; nothing was written\.$/);
   assert.deepEqual([...readdirSync(target.a5), ...readdirSync(target.a6)], []);
+});
+
+// The outer finally needs a DIAdem that does not close, so its message is tested through the function it throws.
+test('a failed step whose DIAdem did not close keeps its cause and exit code and says to close DIAdem without saving', windowsOnly, () => {
+  const entry = fileURLToPath(new URL('../tools/drs-entry.ps1', import.meta.url));
+  const script = [
+    `. '${entry}'`,
+    `$ast = [Management.Automation.Language.Parser]::ParseFile('${PS1}', [ref] $null, [ref] $null)`,
+    "$definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-DrsNotClosedFailure' }, $true)",
+    '. ([scriptblock]::Create($definition.Extent.Text))',
+    "try { Stop-DrsEntry $DrsExit.NotConfirmed 'DIAdem refused ScriptStart of DrsEvidenceRun. See the DIAdem window; no received file was written.' } catch { $known = $_.Exception }",
+    '$a = Get-DrsNotClosedFailure $known',
+    "$b = Get-DrsNotClosedFailure ([IO.IOException]::new('pipe broken'))",
+    "foreach ($e in $a, $b) { [Console]::Out.WriteLine(('{0}|{1}' -f $e.Data['DrsExitCode'], $e.Message)) }",
+  ].join('\n');
+  const child = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-'],
+    { input: `${script}\n`, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const [known, unknown] = child.stdout.trim().split(/\r?\n/);
+  assert.equal(known, '8|DIAdem refused ScriptStart of DrsEvidenceRun. See the DIAdem window; no received file was written. '
+    + 'DIAdem did not close either: close it without saving.');
+  assert.match(unknown, /^1\|The station failed unexpectedly: pipe broken\. .* DIAdem did not close either: close it without saving\.$/);
 });

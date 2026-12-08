@@ -12,9 +12,9 @@
 # 3. tools/open-review.ps1 opens the run through the production route (DRS-REQ-018).
 # 4. diadem/evidence.vbs, started with ScriptStart over DIAdem.ToCommand as tools/diadem-agent.ps1 starts
 #    diadem/agent-bridge.vbs, moves the review's cursor to the two fixed positions (open, mid) and writes the state
-#    files and two PNG images into a staging folder under the station root.
-# 5. DIAdem is closed without saving: the automation is released with bDontCloseApplication FALSE, and DIAdem's own
-#    exit prompts of this DIAdem only are answered "OK" and "Exit and Do Not Save".
+#    files and two PNG images into a staging folder in the user's temp folder.
+# 5. DIAdem is closed without saving: the automation is released with bDontCloseApplication TRUE, then this DIAdem is
+#    asked to close and its own exit prompts are answered "OK" and "Exit and Do Not Save".
 # 6. tools/native-evidence-produce.mjs finalize writes diadem-open.received.json, diadem-mid.received.json,
 #    view.received.png and report-e5.received.png, and the staging folder is removed.
 #
@@ -129,6 +129,23 @@ public static class DrsEvidenceWin32 {
     }
     return $false
 }
+
+# The failure to report when a step failed and DIAdem then did not close: the step's cause and exit code, as
+# Invoke-DrsEntry would report them, followed by the instruction to close DIAdem without saving.
+function Get-DrsNotClosedFailure([Exception] $Failure) {
+    $known = Get-DrsFailure $Failure
+    if ($null -ne $known) {
+        $code = [int] $known.Data['DrsExitCode']
+        $cause = $known.Message
+    } else {
+        $code = $DrsExit.Station
+        $cause = Join-DrsCause 'The station failed unexpectedly' $Failure.Message 'Reinstall the pinned station release and retry.'
+    }
+    $exception = [InvalidOperationException]::new((Format-DrsLine "$cause DIAdem did not close either: close it without saving."), $Failure)
+    $exception.Data['DrsExitCode'] = $code
+    return $exception
+}
+
 function Read-DrsEvidenceArguments([object[]] $Arguments, [string[]] $Names, [string] $Usage) {
     $options = @{}
     for ($i = 0; $i -lt $Arguments.Count; $i++) {
@@ -178,6 +195,7 @@ Invoke-DrsEntry -SuccessFromBody -Body {
     # Not below the station root: DIAdem's image export writes nothing below a folder whose name starts with a dot.
     $staging = Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('drs-evidence-staging-' + [guid]::NewGuid().ToString('N'))
     $result = $null
+    $failure = $null
     try {
         if ($openCode -ne 0 -or (($openOutput | ForEach-Object { [string] $_ }) -join "`n") -notmatch 'DRS Review opened') {
             Stop-DrsEntry $DrsExit.NotConfirmed ('tools/open-review.ps1 did not open the run (exit {0}): {1}' -f $openCode, (Format-DrsLine (($openOutput | ForEach-Object { [string] $_ }) -join ' ')))
@@ -208,6 +226,9 @@ Invoke-DrsEntry -SuccessFromBody -Body {
             Stop-DrsEntry $DrsExit.NotConfirmed "diadem/evidence.vbs refused ($detail). No received file was written."
         }
         $result = 'ready'
+    } catch {
+        $failure = $_.Exception
+        throw
     } finally {
         [GC]::Collect()
         [GC]::WaitForPendingFinalizers()
@@ -218,6 +239,7 @@ Invoke-DrsEntry -SuccessFromBody -Body {
             Stop-DrsEntry $DrsExit.Session 'DIAdem did not close. Close it without saving; no received file was written.'
         }
         if ($null -eq $result) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
+        if (-not $closed -and $null -ne $failure) { throw (Get-DrsNotClosedFailure $failure) }
     }
     try {
         $null = Invoke-DrsEvidenceNode @('finalize', '--commit', $commit, '--staging', $staging, '--a5-received', $a5, '--a6-received', $a6,

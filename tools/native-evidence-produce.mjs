@@ -152,11 +152,18 @@ export function parseState(text, localPaths = []) {
   return state;
 }
 
+/** Writes one output of finalize, never over an existing file. */
+export function writeOutput(output) {
+  if (output.source) copyFileSync(output.source, output.target, 1 /* COPYFILE_EXCL */);
+  else writeFileSync(output.target, output.data, { flag: 'wx' });
+}
+
 /**
  * Turn the staging folder into the received files. The checks of preflight run again first; every output is made in
- * memory before the first is written, and a failed write removes what this call wrote.
+ * memory before the first is written, and a failed write removes what this call wrote. `write` (tests only) writes one
+ * output.
  */
-export function finalize({ git, root, staging, a5, a6, commit, localPaths = [] }) {
+export function finalize({ git, root, staging, a5, a6, commit, localPaths = [], write = writeOutput }) {
   const dirs = preflight({ git, root, a5, a6, commit });
   const present = new Set(readdirSync(staging));
   const missing = STAGING_FILES.filter((name) => !present.has(name));
@@ -179,8 +186,7 @@ export function finalize({ git, root, staging, a5, a6, commit, localPaths = [] }
   const written = [];
   try {
     for (const output of outputs) {
-      if (output.source) copyFileSync(output.source, output.target, 1 /* COPYFILE_EXCL */);
-      else writeFileSync(output.target, output.data, { flag: 'wx' });
+      write(output);
       written.push(output.target);
     }
   } catch (error) {
