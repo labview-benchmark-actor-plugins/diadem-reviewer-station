@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, link, mkdir, mkdtemp, open, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
@@ -10,7 +10,7 @@ import { convertRun, readStationMarkers, RUN_FILE, STATION_MARKERS_FILE, UNREADA
 import { placeholderPng, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { readTdms, tdmsTimeToUnixNs } from '../src/tdms-reader.mjs';
 import { agentFixture, treeDigest } from './helpers/agent-fixture.mjs';
-import { RESULT_EXIT, stationMarkerStep } from '../tools/station-marker.mjs';
+import { RESULT_EXIT, resultTarget, stationMarkerStep } from '../tools/station-marker.mjs';
 
 const TOOL = fileURLToPath(new URL('../tools/station-marker.mjs', import.meta.url));
 const TOOLS = dirname(TOOL);
@@ -1222,4 +1222,31 @@ test('E3: a run without a median written interval gets the timing sheet without 
   assert.deepEqual(timing.slice(0, 3), ['T', 'drs-review/timing@1', '']);
   assert.equal(unhex(timing[3]), 'No interval histogram: the run has no median written-frame interval; it needs two written frames.'
     + '\r\nGaps: 1 unwritten packets, 0 slow written frames. Step through them with Previous gap and Next gap in the DRS Review context menu.');
+});
+
+test('T-023 P4: --result through a junction into the target of a NITraces junction and back out is refused, beside the inbox accepted (#108)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-inbox-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const profile = join(base, 'profile');
+  const store = join(profile, 'trace-store');
+  const outside = join(base, 'outside');
+  await mkdir(join(profile, 'Documents'), { recursive: true });
+  await mkdir(store, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  await symlink(store, join(profile, 'NITraces'), kind);
+  await symlink(store, join(profile, 'Documents', 'alias'), kind);
+  await symlink(outside, join(store, 'outbound'), kind);
+  const refused = await resultTarget([`--result=${join(profile, 'Documents', 'alias', 'outbound', 'result.txt')}`]);
+  assert.equal(refused.reason, 'lba-run', JSON.stringify(refused));
+  assert.match(refused.refusal, /the target of the trace inbox link/);
+  const accepted = await resultTarget([`--result=${join(profile, 'Documents', 'result.txt')}`]);
+  assert.equal(accepted.reason, undefined, JSON.stringify(accepted));
+  // C3: through an ordinary mid-path junction and back out.
+  const plain = join(base, 'plain');
+  await mkdir(plain, { recursive: true });
+  await symlink(plain, join(profile, 'Documents', 'plainalias'), kind);
+  await symlink(outside, join(plain, 'exit'), kind);
+  const control = await resultTarget([`--result=${join(profile, 'Documents', 'plainalias', 'exit', 'result.txt')}`]);
+  assert.equal(control.reason, undefined, JSON.stringify(control));
 });

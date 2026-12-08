@@ -195,6 +195,46 @@ export async function enclosingLbaRun(path) {
   return process.platform === 'win32' ? insideRedirectedInbox(path, await redirectedInbox(homedir())) : null;
 }
 
+/** `path`, its real path and the real path of every folder above it (LBA ADR-0102: every canonicalized prefix). */
+export async function canonicalCandidates(path) {
+  const candidates = new Set([path, await realpathOfExisting(path)]);
+  for (let dir = dirname(path); ; dir = dirname(dir)) {
+    candidates.add(await realpathOfExisting(dir));
+    if (dirname(dir) === dir) break;
+  }
+  return [...candidates];
+}
+
+/**
+ * The LBA folder that `path` is in, or null, by one rule for every path DRS writes: each of its canonical candidates is
+ * checked by enclosingLbaRun and against the target of every `NITraces` link or junction found on ANY candidate's
+ * ancestry (and, on Windows, `%USERPROFILE%\NITraces`), so a link found on the given path still guards the real one.
+ */
+export async function lbaZone(path) {
+  const candidates = await canonicalCandidates(path);
+  const inboxes = [];
+  for (const candidate of candidates) {
+    for (let dir = candidate; ; dir = dirname(dir)) {
+      const inbox = await redirectedInbox(dir);
+      if (inbox !== null) inboxes.push(inbox);
+      if (dirname(dir) === dir) break;
+    }
+  }
+  if (process.platform === 'win32') {
+    const inbox = await redirectedInbox(homedir());
+    if (inbox !== null) inboxes.push(inbox);
+  }
+  for (const candidate of candidates) {
+    const run = await enclosingLbaRun(candidate);
+    if (run !== null) return run;
+    for (const inbox of inboxes) {
+      const redirected = insideRedirectedInbox(candidate, inbox);
+      if (redirected !== null) return redirected;
+    }
+  }
+  return null;
+}
+
 /** What enclosingLbaRun found, for a message: the folder, what it is, and why. */
 export function describeLbaRun(run) {
   const what = run.marker !== null ? 'the LBA run folder' : isNitracesDir(run.dir) ? `the ${NITRACES_DIR} folder` : 'the folder';
@@ -214,19 +254,17 @@ export function describeLbaRun(run) {
 export async function checkStationRoot(stationRoot, runDir) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
   const absolute = resolve(stationRoot);
-  const targets = [absolute, await realpathOfExisting(absolute)];
-  // Every canonical prefix too, so a junction that leads into a run and a second one that leads back out is caught
-  // (LBA ADR-0102): the final real path never names the run folder.
-  for (let dir = dirname(absolute); ; dir = dirname(dir)) {
-    targets.push(await realpathOfExisting(dir));
-    if (dirname(dir) === dir) break;
-  }
+  // Every canonical candidate (lbaZone), so a junction that leads into a run or an inbox target and a second one that
+  // leads back out is caught (LBA ADR-0102).
+  const targets = await canonicalCandidates(absolute);
+  const zonePaths = [absolute];
   let runPaths = [];
   if (runDir !== undefined) {
     const runAbsolute = resolve(runDir);
     runPaths = [runAbsolute, await realpathOfExisting(runAbsolute)];
     const stationRunDir = join(absolute, basename(runAbsolute));
     targets.push(stationRunDir, await realpathOfExisting(stationRunDir));
+    zonePaths.push(stationRunDir);
   }
   for (const path of new Set(targets)) {
     if (insideCapturesRun(path)) {
@@ -235,7 +273,9 @@ export async function checkStationRoot(stationRoot, runDir) {
     if (runPaths.some((run) => isWithin(path, run))) {
       refuse('root-in-run', `the station root ${stationRoot} puts the run inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
     }
-    const run = await enclosingLbaRun(path);
+  }
+  for (const path of zonePaths) {
+    const run = await lbaZone(path);
     if (run !== null) {
       refuse('root-in-run', `the station root ${stationRoot} puts the run inside ${describeLbaRun(run)}; the converter never writes inside a run (DRS-REQ-014)`);
     }

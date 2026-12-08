@@ -40,7 +40,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { validInstant } from '../src/agent-contract.mjs';
 import {
-  addStationMarker, ConvertRefusal, convertRun, describeLbaRun, enclosingLbaRun, insideCapturesRun, isWithin, realpathOfExisting, removeStationMarker,
+  addStationMarker, ConvertRefusal, convertRun, canonicalCandidates, describeLbaRun, insideCapturesRun, lbaZone, isWithin, realpathOfExisting, removeStationMarker,
 } from '../src/convert.mjs';
 import { parseUtcOffset } from '../src/text-exports.mjs';
 
@@ -173,11 +173,12 @@ export async function resultTarget(args) {
   const path = join(folder, basename(given));
   if (runFolder !== null && isWithin(path, await realpathOfExisting(runFolder))) return inRun;
   // Any other run is LBA's too: found as checkStationRoot finds one, failing closed on a folder it cannot read.
-  for (const candidate of new Set([given, path])) {
+  for (const candidate of new Set([given, path, ...(await canonicalCandidates(dirname(given)))])) {
     if (insideCapturesRun(candidate)) return refuse('lba-run', `Give --result outside any LBA run folder (${candidate} is in a captures\\run-* folder)`);
   }
-  for (const dir of new Set([dirname(given), folder])) {
-    const run = await enclosingLbaRun(dir);
+  // The rule of checkStationRoot (lbaZone): every canonical prefix, and every inbox link found on any of them.
+  for (const dir of [dirname(given)]) {
+    const run = await lbaZone(dir);
     if (run !== null) {
       const why = run.marker !== null ? `${run.dir} holds ${run.marker}` : describeLbaRun(run);
       return refuse('lba-run', `Give --result outside any LBA run folder (${why})`);

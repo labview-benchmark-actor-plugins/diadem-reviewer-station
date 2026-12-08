@@ -526,6 +526,14 @@ test('T-014.5: a NITraces inbox that is a junction excludes its target, also thr
   const alias = join(profile, 'Documents', 'store-alias');
   mustLink(store, alias);
   await refusedRoot(join(alias, 'station'), run, why, 'the inbox target through another junction');
+  // The inbox link is on the given ancestry only; the real path Q\store\station never walks the profile.
+  const q = join(base, 'Q', 'store');
+  mkdirSync(q, { recursive: true });
+  const p = join(base, 'P');
+  if (mustLink(q, join(p, 'NITraces')) && mustLink(q, join(p, 'Documents', 'alias'))) {
+    await refusedRoot(join(p, 'Documents', 'alias', 'station'), run, `the target of the trace inbox link ${join(p, 'NITraces')}`, 'an inbox target reached from beside the inbox');
+    assert.equal(await checkStationRoot(join(p, 'Documents', 'drs-station'), run), join(p, 'Documents', 'drs-station'), 'beside a junction inbox is accepted');
+  }
 
   const later = join(base, 'Users', 'later');
   mkdirSync(later, { recursive: true });
