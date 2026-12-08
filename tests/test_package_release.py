@@ -218,6 +218,11 @@ class PackageReleaseTest(unittest.TestCase):
     def test_every_file_a_packaged_script_references_is_packaged(self) -> None:
         """The package is closed: what a packaged .mjs imports, a .ps1 dot-sources or starts, a .vbs loads (#93)."""
         refs, stubs = packaged_references()
+        packaged = set(FILES)
+        folders = {posixpath.dirname(name) for name in packaged}
+        missing = sorted(f"{source} -> {target}" for source, target in refs
+                         if target not in packaged and target not in folders)
+        self.assertEqual(missing, [], "packaged files reference files that are not in FILES")
         # The scan still sees each kind of reference, so a changed spelling cannot empty it.
         self.assertLessEqual({
             ("tools/drs-entry.mjs", "src/trace-check.mjs"), ("tools/drs-entry.mjs", "diadem-support.json"),
@@ -228,11 +233,6 @@ class PackageReleaseTest(unittest.TestCase):
             ("diadem/review.vbs", "tools/station-marker.mjs"),
         }, refs)
         self.assertEqual(stubs, STUB_REFERENCES)
-        packaged = set(FILES)
-        folders = {posixpath.dirname(name) for name in packaged}
-        missing = sorted(f"{source} -> {target}" for source, target in refs
-                         if target not in packaged and target not in folders)
-        self.assertEqual(missing, [], "packaged files reference files that are not in FILES")
         self.assertEqual(TOOL_ONLY & packaged, set())
         self.assertEqual({target for _, target in refs} & TOOL_ONLY, set())
 
