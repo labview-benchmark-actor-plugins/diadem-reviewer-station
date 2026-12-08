@@ -544,6 +544,13 @@ test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-RE
   await mkdir(account, { recursive: true });
   await symlink(join(parent, 'D', 'trace-store'), join(account, 'NITraces'), 'junction');
   const inAccountTarget = await stationRun(join(parent, 'D', 'trace-store', 'station'));
+  const literalTarget = join(parent, '%USERNAME%', 'trace-store');
+  await mkdir(literalTarget, { recursive: true });
+  const literalAccount = join(parent, 'Users', 'literal-target');
+  await mkdir(literalAccount, { recursive: true });
+  await symlink(literalTarget, join(literalAccount, 'NITraces'), 'junction');
+  const inLiteralTarget = await stationRun(join(literalTarget, 'station'));
+  await mkdir(join(parent, 'expanded', 'trace-store'), { recursive: true });
 
   const places = [
     [beside, null],
@@ -573,6 +580,13 @@ test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-RE
   }
   assert.deepEqual(await readdir(join(profile, 'NITraces')), ['station']);
   assert.deepEqual(await readdir(join(redirected, 'trace-store')), ['station']);
+
+  const literalResult = runScript([...load, ['REVIEW', hex(inLiteralTarget)], ['X', 'cursor']],
+    { ...process.env, USERPROFILE: literalAccount, USERNAME: 'expanded' })[0];
+  assert.equal(literalResult.status, 'error');
+  assert.match(literalResult.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
+  assert.deepEqual(await readdir(join(literalTarget, 'station', runName)), [],
+    'a %USERNAME% path is passed literally to the inbox-link check; no report folder is created');
 });
 
 test('P7: a clip has at most 200 pages, and one of more is refused before any page is made', {

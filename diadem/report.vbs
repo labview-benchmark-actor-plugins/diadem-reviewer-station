@@ -32,9 +32,10 @@ Const DrsReportMinFont = 1
 Const DrsReportCaptureMarkers = "capture.json|ring.json|frames.jsonl|resources.jsonl|gpu.jsonl|gpu.json"
 Const DrsReportNitraces = "NITraces"
 Const DrsReportRunDirectory = "^run-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-' node -e: exit 3 when argv[2] (its nearest existing folder resolved) is the canonical target of the link argv[1], or
-' inside it; a dangling link counts by where it would lead. Lower case, as Windows paths compare.
-Const DrsReportInsideLink = "const f=require('fs'),p=require('path');const c=(h)=>{let t='';for(;;){try{return p.join(f.realpathSync.native(h),t)}catch(e){const d=p.dirname(h);if(d===h)return p.join(h,t);t=p.join(p.basename(h),t);h=d}}};const j=process.argv[1],x=process.argv[2];let g;try{g=f.realpathSync.native(j)}catch(e){g=c(p.resolve(p.dirname(j),f.readlinkSync(j)))}const r=p.relative(g.toLowerCase(),c(p.resolve(x)).toLowerCase());process.exit(r===''||(r!=='..'&&!r.startsWith('..'+p.sep)&&!p.isAbsolute(r))?3:0)"
+' node -e: paths are UTF-16 hex arguments because WScript.Shell.Run expands %VAR% inside quoted arguments. Exit 3 when
+' argv[2] (its nearest existing folder resolved) is the canonical target of the link argv[1], or inside it; a dangling
+' link counts by where it would lead. Lower case, as Windows paths compare.
+Const DrsReportInsideLink = "const f=require('fs'),p=require('path'),u=s=>{let r='';for(let i=0;i<s.length;i+=4)r+=String.fromCharCode(parseInt(s.slice(i,i+4),16));return r};const c=(h)=>{let t='';for(;;){try{return p.join(f.realpathSync.native(h),t)}catch(e){const d=p.dirname(h);if(d===h)return p.join(h,t);t=p.join(p.basename(h),t);h=d}}};const j=u(process.argv[1]),x=u(process.argv[2]);let g;try{g=f.realpathSync.native(j)}catch(e){g=c(p.resolve(p.dirname(j),f.readlinkSync(j)))}const r=p.relative(g.toLowerCase(),c(p.resolve(x)).toLowerCase());process.exit(r===''||(r!=='..'&&!r.startsWith('..'+p.sep)&&!p.isAbsolute(r))?3:0)"
 Const DrsReportSheet = "DRS Report"
 
 Sub DrsReportRefuse(code, message)
@@ -393,7 +394,7 @@ Sub DrsReportCheckInboxLink(fso, path, inbox)
   If (fso.GetFolder(inbox).Attributes And 1024) = 0 Then Exit Sub
   cause = Empty
   On Error Resume Next
-  code = DrsRunNode("""node"" -e """ & DrsReportInsideLink & """ " & DrsArg(inbox) & " " & DrsArg(path))
+  code = DrsRunNode("""node"" -e """ & DrsReportInsideLink & """ " & DrsHex(inbox) & " " & DrsHex(path))
   If Err.Number <> 0 Then cause = "Node.js could not be started: " & DrsClause(Err.Description)
   On Error GoTo 0
   Err.Clear
