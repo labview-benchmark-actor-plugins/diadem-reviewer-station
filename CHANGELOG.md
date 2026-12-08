@@ -112,6 +112,9 @@ All notable changes to this repository are recorded here. The format follows
 - A review opened again forgets every step's state. Before, a step's move cut short, such as by a script stopped
   inside the cursor callback, left the review treating every later manual cursor move as a step's, so a step's note
   never cleared.
+- Concurrent first opens of the E7 agent no longer refuse with `busy`: a waiter for the station salt's lock reads the
+  complete 32-byte salt without the lock instead of waiting its turn behind every other opener, so eight concurrent
+  first opens share one salt within the 2-second lock wait (#70).
 
 ## [0.1.0] - 2026-12-06
 
@@ -262,9 +265,6 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Fixed
 
-- Concurrent first opens of the E7 agent no longer refuse with `busy`: a waiter for the station salt's lock reads the
-  complete 32-byte salt without the lock instead of waiting its turn behind every other opener, so eight concurrent
-  first opens share one salt within the 2-second lock wait (#70).
 - The wiki workflow runs one at a time per ref, in push order, and `wiki-publish` publishes only when its commit
   is still `develop`'s head, so neither an older push nor a re-run of an older run can leave the wiki behind `develop`
   (#6).
