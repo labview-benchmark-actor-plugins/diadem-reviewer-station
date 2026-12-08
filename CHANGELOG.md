@@ -8,6 +8,15 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- The A5/A6 received-file producer (DRS-REQ-025, ADR-0022 decision 6, #49): `tools/native-evidence-produce.ps1
+  -RunFolder <run> -StationRoot <root> -A5Received <dir> -A6Received <dir>` opens the run through
+  `tools/open-review.ps1`, runs the new `diadem/evidence.vbs` at two fixed cursor positions (`open`: the run's first
+  timed sample; `mid`: the ⌈W/2⌉-th written frame) and closes DIAdem without saving. It writes
+  `diadem-open.received.json` and `diadem-mid.received.json` (canonical JSON of the VIEW, Data Portal, E1 and E5
+  state, without paths, times or ids) and `view.received.png` and `report-e5.received.png` (REPORT
+  `Sheet.ExportToImage` at 1684 x 1191 pixels). `tools/native-evidence-produce.mjs` refuses, writing nothing, a
+  dirty checkout, a received directory inside a git working tree or already holding received files, and a broken
+  output name, as `tools/native-evidence.mjs` does. The test plan's laptop step names the command and positions.
 - The E7 agent's DIAdem driver (FC-LAYOUT slice C, DRS-REQ-023, #55): `drs-agent --driver=diadem` and
   `drs-agent --mcp --driver=diadem` drive the open DRS Review on the licensed DIAdem 2026 (the stub stays the
   default). `open` (with P6, at an instant or a marker), `cursor.set`, `cursor.step` (frame, marker, DETT event,
