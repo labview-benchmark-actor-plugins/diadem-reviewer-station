@@ -188,6 +188,19 @@ entry never clears existing data. When no DIAdem is open, it starts one, shows i
 window and clears only the data that DIAdem loaded at startup, such as its example
 data. It does not start LabVIEW or record the screen.
 
+To compare two finished runs (E4, [ADR-0019](docs/architecture/adr/ADR-0019-frame-correlator-in-diadem.md)
+decision 7), add the second run:
+
+```powershell
+.\tools\open-review.ps1 -RunFolder '<run A>' -StationRoot '<station root>' -CompareRunFolder '<run B>'
+```
+
+Both runs are converted, and run B's frame picture and text show beside run A's. The runs are aligned on their first
+DETT run-close event (type 26), or on the n-th with `-AnchorRunClose <n>`, or on a capture or station marker with
+`-AnchorMarker '<id or label>'`. At each cursor each run shows its frame at or before the aligned instant, or says it
+is before its first or after its last frame. A run without the anchor is refused with exit code 4 before DIAdem is
+contacted.
+
 For the T-015 operator trial, a run already converted with the converter opens through
 the developer route of the same script. Convert a finished, operator-approved capture
 to a station root outside the capture. From the repository in PowerShell:

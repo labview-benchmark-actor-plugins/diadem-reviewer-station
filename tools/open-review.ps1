@@ -13,12 +13,18 @@
 # On success it exits 0 and writes exactly one line to stdout, "DRS Review opened", after DIAdem reports the
 # layout built. On failure it writes nothing to stdout and one line "<cause>. <fix hint>" to stderr, and exits:
 #
+# E4 (ADR-0009, decision 2): -CompareRunFolder <second finished LBA run folder> also converts that run under the same
+# station root and opens it beside the first, aligned on an anchor both runs hold: the n-th DETT run-close event
+# (-AnchorRunClose n, 1 by default) or a marker (-AnchorMarker <id or label>). A run without the anchor is refused with
+# code 4 before DIAdem is contacted.
+#
 #   0  Opened.
 #   1  Station installation or unexpected error: Node.js 24 or later not on PATH, a station file missing (such as
 #      diadem/launch.vbs, diadem/review.vbs or tools/diadem-registration.ps1), an invalid diadem-support.json.
 #   2  Bad arguments, including a run folder that is not on a local drive (UNC or device path).
 #   3  Station root refused: equal to or inside an LBA run folder, or not a folder. Nothing was written.
-#   4  Failed conversion: the run folder is not a convertible finished LBA run. DIAdem was not contacted.
+#   4  Failed conversion: the run folder is not a convertible finished LBA run, or (E4) a run lacks the anchor.
+#      DIAdem was not contacted.
 #   5  No supported 64-bit DIAdem: none registered, or a release diadem-support.json does not list for 64-bit.
 #   6  DIAdem automation not registered: unreadable registration metadata, no DIAdem.ToCommand class, or a
 #      32-bit PowerShell host.
@@ -42,13 +48,18 @@ try {
 }
 
 Invoke-DrsEntry -Success 'DRS Review opened' -Body {
-    $usage = 'Use: open-review.ps1 -RunFolder <finished LBA run folder> -StationRoot <station root>.'
+    $usage = 'Use: open-review.ps1 -RunFolder <finished LBA run folder> -StationRoot <station root> [-CompareRunFolder <second run folder> [-AnchorRunClose <n> | -AnchorMarker <id or label>]].'
     $options = Read-DrsArguments $arguments @{
         RunFolder = 'Value'; StationRoot = 'Value'; Tdms = 'Value'; UseOpenDIAdem = 'Switch'
+        CompareRunFolder = 'Value'; AnchorRunClose = 'Value'; AnchorMarker = 'Value'
     } $usage
     $developer = $options.ContainsKey('Tdms') -or $options.ContainsKey('UseOpenDIAdem')
-    if ($developer -and ($options.ContainsKey('RunFolder') -or $options.ContainsKey('StationRoot'))) {
-        Stop-DrsEntry $DrsExit.Arguments "-Tdms and -UseOpenDIAdem cannot be combined with -RunFolder or -StationRoot. $usage"
+    $comparing = $options.ContainsKey('CompareRunFolder')
+    if ($developer -and ($options.ContainsKey('RunFolder') -or $options.ContainsKey('StationRoot') -or $comparing)) {
+        Stop-DrsEntry $DrsExit.Arguments "-Tdms and -UseOpenDIAdem cannot be combined with -RunFolder, -StationRoot or -CompareRunFolder. $usage"
+    }
+    if (-not $comparing -and ($options.ContainsKey('AnchorRunClose') -or $options.ContainsKey('AnchorMarker'))) {
+        Stop-DrsEntry $DrsExit.Arguments "-AnchorRunClose and -AnchorMarker choose the anchor of -CompareRunFolder. $usage"
     }
     if ($developer) {
         $tdms = [string] $options['Tdms']
@@ -73,6 +84,19 @@ Invoke-DrsEntry -Success 'DRS Review opened' -Body {
     # An incomplete station is refused before the run is converted.
     $null = Get-DrsLaunchScript
     Assert-Drs64BitHost
+    if ($comparing) {
+        $request = @{ action = 'compare'; runFolder = $runFolder; stationRoot = $stationRoot; compareRunFolder = [string] $options['CompareRunFolder'] }
+        if ($options.ContainsKey('AnchorRunClose')) { $request.anchorRunClose = [string] $options['AnchorRunClose'] }
+        if ($options.ContainsKey('AnchorMarker')) { $request.anchorMarker = [string] $options['AnchorMarker'] }
+        $converted = Invoke-DrsNode $request
+        $compare = @{
+            Tdms = [string] $converted.compareTdms; Anchor = [string] $converted.anchor
+            AnchorA = [double]::Parse([string] $converted.anchorA, [Globalization.CultureInfo]::InvariantCulture)
+            AnchorB = [double]::Parse([string] $converted.anchorB, [Globalization.CultureInfo]::InvariantCulture)
+        }
+        Invoke-DrsLiveReview -Tdms ([string] $converted.tdms) -AllowOpenDIAdem $true -Compare $compare
+        return
+    }
     $converted = Invoke-DrsNode @{ action = 'review'; runFolder = $runFolder; stationRoot = $stationRoot }
     Invoke-DrsLiveReview -Tdms ([string] $converted.tdms) -AllowOpenDIAdem $true
 }
