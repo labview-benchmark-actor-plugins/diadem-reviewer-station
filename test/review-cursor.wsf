@@ -61,6 +61,91 @@ If times.ReadCount > 20 Or shownRows.ReadCount <> 1 Then
 End If
 WScript.Echo "T-015: 100,000-packet gap uses " & times.ReadCount & " time reads and " & shownRows.ReadCount & " indexed read (no DIAdem)."
 
+' P1 (#91): the caption names each curve with no value at the cursor, in E5's words; Foo is not a charted curve.
+Class TGroup
+  Public Name, Channels
+End Class
+
+Class TItems
+  Private items
+  Private Sub Class_Initialize()
+    Set items = CreateObject("Scripting.Dictionary")
+  End Sub
+  Public Property Get Count()
+    Count = items.Count
+  End Property
+  Public Function Exists(name)
+    Exists = items.Exists(name)
+  End Function
+  Public Default Function Item(nameOrIndex)
+    If VarType(nameOrIndex) = vbString Then Set Item = items(nameOrIndex) Else Set Item = items.Items()(nameOrIndex - 1)
+  End Function
+  Public Sub Put(name, entry)
+    Set items(name) = entry
+  End Sub
+End Class
+
+Class TCurve
+  Public Name
+  Private entries
+  Public Sub Fill(items)
+    entries = items
+  End Sub
+  Public Property Get Size()
+    Size = UBound(entries) + 1
+  End Property
+  Public Property Get Values(row)
+    Values = entries(row - 1)
+  End Property
+End Class
+
+Class TCurveRoot
+  Public ChannelGroups
+End Class
+
+Class TCurveData
+  Public Root
+End Class
+
+Dim Data
+Sub AddCurveGroup(groupName, columns)
+  Dim group, column, curve
+  Set group = New TGroup
+  group.Name = groupName
+  Set group.Channels = New TItems
+  For Each column In columns
+    Set curve = New TCurve
+    curve.Name = column(0)
+    Call curve.Fill(column(1))
+    Call group.Channels.Put(curve.Name, curve)
+  Next
+  Call Data.Root.ChannelGroups.Put(groupName, group)
+End Sub
+
+Sub CheckMissing(x, expected)
+  Dim got
+  got = DrsMissingCurvesText(x)
+  If got <> expected Then Err.Raise 1515, "T-015", "P1 at " & x & ": expected '" & expected & "'; got '" & got & "'"
+End Sub
+
+Set Data = New TCurveData
+Set Data.Root = New TCurveRoot
+Set Data.Root.ChannelGroups = New TItems
+Call AddCurveGroup("Resources", Array(Array("Time_s", Array(1, 2, 3)), Array("CpuPct", Array(10, Null, 30)), _
+  Array("RamMb", Array(100, 200, 300)), Array("Foo", Array(Null, Null, Null))))
+Call AddCurveGroup("Gpu", Array(Array("Time_s", Array(2, 4)), Array("Gpu0UtilPct", Array(5, Null))))
+Call CheckMissing(0.5, vbCrLf & "Not sampled at this cursor: Resources/CpuPct (before the first sample); " & _
+  "Resources/RamMb (before the first sample); Gpu/Gpu0UtilPct (before the first sample)")
+Call CheckMissing(1.5, vbCrLf & "Not sampled at this cursor: Gpu/Gpu0UtilPct (before the first sample)")
+Call CheckMissing(2, vbCrLf & "Not sampled at this cursor: Resources/CpuPct (no value at 2 s)")
+Call CheckMissing(2.5, vbCrLf & "Not sampled at this cursor: Resources/CpuPct (no value at 2 s)")
+Call CheckMissing(3, "")
+Call CheckMissing(4, vbCrLf & "Not sampled at this cursor: Resources/CpuPct (after the last sample at 3 s); " & _
+  "Resources/RamMb (after the last sample at 3 s); Gpu/Gpu0UtilPct (no value at 4 s)")
+Set Data.Root.ChannelGroups = New TItems
+Call CheckMissing(4, "")
+WScript.Echo "T-015: the caption names each curve not sampled at 7 cursors, in E5's words (no DIAdem)."
+
 If WScript.Arguments.Named.Exists("stdin") Then
   Dim fields, input, n, packetTimes(), packetShown()
   Set input = WScript.StdIn

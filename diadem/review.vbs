@@ -699,6 +699,7 @@ Sub DrsCursorChanged(cursor)
            ", " & Round((times.Values(written) - x) * 1000, 3) & " ms from cursor"
   End If
   info = info & DrsTraceText(cols, times, row)
+  info = info & DrsMissingCurvesText(x)
   If Not IsEmpty(DrsReviewNoteX) Then info = info & vbCrLf & DrsReviewNote
   If picture.FileName <> image Then picture.FileName = image
   caption.Text = info
@@ -781,6 +782,51 @@ End Function
 Function DrsRootText(name)
   DrsRootText = ""
   If Data.Root.Properties.Exists(name) Then DrsRootText = "" & Data.Root.Properties(name).Value
+End Function
+
+' The curves of a group that P1 charts and E5 lists (CURVE_CHANNELS in src/uniform.mjs).
+Function DrsCurvePattern(groupName)
+  If groupName = "Resources" Then DrsCurvePattern = "^(CpuPct|RamMb|DiskPct|Disk\d+(Write|Read)MBs)$" Else DrsCurvePattern = "^Gpu\d+"
+End Function
+
+' A curve's value at x, where at counts its group's samples at or before x (DrsUpperBound): the value, or Empty with
+' why it has none there. run.tdms keeps a value a GPU did not report as no value, so both are "not sampled".
+Function DrsCurveAt(times, at, channel, x, ByRef why)
+  Dim value
+  DrsCurveAt = Empty
+  why = ""
+  If at = 0 Then
+    why = "before the first sample"
+  ElseIf x > times.Values(times.Size) Then
+    why = "after the last sample at " & times.Values(times.Size) & " s"
+  Else
+    value = channel.Values(at)
+    If DrsIsValue(value) Then DrsCurveAt = value Else why = "no value at " & times.Values(at) & " s"
+  End If
+End Function
+
+' P1: each curve with no value at x and why, as the E5 page (diadem/report.vbs) says it; "" when every curve has one.
+Function DrsMissingCurvesText(x)
+  Dim groupName, pattern, group, times, at, i, channel, why, value, text
+  text = ""
+  Set pattern = New RegExp
+  For Each groupName In Array("Resources", "Gpu")
+    If Data.Root.ChannelGroups.Exists(groupName) Then
+      pattern.Pattern = DrsCurvePattern(groupName)
+      Set group = Data.Root.ChannelGroups(groupName)
+      Set times = group.Channels("Time_s")
+      at = DrsUpperBound(times, x, True)
+      For i = 1 To group.Channels.Count
+        Set channel = group.Channels(i)
+        If pattern.Test(channel.Name) Then
+          value = DrsCurveAt(times, at, channel, x, why)
+          If Len(why) > 0 Then text = text & "; " & groupName & "/" & channel.Name & " (" & why & ")"
+        End If
+      Next
+    End If
+  Next
+  If Len(text) > 0 Then text = vbCrLf & "Not sampled at this cursor: " & Mid(text, 3)
+  DrsMissingCurvesText = text
 End Function
 
 ' The number of rows before x, or at or before it with includeEqual, in a sorted Time_s channel.
