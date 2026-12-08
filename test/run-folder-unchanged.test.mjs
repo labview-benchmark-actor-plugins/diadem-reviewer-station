@@ -10,7 +10,9 @@ import { open as openAsync, rename as renameAsync, rm as rmAsync } from 'node:fs
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource } from '../src/convert.mjs';
+import {
+  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource, realpathOfExisting,
+} from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -540,6 +542,36 @@ test('T-014.5: a NITraces inbox that is a junction excludes its target, also thr
   if (mustLink(join(later, 'trace-store'), join(later, 'NITraces'))) {
     await refusedRoot(join(later, 'trace-store', 'station'), run, `the trace inbox link ${join(later, 'NITraces')}`, 'a dangling inbox junction');
   }
+});
+
+test('T-014.5: a two-hop dangling NITraces junction is refused before creating its target (#108)', async (t) => {
+  const base = tempTree(t, 'dangling-inbox-chain');
+  const run = await writeSyntheticRun(base);
+  const profile = join(base, 'Users', 'operator');
+  const inbox = join(profile, 'NITraces');
+  const alias = join(profile, 'trace-alias');
+  const target = join(profile, 'trace-store');
+  const stationRoot = join(target, 'station');
+  mkdirSync(profile, { recursive: true });
+
+  if (!mustLink(target, alias) || !mustLink(alias, inbox)) return;
+  assert.equal(existsSync(target), false);
+  await assert.rejects(convertRun({ runDir: run.runDir, stationRoot }), (error) => {
+    assert.ok(error instanceof ConvertRefusal, String(error));
+    assert.equal(error.code, 'root-in-run');
+    assert.ok(error.message.includes(inbox), error.message);
+    return true;
+  });
+  assert.equal(existsSync(target), false, 'the dangling inbox target was not created');
+  assert.equal(existsSync(stationRoot), false, 'the station root was not created');
+});
+
+test('T-014.5: a dangling NITraces link cycle fails closed (#108)', async (t) => {
+  const base = tempTree(t, 'cyclic-inbox');
+  const first = join(base, 'first');
+  const second = join(base, 'second');
+  if (!mustLink(second, first) || !mustLink(first, second)) return;
+  await assert.rejects(realpathOfExisting(first), (error) => error.code === 'ELOOP');
 });
 
 test('T-014.5: on Windows, the capture account inbox %USERPROFILE%\\NITraces excludes its target outside the profile (#108)', {

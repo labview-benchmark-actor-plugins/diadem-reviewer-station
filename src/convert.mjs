@@ -98,15 +98,39 @@ export function injectedVisaSource(calls, file = 'injected') {
 }
 
 export async function realpathOfExisting(path) {
-  let head = path;
+  let head = resolve(path);
   const tail = [];
+  const links = new Set();
   for (;;) {
     try {
       return join(await realpath(head), ...tail);
     } catch (error) {
       if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      let info;
+      try {
+        info = await lstat(head);
+      } catch (statError) {
+        if (statError.code !== 'ENOENT' && statError.code !== 'ENOTDIR') throw statError;
+        const parent = dirname(head);
+        if (parent === head) throw error;
+        tail.unshift(basename(head));
+        head = parent;
+        continue;
+      }
+      if (info.isSymbolicLink()) {
+        const key = process.platform === 'win32' ? head.toLowerCase() : head;
+        if (links.has(key)) {
+          const cycle = new Error(`symbolic link cycle at ${head}`);
+          cycle.code = 'ELOOP';
+          throw cycle;
+        }
+        links.add(key);
+        const target = await readlink(head);
+        head = isAbsolute(target) ? resolve(target) : resolve(dirname(head), target);
+        continue;
+      }
       const parent = dirname(head);
-      if (parent === head) return path;
+      if (parent === head) throw error;
       tail.unshift(basename(head));
       head = parent;
     }
@@ -159,7 +183,7 @@ async function redirectedInbox(dir) {
       return { entry, target: await realpath(entry) };
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      // A dangling link: where it would lead once its target is made.
+      // Resolve the full dangling-link chain, including links inside its target.
       return { entry, target: await realpathOfExisting(resolve(dir, await readlink(entry))) };
     }
   } catch (error) {
