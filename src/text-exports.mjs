@@ -170,6 +170,11 @@ function parseDettRow(line, where) {
 
 const TIMESTAMP = /^(\d{1,29})(?:\.(\d{1,28}))?$/;
 
+/** A first row within 1 µs of midnight could be the zero origin of a relative DETT export. */
+export function dettFirstAtMidnight(rows) {
+  return rows.length > 0 && abs(wrapHalfDay(rows[0].timeOfDayNs)) <= JOIN_TOLERANCE_NS;
+}
+
 /** An event's UTC time of day in ns: from its exact TimeStamp text (seconds since 1904-01-01 UTC), else from epochUs. */
 function eventUtcTimeOfDay(event, detFile, k) {
   const m = typeof event?.timeStamp === 'string' ? TIMESTAMP.exec(event.timeStamp) : null;
@@ -254,7 +259,7 @@ export function joinDettText(trace, { rows, pending, rowCount }, { detFile, txtF
     return { ...e, vi: row.vi, event: row.event, details: row.details, ...(row.cpuId === null ? {} : { cpuId: row.cpuId }) };
   });
   // A relative export starts at 00:00:00, so a first row there could be one that the 1 µs check passes (ADR-0005).
-  const firstAtMidnight = n > 0 && abs(wrapHalfDay(rows[0].timeOfDayNs)) <= JOIN_TOLERANCE_NS;
+  const firstAtMidnight = dettFirstAtMidnight(rows);
   return { events: joined, offsetMinutes, firstAtMidnight };
 }
 

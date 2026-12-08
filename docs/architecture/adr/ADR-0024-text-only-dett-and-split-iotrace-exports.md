@@ -37,6 +37,13 @@ files' modification times are not evidence of the capture-time offset.
    fields such as VI, event, details, thread and CPU are kept when present;
    unavailable numeric fields use the review's unknown sentinel. Malformed
    rows, excess records, missing offset and ambiguous spans are refused.
+   A first row within 1 µs of midnight is also refused with
+   `dett-text-relative-ambiguous`: it could be the zero origin of a relative
+   export, even when its dated rows overlap a near-midnight capture. Numeric
+   capture or explicit offsets establish a time zone, not an absolute origin;
+   they cannot waive this text-only refusal. Supply the matching `.det` and
+   absolute-time `.txt` pair, or record/export again with an unambiguous
+   absolute start time. Existing paired-DETT validation is unchanged.
 3. **NI I/O Trace XML split set.** One XML file is unchanged. Multiple XML
    files are accepted only as one unsuffixed base followed by contiguous
    six-digit parts, `<base>.000001.xml`, `<base>.000002.xml`, and so on. Each

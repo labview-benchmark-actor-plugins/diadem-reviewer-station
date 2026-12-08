@@ -144,3 +144,7 @@ records the capture-time offset.
 3. Older captures without these fields retain decision 1's DETT-pair offset
    and decision 2's explicit `--utc-offset` fallback. DRS never uses the
    converter's current time zone.
+4. A text-only DETT export starting within 1 µs of midnight remains ambiguous
+   between absolute and relative time, even with numeric capture or explicit
+   offsets. Both conversion and checking refuse it with
+   `dett-text-relative-ambiguous`; the existing paired-DETT rules are unchanged.

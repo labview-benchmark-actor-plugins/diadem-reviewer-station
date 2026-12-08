@@ -67,7 +67,10 @@ later, as CI runs.
     ([ADR-0014](docs/architecture/adr/ADR-0014-trace-recording-convention.md)): at most one `.det`, `.txt`,
     `.nitrace` and `.csv`, and one XML base plus contiguous six-digit parts (`trace.000001.xml`, ...).
     DETT `.det` and `.txt` are joined row by row; a `.txt` alone is read in the default seven-column,
-    absolute-time format. XML documents are parsed separately in numeric part order, keeping repeated boundary
+    absolute-time format. A text-only first row within 1 µs of midnight is refused as possibly relative:
+    neither capture nor explicit UTC offsets prove an absolute time origin. Supply a matching `.det`/`.txt`
+    pair, or record/export again with an unambiguous absolute start time.
+    XML documents are parsed separately in numeric part order, keeping repeated boundary
     calls; a missing base, gap or competing family is refused. CSV is fallback only with no XML set;
     `.nitrace` is not parsed.
   - `--utc-offset <+hh:mm>`, from `-12:00` to `+14:00`, gives the run's UTC offset when `NITraces` has no DETT

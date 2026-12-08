@@ -31,7 +31,7 @@ import { correlate } from './correlate.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
 import { MIB, UNIFORM_DEFAULT_MAX_MIB, UniformLimitError, uniformGrid, uniformGroup } from './uniform.mjs';
-import { AMBIGUOUS_UTC_OFFSET_MINUTES, checkUtcOffset, dateTimesOfDay, formatUtcOffset, ioTraceExportSource, joinDettText, readDettText } from './text-exports.mjs';
+import { AMBIGUOUS_UTC_OFFSET_MINUTES, checkUtcOffset, dateTimesOfDay, dettFirstAtMidnight, formatUtcOffset, ioTraceExportSource, joinDettText, readDettText } from './text-exports.mjs';
 
 export { ConvertRefusal };
 
@@ -756,6 +756,14 @@ export async function inspectTraces({
   }
   if (textOnlyRows !== null) {
     progress.stage = 'dett-txt';
+    if (dettFirstAtMidnight(textOnlyRows)) {
+      refuse(
+        'dett-text-relative-ambiguous',
+        `the first row of the text-only DETT export ${txtFile} is within 1 µs of 00:00:00, as an export in relative time is; ` +
+          'a capture or explicit UTC offset does not establish an absolute time origin: supply the matching .det and absolute-time .txt pair, ' +
+          'or record and export again with an unambiguous absolute start time (ADR-0005, ADR-0024)',
+      );
+    }
     if (offset.source === 'none') {
       refuse('no-utc-offset', `${txtFile} holds local times of day and the run has no UTC offset (the capture UTC offset is missing): record capture.json meta.utcOffsetMinutes or pass --utc-offset <+hh:mm> (ADR-0005)`);
     }

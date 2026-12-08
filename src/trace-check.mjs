@@ -58,6 +58,7 @@ function refusalFinding(stage, error, { pairOffset, captureUtcOffset }) {
     },
     'dett-txt': {
       'no-utc-offset': ['The DETT text export holds local times of day and the run has no capture UTC offset', 'Use LBA 3.1.0 or later to record meta.utcOffsetMinutes in capture.json, or convert with --utc-offset.'],
+      'dett-text-relative-ambiguous': ['The text-only DETT export starts within 1 µs of midnight and could use relative time, which a UTC offset cannot disambiguate', 'Supply the matching .det and absolute-time .txt pair, or record and export again with an unambiguous absolute start time.'],
       'relative-time': ['The DETT .txt export has relative times, not absolute times of day', DETT_ABSOLUTE_FIX],
       'dett-pair': ['The DETT .txt export does not match its .det event by event', 'In DETT, open the trace saved as the .det and use File » Export (Ctrl+E) to write its .txt again into the same NITraces folder, with the default columns and an absolute time of day.'],
       'utc-offset-changes': ['The UTC offset of the DETT .txt export changes between events, as across a change of daylight saving time', 'Record DETT again on a stretch with one UTC offset, then save its .det and .txt into NITraces.'],

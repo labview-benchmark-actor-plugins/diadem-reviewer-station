@@ -283,6 +283,62 @@ test('T-029: text-only DETT reports the first bad row and enforces row and datin
   assert.deepEqual([checked.findings[0].id, checked.findings[0].reason], ['dett-txt', 'time-span']);
 });
 
+test('T-029: text-only midnight-origin ambiguity is refused despite numeric UTC offsets', async () => {
+  for (const [captureOffset, utcOffset] of [[0, undefined], [undefined, 0], [0, 0]]) {
+    const s = await syntheticRun({
+      startMs: Date.UTC(2031, 2, 14, 0, 0, 1),
+      dett: { offsetsUs: [0, 1_000_000, 2_000_000] },
+      dettText: { rows: (rows) => rows.map((row, i) => [
+        row[0], timeOfDayText(BigInt(i) * 1_000_000_000n, 0, 7), ...row.slice(2),
+      ]) },
+      iotrace: false,
+    });
+    if (captureOffset !== undefined) await setCaptureOffsets(s.run.runDir, captureOffset);
+    await refusal(
+      convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset }),
+      'dett-text-relative-ambiguous', /text-only.*relative time.*UTC offset/s,
+    );
+    for (const expectUtcOffset of [undefined, 0]) {
+      const checked = await checkTraces({ runDir: s.run.runDir, expectUtcOffset });
+      assert.equal(checked.verdict, 'fail');
+      assert.deepEqual(checked.findings.map(({ id, reason }) => [id, reason]),
+        [['dett-txt', 'dett-text-relative-ambiguous']]);
+      assert.deepEqual([checked.dett.firstS, checked.dett.lastS], [null, null], 'ambiguous rows stay undated');
+    }
+  }
+});
+
+test('T-029: midnight ambiguity uses the pair tolerance without changing paired dating', async () => {
+  for (const firstNs of [1000n, 1001n, 86_400_000_000_000n - 1000n]) {
+    const s = await syntheticRun({
+      startMs: Date.UTC(2031, 2, 14, 0, 0, 1),
+      dett: { offsetsUs: [0, 1_000_000, 2_000_000] },
+      dettText: { rows: (rows) => rows.map((row, i) => [
+        row[0], timeOfDayText(firstNs + BigInt(i) * 1_000_000_000n, 0, 9), ...row.slice(2),
+      ]) },
+    });
+    await setCaptureOffsets(s.run.runDir, 0);
+    const conversion = convertRun({ runDir: s.run.runDir, stationRoot: s.station });
+    if (firstNs === 1001n) {
+      await conversion;
+      assert.equal((await checkTraces({ runDir: s.run.runDir })).verdict, 'pass');
+    } else {
+      await refusal(conversion, 'dett-text-relative-ambiguous');
+      assert.equal((await checkTraces({ runDir: s.run.runDir })).findings[0].reason, 'dett-text-relative-ambiguous');
+    }
+  }
+  const pair = await syntheticRun({
+    startMs: Date.UTC(2031, 2, 14, 0, 0, 1),
+    dett: { offsetsUs: [-1_000_000, 0, 1_000_000] },
+    dettText: { offsetMinutes: 0 },
+  });
+  await setCaptureOffsets(pair.run.runDir, 0);
+  const dett = injectedDettSource(pair.run.dettTrace);
+  const converted = read(await convertRun({ runDir: pair.run.runDir, stationRoot: pair.station, dett }));
+  assert.deepEqual(values(converted, 'DettEvents', 'Time_s'), [-1, 0, 1]);
+  assert.equal((await checkTraces({ runDir: pair.run.runDir, dett })).verdict, 'pass');
+});
+
 test('T-029: text-only DETT row numbers must match their zero-based positions', async () => {
   const s = await syntheticRun({
     dettText: {
