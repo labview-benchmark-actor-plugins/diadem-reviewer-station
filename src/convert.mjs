@@ -198,6 +198,15 @@ export function insideCapturesRun(path) {
   return false;
 }
 
+/** The `captures/run-*` folder at or above `path` (insideCapturesRun), or null. */
+function capturesRunAbove(path) {
+  if (!insideCapturesRun(path)) return null;
+  for (let dir = path; dirname(dir) !== dir; dir = dirname(dir)) {
+    if (/^run-/i.test(basename(dir)) && /^captures$/i.test(basename(dirname(dir)))) return dir;
+  }
+  return path;
+}
+
 export const isWithin = (child, parent) => {
   const rel = relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
@@ -287,6 +296,7 @@ export async function canonicalCandidates(path) {
  * The LBA folder that `path` is in, or null, by one rule for every path DRS writes: each of its canonical candidates is
  * checked by enclosingLbaRun and against the target of every `NITraces` link or junction found on ANY candidate's
  * ancestry (and, on Windows, `%USERPROFILE%\NITraces`), so a link found on the given path still guards the real one.
+ * A candidate inside a `captures/run-*` folder (ADR-0002) is LBA's too, even when that folder holds no capture marker.
  */
 export async function lbaZone(path) {
   const candidates = await canonicalCandidates(path);
@@ -309,6 +319,10 @@ export async function lbaZone(path) {
       const redirected = insideRedirectedInbox(candidate, inbox);
       if (redirected !== null) return redirected;
     }
+  }
+  for (const candidate of candidates) {
+    const dir = capturesRunAbove(candidate);
+    if (dir !== null) return { dir, marker: null, reason: `a captures${'\\'}run-* folder, where LBA keeps its runs (ADR-0002)` };
   }
   return null;
 }
@@ -341,7 +355,8 @@ export async function checkStationRoot(stationRoot, runDir) {
     const runAbsolute = resolve(runDir);
     runPaths = [runAbsolute, await realpathOfExisting(runAbsolute)];
     const stationRunDir = join(absolute, basename(runAbsolute));
-    targets.push(stationRunDir, await realpathOfExisting(stationRunDir));
+    // The destination's canonical candidates too, so a link through a captures\run-* folder and back out is caught.
+    targets.push(...(await canonicalCandidates(stationRunDir)));
     zonePaths.push(stationRunDir);
   }
   for (const path of new Set(targets)) {

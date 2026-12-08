@@ -11,7 +11,7 @@ import { basename, dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource, realpathOfExisting,
+  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource, lbaZone, realpathOfExisting,
 } from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -508,6 +508,38 @@ test('T-014.5: a junction in the middle of the path into a run or a NITraces fol
       assert.equal(await checkStationRoot(station, run), station, 'through an ordinary folder and back out is accepted');
     }
   });
+});
+
+test('T-014.3: a destination <root>/<run folder name> linked through a captures\\run-* folder without capture markers and back out is refused, also as a report target (#109)', async (t) => {
+  const base = tempTree(t, 'dest-hop');
+  const runName = ['run', '00000000-0000-4000-8000-00000000000e'].join('-');
+  const run = join(base, 'elsewhere', runName);
+  mkdirSync(run, { recursive: true });
+  const outside = join(base, 'outside');
+  mkdirSync(outside, { recursive: true });
+  // Neither the given destination nor its final real path names captures\run-*; only the intermediate link does.
+  const through = (parent, label) => {
+    const outbound = join(parent, 'outbound');
+    mkdirSync(parent, { recursive: true });
+    const station = join(base, label);
+    mkdirSync(station, { recursive: true });
+    return mustLink(outside, outbound) && mustLink(outbound, join(station, runName)) ? station : null;
+  };
+  const incomplete = join(base, 'captures', 'run-incomplete');
+  const station = through(incomplete, 'station');
+  if (station === null) return;
+  await refusedRoot(station, run, incomplete, 'a destination through an unmarked captures\\run-* folder');
+  assert.deepEqual(readdirSync(outside), [], 'nothing is written through the link');
+  const zone = await lbaZone(join(station, runName, 'reports'));
+  assert.equal(zone?.dir, incomplete, 'lbaZone, the report target rule, finds the captures\\run-* folder');
+  const hex = (path) => Array.from({ length: path.length }, (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join('');
+  const tool = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'check-report-target.mjs');
+  assert.equal(spawnSync(process.execPath, [tool, hex(join(station, runName, 'reports'))]).status, 3, 'check-report-target refuses it');
+
+  const control = through(join(base, 'staging', 'run-incomplete'), 'station-control');
+  assert.equal(await checkStationRoot(control, run), control, 'the same links through a folder outside captures are accepted');
+  assert.equal(await lbaZone(join(control, runName, 'reports')), null);
+  assert.equal(spawnSync(process.execPath, [tool, hex(join(control, runName, 'reports'))]).status, 0, 'check-report-target accepts it');
 });
 
 test('T-014.5: a NITraces inbox that is a junction excludes its target, also through another junction or before the target exists (#108)', async (t) => {
