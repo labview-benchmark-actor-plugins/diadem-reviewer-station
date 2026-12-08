@@ -16,9 +16,9 @@ All notable changes to this repository are recorded here. The format follows
   each cursor each run shows its frame at or before the aligned instant, or says it is before its first or after its
   last frame. A run without the anchor, or with two markers matching it, is refused with exit code 4 before DIAdem
   is contacted. Both runs are checked before either is converted; a run compared with itself (also through a junction
-  or link) or two runs with the same folder name or one shared station copy is refused with exit code 2 and nothing
-  written. Station markers are not edited while two runs are compared. A third run and cross-correlation are
-  #88. New shipped files: `diadem/compare.vbs`, `src/compare.mjs`.
+  or link) or two runs with the same folder name or one shared station copy (including a link to a missing folder) is
+  refused with exit code 2 and nothing written. Station markers are not edited while two runs are compared. A third
+  run and cross-correlation are #88. New shipped files: `diadem/compare.vbs`, `src/compare.mjs`.
 
 - The E7 agent's DIAdem driver (FC-LAYOUT slice C, DRS-REQ-023, #55): `drs-agent --driver=diadem` and
   `drs-agent --mcp --driver=diadem` drive the open DRS Review on the licensed DIAdem 2026 (the stub stays the

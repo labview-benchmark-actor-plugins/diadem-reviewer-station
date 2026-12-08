@@ -249,6 +249,23 @@ test('T-023 E4: a run B whose station copy is a junction to run A\'s is refused 
   assert.deepEqual(await readCalls(f.stub), [], 'DIAdem was not contacted');
 });
 
+test('T-023 E4: a run B whose station copy is a junction to a missing folder is refused before anything is written', {
+  skip: process.platform === 'win32' ? skip : 'a directory junction exists only on Windows',
+}, async (t) => {
+  const f = await fixture(t);
+  const runB = (await writeSyntheticRun(join(f.parent, 'captures'))).runDir;
+  const copyA = join(f.stationRoot, basename(f.runDir));
+  await mkdir(f.stationRoot, { recursive: true });
+  await symlink(copyA, join(f.stationRoot, basename(runB)), 'junction');
+  await writeStub(f.stub);
+  const before = [await treeDigest(f.runDir), await treeDigest(runB)];
+  const result = await runEntry([...reviewArgs(f), '-CompareRunFolder', runB], { stub: f.stub });
+  assertRefused(result, 2, /^The station copy of run B is a junction or link to a folder that does not exist\. Remove that link or choose another station root; nothing was written and DIAdem was not contacted\.$/);
+  assert.deepEqual([await treeDigest(f.runDir), await treeDigest(runB)], before, 'both run folders are unchanged');
+  assert.equal(await exists(copyA), false, 'run A\'s station copy was not created');
+  assert.deepEqual(await readCalls(f.stub), [], 'DIAdem was not contacted');
+});
+
 // E4: the second run is converted beside the first and both anchor instants reach diadem/launch.vbs as numbers.
 test('T-023 E4: -CompareRunFolder converts both runs and passes run B and both anchors to the launch', { skip }, async (t) => {
   const f = await fixture(t);
