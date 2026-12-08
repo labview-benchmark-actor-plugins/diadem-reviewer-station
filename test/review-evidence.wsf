@@ -288,7 +288,7 @@ Class TRSheet
         stream.WriteLine "I" & vbTab & item.Name & vbTab & item.FileName
       Else
         stream.WriteLine "T" & vbTab & item.Name & vbTab & item.Text & vbTab & item.Font.Size & vbTab & item.PositionXY.X & _
-          vbTab & item.PositionXY.Y & vbTab & Dimensions.Ratio
+          vbTab & item.PositionXY.Y & vbTab & Dimensions.Ratio & vbTab & item.Font.Name
       End If
     Next
     stream.Close

@@ -204,7 +204,9 @@ test('evidence.vbs keeps every text of the drawn review inside its area: wrapped
   ] }));
   assert.equal(run.status, 'ok', run.message);
   const texts = run.image('view.png').filter((row) => row[0] === 'T')
-    .map(([, name, text, size, x, y, ratio]) => ({ name, text, size: Number(size), x: Number(x), y: Number(y), ratio: Number(ratio) }));
+    .map(([, name, text, size, x, y, ratio, font]) => ({ name, text, size: Number(size), x: Number(x), y: Number(y), ratio: Number(ratio), font }));
+  // The em widths below hold for report.vbs's DrsReportFont only.
+  assert.deepEqual(texts.filter((item) => item.font !== 'Courier New').map((item) => item.name), []);
   const geometry = { 1: [0, 0, 50, 60], 4: [40, 0, 50, 0], 5: [50, 0, 0, 0], 2: [0, 50, 0, 40], 3: [60, 50, 0, 0], ...areas };
   // DIAdem draws a text to the right of and above its position (eRelativePositionRightTop): it covers [Y, Y + size].
   for (const { name, text, size, x, y, ratio } of texts) {

@@ -371,7 +371,7 @@ Sub DrsEvidenceDrawView(fso, folder, review)
     nameY = y2 - 0.5 - DrsEvidenceTextSize
     top = nameY - DrsReportLineStep * DrsEvidenceTextSize
     If width > 0 And nameY >= y1 Then Call DrsReportText(page, "Area " & j, _
-      DrsReportCut("" & area.Name, width / (DrsEvidenceTextSize * ratio)), x1 + 0.5, nameY, DrsEvidenceTextSize, Empty)
+      DrsReportCut("" & area.Name, width / (DrsEvidenceTextSize * ratio)), x1 + 0.5, nameY, DrsEvidenceTextSize, DrsReportFont)
     Select Case kind
       Case "CurveChart2D"
         Set axis = page.Objects.Add(eReportObject2DAxisSystem, "Chart " & j)
