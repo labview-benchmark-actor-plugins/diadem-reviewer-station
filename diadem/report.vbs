@@ -26,8 +26,12 @@ Const DrsReportFont = "Courier New"
 Const DrsReportNarrowEm = 0.6
 Const DrsReportWideEm = 1.2
 Const DrsReportMinFont = 1
-' What LBA writes into a run folder (RUN_MARKERS in src/convert.mjs): a folder holding any of them is a run.
-Const DrsReportRunMarkers = "capture.json|ring.json|frames.jsonl|resources.jsonl|gpu.jsonl|gpu.json|NITraces"
+' What LBA writes into a run folder (CAPTURE_MARKERS and RUN_MARKERS in src/convert.mjs): a folder holding a capture
+' marker is a run; NITraces marks a run only in a folder named run-<uuid>, so the trace inbox %USERPROFILE%\NITraces
+' does not make the profile a run (#108). A NITraces folder itself, a run's traces or the inbox, is never written in.
+Const DrsReportCaptureMarkers = "capture.json|ring.json|frames.jsonl|resources.jsonl|gpu.jsonl|gpu.json"
+Const DrsReportNitraces = "NITraces"
+Const DrsReportRunDirectory = "^run-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 Const DrsReportSheet = "DRS Report"
 
 Sub DrsReportRefuse(code, message)
@@ -287,7 +291,7 @@ Function DrsReportSeconds(started)
 End Function
 
 ' <stationRoot>\run-<uuid>\reports beside the review's run.tdms, created if missing (report-target if it cannot be), with the LBA run folder in runFolder; refused inside a captures\run-*
-' folder, the LBA run folder or any folder that holds an LBA run marker, and through a link or junction, as
+' folder, the LBA run folder, a NITraces folder or any folder that LBA owns as a run, and through a link or junction, as
 ' checkStationRoot in src/convert.mjs refuses a station root.
 Function DrsReportFolder(fso, runFolder)
   Dim tdms, stationRunDir, cause
@@ -314,7 +318,10 @@ Function DrsReportFolder(fso, runFolder)
 End Function
 
 Sub DrsReportCheckTarget(fso, path, runFolder)
-  Dim parts, i, folder, name, why
+  Dim parts, i, folder, name, why, markers, runName
+  Set runName = New RegExp
+  runName.Pattern = DrsReportRunDirectory
+  runName.IgnoreCase = True
   parts = Split(path, "\")
   For i = 0 To UBound(parts) - 1
     If StrComp(parts(i), "captures", vbTextCompare) = 0 And LCase(Left(parts(i + 1), 4)) = "run-" Then
@@ -330,7 +337,11 @@ Sub DrsReportCheckTarget(fso, path, runFolder)
       why = ""
       ' FILE_ATTRIBUTE_REPARSE_POINT: a link or junction could lead into a run folder.
       If (fso.GetFolder(folder).Attributes And 1024) <> 0 Then why = "is a link or junction"
-      For Each name In Split(DrsReportRunMarkers, "|")
+      If Len(why) = 0 And StrComp(fso.GetFileName(folder), DrsReportNitraces, vbTextCompare) = 0 Then why = "is a " & _
+        DrsReportNitraces & " folder, a run's traces or the trace inbox"
+      markers = DrsReportCaptureMarkers
+      If runName.Test(fso.GetFileName(folder)) Then markers = markers & "|" & DrsReportNitraces
+      For Each name In Split(markers, "|")
         If Len(why) = 0 Then
           If fso.FileExists(fso.BuildPath(folder, name)) Or fso.FolderExists(fso.BuildPath(folder, name)) Then why = "holds " & name & ", so it is an LBA run folder"
         End If

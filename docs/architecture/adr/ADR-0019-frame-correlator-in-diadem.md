@@ -262,7 +262,8 @@ the written frame (`b74ccb6:diadem/review.vbs:187-207`).
      folder must be in
      the station's folder for the run (`report-target`): never in a
      `captures\run-*` folder, in the LBA run folder, in any folder holding an
-     LBA run file, or through a link or junction (DRS-REQ-014). The report
+     LBA run file (or a `run-<uuid>` folder holding `NITraces`), in any
+     `NITraces` folder, or through a link or junction (DRS-REQ-014). The report
      only reads `run.tdms` and the capture's pictures. A review DRS did not
      open (`not-drs-review`), a cursor without a position (`no-cursor`), a
      `DRS Report` sheet already in REPORT (`report-busy`) and a failed export

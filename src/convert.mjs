@@ -126,11 +126,19 @@ export const isWithin = (child, parent) => {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
 
-/** What LBA writes into a run folder; a folder holding any of them is a run, whatever its name or place. */
-export const RUN_MARKERS = Object.freeze(['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', NITRACES_DIR]);
+/** The files of a capture that LBA writes into a run folder; a folder holding any of them is a run, whatever its name or place. */
+export const CAPTURE_MARKERS = Object.freeze(['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json']);
+/**
+ * What LBA writes into a run folder. `NITraces` alone marks a run only in a folder named `run-<uuid>`: the trace
+ * inbox `%USERPROFILE%\NITraces` does not make the profile a run (#108; LBA ADR-0102).
+ */
+export const RUN_MARKERS = Object.freeze([...CAPTURE_MARKERS, NITRACES_DIR]);
+
+const isNitracesDir = (dir) => basename(dir).toLowerCase() === NITRACES_DIR.toLowerCase();
 
 async function lbaRunMarker(dir) {
-  for (const name of RUN_MARKERS) {
+  const names = RUN_DIRECTORY.test(basename(dir)) ? RUN_MARKERS : CAPTURE_MARKERS;
+  for (const name of names) {
     try {
       await lstat(join(dir, name));
       return name;
@@ -141,11 +149,17 @@ async function lbaRunMarker(dir) {
   return null;
 }
 
-/** The nearest folder at or above `path` that holds a run marker, or null. Fails closed on an unreadable folder. */
+/**
+ * The nearest folder at or above `path` that LBA owns, or null: a `NITraces` folder (a run's traces or the trace
+ * inbox), a folder holding a capture marker (CAPTURE_MARKERS), or a `run-<uuid>` folder holding `NITraces`. A folder
+ * holding only `NITraces` under another name, such as the profile that holds the inbox, is not a run. `reason` says
+ * why. Fails closed on an unreadable folder.
+ */
 export async function enclosingLbaRun(path) {
   for (let dir = path; ; dir = dirname(dir)) {
+    if (isNitracesDir(dir)) return { dir, marker: null, reason: "a run's traces or the trace inbox" };
     const marker = await lbaRunMarker(dir);
-    if (marker !== null) return { dir, marker };
+    if (marker !== null) return { dir, marker, reason: `it holds ${marker}` };
     if (dirname(dir) === dir) return null;
   }
 }
@@ -154,8 +168,9 @@ export async function enclosingLbaRun(path) {
  * Check a station root before any input is read (DRS-REQ-014). The root, and the folder the run would go to,
  * `<root>/<run folder name>`, are each checked by the path as given and by its real path (that of the nearest
  * existing ancestor while it does not exist): refused inside a `captures/run-*` folder (ADR-0002), equal to or
- * inside the run folder, and equal to or inside any folder that holds an LBA run marker (RUN_MARKERS), up to the
- * filesystem root. A station output folder (run.tdms only) holds no marker. Returns the absolute root.
+ * inside the run folder, and equal to or inside any folder that enclosingLbaRun finds (a `NITraces` folder, a folder
+ * holding a capture marker, a `run-<uuid>` folder holding `NITraces`), up to the filesystem root. A station output
+ * folder (run.tdms only) holds no marker, and a profile holding the `NITraces` inbox is no run. Returns the absolute root.
  */
 export async function checkStationRoot(stationRoot, runDir) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
@@ -177,7 +192,8 @@ export async function checkStationRoot(stationRoot, runDir) {
     }
     const run = await enclosingLbaRun(path);
     if (run !== null) {
-      refuse('root-in-run', `the station root ${stationRoot} puts the run inside the LBA run folder ${run.dir} (it holds ${run.marker}); the converter never writes inside a run (DRS-REQ-014)`);
+      const where = run.marker === null ? `the ${NITRACES_DIR} folder ${run.dir}` : `the LBA run folder ${run.dir}`;
+      refuse('root-in-run', `the station root ${stationRoot} puts the run inside ${where} (${run.reason}); the converter never writes inside a run (DRS-REQ-014)`);
     }
   }
   return absolute;

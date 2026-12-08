@@ -409,6 +409,48 @@ test('T-014.4: a station root that already holds earlier run-<uuid>/run.tdms out
   assert.deepEqual(readdirSync(next.stationRunDir), ['run.tdms']);
 });
 
+test('T-014.5: a profile holding the NITraces inbox is no run; the inbox, a run-<uuid> with NITraces, and NITraces beside a capture marker are (#108)', async () => {
+  const base = join(work.dir, 'inbox');
+  const profile = join(base, 'Users', 'operator');
+  const inbox = join(profile, 'NITraces');
+  mkdirSync(inbox, { recursive: true });
+  // Built at run time so that this file holds no run folder name with a UUID (DRS-REQ-016).
+  const runName = ['run', '00000000-0000-4000-8000-00000000000b'].join('-');
+  const run = join(base, 'elsewhere', runName);
+  mkdirSync(run, { recursive: true });
+  const refused = async (stationRoot, includes, label) => {
+    await assert.rejects(checkStationRoot(stationRoot, run), (error) => {
+      assert.ok(error instanceof ConvertRefusal, String(error));
+      assert.equal(error.code, 'root-in-run');
+      assert.ok(error.message.includes(includes), `${label}: ${error.message}`);
+      return true;
+    }, label);
+  };
+
+  const station = join(profile, 'Documents', 'drs-station');
+  assert.equal(await checkStationRoot(station, run), station, 'a station root under a profile holding the inbox is accepted');
+  assert.equal(await checkStationRoot(profile, run), profile, 'the profile itself is no run');
+
+  await refused(inbox, `the NITraces folder ${inbox} (a run's traces or the trace inbox)`, 'the inbox');
+  await refused(join(inbox, 'station'), `the NITraces folder ${inbox}`, 'inside the inbox');
+  await refused(join(profile, 'nitraces', 'station'), `the NITraces folder ${join(profile, 'nitraces')}`, 'a NITraces folder in another case');
+
+  const link = join(profile, 'Documents', 'inbox-link');
+  if (process.platform === 'win32' && tryLink(inbox, link)) {
+    await refused(join(link, 'station'), `the NITraces folder ${inbox}`, 'reached through a junction into the inbox');
+  }
+
+  const tracesOnly = join(base, 'captures-elsewhere', runName);
+  mkdirSync(join(tracesOnly, 'NITraces'), { recursive: true });
+  await refused(join(tracesOnly, 'station'), `the LBA run folder ${tracesOnly} (it holds NITraces)`, 'a run-<uuid> holding only NITraces');
+  await refused(tracesOnly, `the LBA run folder ${tracesOnly} (it holds NITraces)`, 'the run-<uuid> itself');
+
+  const withCapture = join(base, 'any-name');
+  mkdirSync(join(withCapture, 'NITraces'), { recursive: true });
+  writeFileSync(join(withCapture, 'capture.json'), '{}');
+  await refused(join(withCapture, 'station'), `the LBA run folder ${withCapture} (it holds capture.json)`, 'NITraces beside capture.json');
+});
+
 test('T-014.3: a station root inside a captures\\run-* folder is refused before any input is read', async () => {
   const parent = join(work.dir, 'refused');
   // Built at run time so that this file holds no run folder name with a UUID (DRS-REQ-016).
