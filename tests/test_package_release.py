@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import tempfile
@@ -21,6 +22,61 @@ VALIDATION_FILES = {
 
 def offline_evidence(commit: str) -> None:
     """The documented test-only stand-in for the release gate's GitHub status check."""
+
+
+# Tracked tools that stay out of the package: npm approve, the laptop's A5/A6 status poster and gate (png.mjs serves
+# only them) and the synthetic DIAdem check. No packaged file may reference them.
+TOOL_ONLY = {"tools/approve.mjs", "tools/native-evidence.mjs", "tools/native-evidence-gate.mjs", "tools/png.mjs",
+             "diadem/check-synthetic.vbs"}
+# DRS_DIADEM_STUB names a test folder of stand-ins for the DIAdem registration and automation; tests set it, a station
+# never does, so these names are resolved in that folder and are not station files.
+STUB_REFERENCES = {("tools/drs-entry.mjs", "registration.json"), ("tools/drs-entry.ps1", "automation.ps1")}
+
+
+def _code(text: str, suffix: str) -> str:
+    """The text without its comments, which name files they do not load."""
+    if suffix == ".mjs":
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        prefixes = ("//",)
+    elif suffix == ".ps1":
+        text = re.sub(r"<#.*?#>", "", text, flags=re.S)
+        prefixes = ("#",)
+    else:
+        prefixes = ("'", "Rem ")
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(prefixes))
+
+
+def packaged_references() -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """(source, station path) for every relative file reference in a packaged script; and the stub references."""
+    refs, stubs = set(), set()
+    for source in FILES:
+        suffix = Path(source).suffix
+        if suffix not in {".mjs", ".ps1", ".vbs"}:
+            continue
+        code = _code((REPO / source).read_text(encoding="utf-8"), suffix)
+        here = posixpath.dirname(source)
+        found = []
+        if suffix == ".mjs":
+            found += [posixpath.join(here, ref) for ref in re.findall(
+                r"""(?:\bfrom\s+|\bimport\(\s*|\bnew URL\(\s*)['"](\.{1,2}/[^'"]*)['"]""", code)]
+            for name, folder in re.findall(
+                    r"""const (\w+) = fileURLToPath\(new URL\(['"](\.{1,2}/[^'"]*/)['"], import\.meta\.url\)\)""", code):
+                found += [posixpath.join(here, folder, ref) for ref in re.findall(
+                    rf"""\bjoin\({name},\s*['"]([^'"]+)['"]\)""", code)]
+            stubs |= {(source, ref) for ref in re.findall(r"""\bjoin\(stub,\s*['"]([^'"]+)['"]\)""", code)}
+        elif suffix == ".ps1":
+            found += [f"tools/{ref}" for ref in re.findall(r"Join-Path\s+\$PSScriptRoot\s+'([^']+)'", code)]
+            found += re.findall(r"Join-Path\s+\(Split-Path\s+-Parent\s+\$PSScriptRoot\)\s+'([^']+)'", code)
+            found += [f"diadem/{ref}" for ref in re.findall(r"'([\w.-]+\.vbs)'", code)]
+            found += [f"tools/{ref}" for ref in re.findall(r"\btools[\\/]([\w.-]+\.(?:ps1|mjs))", code)]
+            stubs |= {(source, ref) for ref in re.findall(r"Join-Path\s+\$env:DRS_DIADEM_STUB\s+'([^']+)'", code)}
+        else:
+            found += [f"diadem/{ref}" for ref in re.findall(r'\bScript(?:Include|Start|CmdAdd)\(\s*"([^"]+)"', code)]
+            # launch.vbs passes review.vbs the station's tools folder; the scripts load .vbs from their own folder.
+            found += [f"diadem/{ref}" if ref.endswith(".vbs") else f"tools/{ref}" for ref in re.findall(
+                r'\bBuildPath\([^,()]+,\s*"([\w.-]+\.(?:vbs|mjs|ps1))"\)', code)]
+        refs |= {(source, posixpath.normpath(ref.replace("\\", "/"))) for ref in found}
+    return refs, stubs
 
 
 class PackageReleaseTest(unittest.TestCase):
@@ -196,6 +252,32 @@ class PackageReleaseTest(unittest.TestCase):
         preflight = entry[entry.index("function Get-DrsLaunchScript"):]
         preflight = preflight[:preflight.index("\n}\n") if "\n}\n" in preflight else preflight.index("\r\n}\r\n")]
         self.assertEqual({name for name in loaded if f"'{name}'" not in preflight}, set())
+
+    def test_every_file_a_packaged_script_references_is_packaged(self) -> None:
+        """The package is closed: what a packaged .mjs imports, a .ps1 dot-sources or starts, a .vbs loads (#93)."""
+        refs, stubs = packaged_references()
+        packaged = set(FILES)
+        folders = {posixpath.dirname(name) for name in packaged}
+        missing = sorted(f"{source} -> {target}" for source, target in refs
+                         if target not in packaged and target not in folders)
+        self.assertEqual(missing, [], "packaged files reference files that are not in FILES")
+        # The scan still sees each kind of reference, so a changed spelling cannot empty it.
+        self.assertLessEqual({
+            ("tools/drs-entry.mjs", "src/trace-check.mjs"), ("tools/drs-entry.mjs", "diadem-support.json"),
+            ("tools/station-marker.mjs", "src/convert.mjs"), ("src/agent-diadem-driver.mjs", "tools/diadem-agent.ps1"),
+            ("src/diadem-support.mjs", "tools/diadem-registration.ps1"), ("tools/check-traces.ps1", "tools/drs-entry.ps1"),
+            ("tools/drs-entry.ps1", "tools/drs-entry.mjs"), ("tools/drs-entry.ps1", "diadem/launch.vbs"),
+            ("tools/diadem-agent.ps1", "diadem/agent-bridge.vbs"), ("diadem/launch.vbs", "diadem/review.vbs"),
+            ("diadem/review.vbs", "tools/station-marker.mjs"),
+        }, refs)
+        self.assertEqual(stubs, STUB_REFERENCES)
+        self.assertEqual(TOOL_ONLY & packaged, set())
+        self.assertEqual({target for _, target in refs} & TOOL_ONLY, set())
+
+    def test_the_trace_check_entry_that_lba_runs_is_packaged(self) -> None:
+        """LBA looks for tools/check-traces.ps1 in the pinned station; without it, LBA skips the check (DRS-REQ-024)."""
+        self.assertIn("tools/check-traces.ps1", FILES)
+        self.assertIn("src/trace-check.mjs", FILES)
 
 
 if __name__ == "__main__":
