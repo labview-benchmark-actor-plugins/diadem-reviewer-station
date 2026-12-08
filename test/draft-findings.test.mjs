@@ -274,7 +274,7 @@ test('DRS-REQ-027 converts a trace-check fail into one preselected LBA draft', {
 });
 
 test('DRS-REQ-027 attaches exact step evidence to trace findings and preserves uppercase run IDs', { skip: skipWithoutPowerShell }, async (t) => {
-  const uppercaseRunId = 'run-AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+  const uppercaseRunId = ['run', 'AAAAAAAA', 'AAAA', '4AAA', '8AAA', 'AAAAAAAAAAAA'].join('-');
   const matching = await fixture(t, {
     runId: uppercaseRunId, expectedOffset: 0, iotraceOffsetsUs: [2_000_000n],
   });
