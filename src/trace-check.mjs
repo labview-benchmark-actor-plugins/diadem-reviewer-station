@@ -1,7 +1,8 @@
 // The trace check (DRS-REQ-024, ADR-0014): before LBA opens a run in DIAdem, it checks the run's DETT and NI I/O
 // Trace files and their timing against the capture, with the rules conversion applies. It calls inspectTraces
-// (src/convert.mjs) as convertRun does when tools/open-review.ps1 converts a run, with no --utc-offset, so a check with
-// no fail finding means that conversion will not refuse the run for a trace reason.
+// (src/convert.mjs) as convertRun does, using the LBA capture-time UTC offset but no --utc-offset, so a check with
+// no fail finding means conversion will not refuse the traces for a trace reason. An expected offset checks the
+// evidence; it does not supply missing dating metadata.
 //
 // It only reads the run folder, and writes nothing anywhere. It has no station root and never contacts DIAdem. The
 // result holds aggregates only: counts, seconds from the capture start, UTC offsets and codes, never a path, a file
@@ -33,11 +34,21 @@ const REFUSED = 'so conversion refuses the run';
  * The finding for the first trace refusal of inspectTraces, at `stage`, in the check's own words: { id, message, fix }
  * for its code. `inputs` and `pairOffset` tailor a few of them.
  */
-function refusalFinding(stage, error, { inputs, pairOffset }) {
+function refusalFinding(stage, error, { pairOffset, captureUtcOffset }) {
   const reason = typeof error.code === 'string' ? error.code : null;
+  if (stage === 'utc-offset' && reason === 'utc-offset-mismatch' && pairOffset !== null
+    && error.message.includes('the DETT pair')) {
+    return {
+      id: 'utc-offset',
+      level: 'fail',
+      reason,
+      message: `The DETT pair gives the UTC offset ${formatUtcOffset(pairOffset)}, not the capture offset ${formatUtcOffset(captureUtcOffset)}, so the .txt was exported in another time zone or setting.`,
+      fix: 'On the capture\'s host, with its time zone unchanged, use File » Export (Ctrl+E) in DETT to write the .txt again into the same NITraces folder, with an absolute time of day.',
+    };
+  }
   const words = {
     nitraces: {
-      'two-traces': ['NITraces holds two files of one trace kind', 'Keep one file of each kind (.det, .txt, .nitrace, .xml, .csv) in NITraces and move the others out of the run folder.'],
+      'two-traces': ['NITraces holds two files of one trace kind', 'Keep one file of each kind (.det, .txt, .nitrace, .csv) and one valid NI I/O Trace XML split set in NITraces.'],
       default: [`NITraces could not be read (${reason})`, 'Make NITraces a readable folder in the run folder that holds only this run\'s trace files.'],
     },
     'dett-det': {
@@ -46,13 +57,15 @@ function refusalFinding(stage, error, { inputs, pairOffset }) {
       default: [`The DETT .det file is not a trace the converter reads (${reason})`, DETT_SAVE_FIX],
     },
     'dett-txt': {
-      'txt-without-det': ['NITraces holds a DETT .txt export without its .det trace', 'In DETT, use File » Save (Ctrl+S) to save the trace as a .det into the same NITraces folder, or remove the .txt.'],
+      'no-utc-offset': ['The DETT text export holds local times of day and the run has no capture UTC offset', 'Use a capture that recorded both meta.utcOffsetMinutes (start) and meta.stopUtcOffsetMinutes (stop) in capture.json as integer minutes east of UTC, or convert with --utc-offset.'],
+      'dett-text-relative-ambiguous': ['The text-only DETT export starts within 1 µs of midnight and could use relative time, which a UTC offset cannot disambiguate', 'Supply the matching .det and absolute-time .txt pair, or record and export again with an unambiguous absolute start time.'],
       'relative-time': ['The DETT .txt export has relative times, not absolute times of day', DETT_ABSOLUTE_FIX],
       'dett-pair': ['The DETT .txt export does not match its .det event by event', 'In DETT, open the trace saved as the .det and use File » Export (Ctrl+E) to write its .txt again into the same NITraces folder, with the default columns and an absolute time of day.'],
       'utc-offset-changes': ['The UTC offset of the DETT .txt export changes between events, as across a change of daylight saving time', 'Record DETT again on a stretch with one UTC offset, then save its .det and .txt into NITraces.'],
       'time-span': ['The DETT trace spans more than 12 hours, so the dates of its times of day are ambiguous', 'Record DETT again for less than 12 hours around the capture, then save its .det and .txt into NITraces.'],
       'bad-export': ['The DETT .txt export is not in the format the converter reads', 'In DETT, use File » Export (Ctrl+E) to write the .txt again into the same NITraces folder, tab-separated with the default columns and an absolute time of day.'],
       'limit-input': ['The DETT .txt export is larger than the converter reads', 'Record a shorter DETT trace around the capture, then save its .det and .txt into NITraces.'],
+      'limit-records': ['The DETT .txt export has more records than the converter reads', 'Record a shorter DETT trace around the capture, then export its .txt into NITraces.'],
       default: [`The DETT .txt export could not be joined to its .det (${reason})`, 'In DETT, use File » Export (Ctrl+E) to write the .txt again from the trace saved as the .det, into the same NITraces folder, with an absolute time of day.'],
     },
     'utc-offset': {
@@ -61,13 +74,16 @@ function refusalFinding(stage, error, { inputs, pairOffset }) {
         `The DETT pair gives the UTC offset ${formatUtcOffset(pairOffset ?? 0)} or ${formatUtcOffset((pairOffset ?? 0) - 1440)}, a whole day apart, and the review entry cannot tell which`,
         'Convert this run with bin/drs-convert.mjs and --utc-offset to give its offset, and open the converted run.tdms; LBA\'s review entry cannot open it.',
       ],
+      'utc-offset-changes': ['The capture UTC offset changes between capture start and stop', 'Record the capture and traces on a stretch with one UTC offset; LBA 3.1.0 records both offsets in capture.json.'],
+      'utc-offset-mismatch': ['The supplied UTC offset does not agree with the LBA capture metadata', 'Use the capture-time offset recorded in capture.json, or correct the capture metadata before conversion.'],
       default: [`The run's UTC offset could not be derived (${reason})`, DETT_ABSOLUTE_FIX],
     },
     'iotrace-export': {
       'no-utc-offset': [
-        'The NI I/O Trace export holds local times of day, and the run has no DETT pair to give their UTC offset',
-        inputs.dettDet ? DETT_EXPORT_FIX : 'Save the DETT .det and its .txt export from the same session into NITraces, or remove the NI I/O Trace export.',
+        'The NI I/O Trace export holds local times of day, and the run has no UTC offset',
+        'Use a capture that recorded both meta.utcOffsetMinutes (start) and meta.stopUtcOffsetMinutes (stop) in capture.json as integer minutes east of UTC, or convert with --utc-offset.',
       ],
+      'split-traces': ['The NI I/O Trace XML split set is incomplete or inconsistent', 'Keep one base XML file and its contiguous numbered parts together in NITraces, or export one unsplit XML file.'],
       'bad-export': ['The NI I/O Trace export is not in a format the converter reads', 'In NI I/O Trace, open the .nitrace with File » Open and use File » Export, Comma Delimited, to write a .csv into NITraces in place of the refused export.'],
       'time-span': ['The NI I/O Trace export spans more than 12 hours or steps back in time, so its calls cannot be dated', 'Record NI I/O Trace again for less than 12 hours around the capture, and export it into NITraces.'],
       'limit-input': ['The NI I/O Trace export is larger than the converter reads', 'Record NI I/O Trace for a shorter time around the capture, and export it into NITraces.'],
@@ -149,7 +165,7 @@ async function readCaptureOf(runPath) {
  *
  * @param {object} options
  * @param {string} options.runDir the LBA run folder, named run-<uuid>
- * @param {number} [options.expectUtcOffset] the UTC offset the DETT pair must give, in minutes east of UTC
+ * @param {number} [options.expectUtcOffset] expected UTC offset, in minutes east of UTC
  * @param {Function} [options.dett] the DETT source, as convertRun's
  * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
  * @param {Function} [options.visa] the NI I/O Trace source, as convertRun's
@@ -168,7 +184,10 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
   let traces = null;
   let refusal = null;
   try {
-    traces = await inspectTraces({ runPath, t0Ns, dett, dettLimits, ...(visa ? { visa } : {}), progress });
+    traces = await inspectTraces({
+      runPath, t0Ns, dett, dettLimits, ...(visa ? { visa } : {}),
+      captureUtcOffset: capture.meta.utcOffsetMinutes, stopUtcOffset: capture.meta.stopUtcOffsetMinutes, progress,
+    });
   } catch (error) {
     if (typeof error?.code !== 'string') throw error;
     refusal = { stage: progress.stage, error };
@@ -177,20 +196,34 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
   const files = progress.nitraceFiles ?? [];
   const has = (...kinds) => files.some((name) => kinds.includes(traceKindOf(name)));
   const inputs = {
-    dettDet: 'dettSource' in progress ? progress.dettSource !== null : has('.det'),
+    dettDet: 'dettSource' in progress
+      ? progress.dettSource !== null && progress.dettSource.trace?.sourceFormat !== 'text-only'
+      : has('.det'),
     dettTxt: has('.txt'),
     ioTraceCapture: has('.nitrace'),
     ioTraceExport: 'visaSource' in progress ? progress.visaSource !== null : has('.xml', '.csv'),
   };
   const pairOffset = typeof progress.pairOffset === 'number' ? progress.pairOffset : null;
-  const utcOffset = pairOffset !== null ? { minutes: pairOffset, source: 'dett-pair' }
-    : expectUtcOffset !== undefined ? { minutes: expectUtcOffset, source: 'expected' }
-      : { minutes: null, source: 'none' };
+  const utcOffset = typeof capture.meta.utcOffsetMinutes === 'number'
+    ? { minutes: capture.meta.utcOffsetMinutes, source: 'capture' }
+    : pairOffset !== null ? { minutes: pairOffset, source: 'dett-pair' }
+      : expectUtcOffset !== undefined ? { minutes: expectUtcOffset, source: 'expected' }
+        : { minutes: null, source: 'none' };
 
   const findings = [];
-  if (refusal !== null) findings.push(refusalFinding(refusal.stage, refusal.error, { inputs, pairOffset }));
+  if (refusal !== null) findings.push(refusalFinding(refusal.stage, refusal.error, {
+    pairOffset, captureUtcOffset: capture.meta.utcOffsetMinutes,
+  }));
   const relativeExport = refusal?.error.code === 'dett-text-relative-ambiguous';
-  if (pairOffset !== null && expectUtcOffset !== undefined && !relativeExport && (((pairOffset - expectUtcOffset) % 1440) + 1440) % 1440 !== 0) {
+  if (capture.meta.utcOffsetMinutes !== undefined && expectUtcOffset !== undefined
+    && capture.meta.utcOffsetMinutes !== expectUtcOffset) {
+    findings.push({
+      id: 'utc-offset-expected', level: 'fail', reason: 'utc-offset-mismatch',
+      message: `The capture UTC offset ${formatUtcOffset(capture.meta.utcOffsetMinutes)} differs from the expected ${formatUtcOffset(expectUtcOffset)}.`,
+      fix: 'Check the expected offset against the capture-time metadata, not the review machine\'s current time zone.',
+    });
+  } else if (pairOffset !== null && expectUtcOffset !== undefined && !relativeExport
+    && ((((pairOffset - expectUtcOffset) % 1440) + 1440) % 1440 !== 0)) {
     findings.push({
       id: 'utc-offset-expected', level: 'fail', reason: 'utc-offset-mismatch',
       message: `The DETT pair gives the UTC offset ${formatUtcOffset(pairOffset)}, not the expected ${formatUtcOffset(expectUtcOffset)}, so the .txt was exported in another time zone or setting.`,

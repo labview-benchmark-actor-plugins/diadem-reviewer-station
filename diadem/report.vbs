@@ -685,7 +685,7 @@ Sub DrsReportTrace(lines, frames, times, shown)
   Call DrsReportAdd(lines, Mid(DrsTraceText(frames, times, shown), Len(vbCrLf) + 1))
   If shown = 0 Then Exit Sub
   absent = ", " & DrsRootText("absent_inputs") & ","
-  If InStr(absent, ", dett-det,") = 0 Then Call DrsReportRows(lines, "DETT events", "DettEvents", frames("DettCount").Values(shown), frames("FirstDettRow").Values(shown))
+  If DrsHasDettTrace() Then Call DrsReportRows(lines, "DETT events", "DettEvents", frames("DettCount").Values(shown), frames("FirstDettRow").Values(shown))
   If InStr(absent, ", iotrace-export,") = 0 Then Call DrsReportRows(lines, "I/O Trace calls", "VisaCalls", frames("VisaCount").Values(shown), frames("FirstVisaRow").Values(shown))
   Call DrsReportRows(lines, "Markers", "Markers", frames("MarkerCount").Values(shown), frames("FirstMarkerRow").Values(shown))
 End Sub

@@ -64,15 +64,23 @@ later, as CI runs.
     `captures\run-*` folder or inside any LBA run folder (one holding `capture.json`, `frames.jsonl`, `NITraces` or
     another run marker, wherever it is) before it reads anything, and refuses an LBA schema string it does not know. The
     traces are in the run's `NITraces` folder
-    ([ADR-0014](docs/architecture/adr/ADR-0014-trace-recording-convention.md)), at most one file of each kind: the
-    DETT `.det` and its `.txt` export (absolute time of day, default columns), joined row by row, and the NI I/O
-    Trace `.nitrace` with its `.xml` export, or its `.csv` export when there is no `.xml`. A `.txt` without its
-    `.det` is refused.
+    ([ADR-0014](docs/architecture/adr/ADR-0014-trace-recording-convention.md)): at most one `.det`, `.txt`,
+    `.nitrace` and `.csv`, and one XML base plus contiguous six-digit parts (`trace.000001.xml`, ...).
+    DETT `.det` and `.txt` are joined row by row; a `.txt` alone is read in the default seven-column,
+    absolute-time format. A text-only first row within 1 µs of midnight is refused as possibly relative:
+    neither capture nor explicit UTC offsets prove an absolute time origin. Supply a matching `.det`/`.txt`
+    pair, or record/export again with an unambiguous absolute start time.
+    XML documents are parsed separately in numeric part order, keeping repeated boundary
+    calls; a missing base, gap or competing family is refused. CSV is fallback only with no XML set;
+    `.nitrace` is not parsed.
   - `--utc-offset <+hh:mm>`, from `-12:00` to `+14:00`, gives the run's UTC offset when `NITraces` has no DETT
-    `.det` and `.txt` pair, which otherwise gives it; the I/O Trace times of day need one
+    `.det` and `.txt` pair or capture-time offset metadata; local trace times of day need one
     ([ADR-0005](docs/architecture/adr/ADR-0005-utc-offset-and-dates-for-text-exports.md)). With a pair, it must
     agree with the pair's offset modulo 24 hours, and its value is stored; a pair offset in (+12:00, +14:00], a
-    whole day from one in (-12:00, -10:00], is refused as ambiguous without it. The converting
+    whole day from one in (-12:00, -10:00], is refused as ambiguous without an explicit or capture offset.
+    `capture.json` may supply integer minutes east of UTC in both `meta.utcOffsetMinutes` (start) and
+    `meta.stopUtcOffsetMinutes` (stop), or neither. An explicit offset must equal the capture offset;
+    differing start/stop offsets refuse local-time dating. The converting
     machine's time zone is never used. Write a negative offset as `--utc-offset=-05:00`.
   - `node bin/drs-convert.mjs --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]` decodes a `.det`
     and prints its counts, times and overflow state.
@@ -81,10 +89,13 @@ later, as CI runs.
   and `Time`, the same instant in UTC
   ([ADR-0004](docs/architecture/adr/ADR-0004-dett-reference-time-base.md)). The root property `absent_inputs` names,
   from `frames.jsonl`, `resources.jsonl`, `gpu.jsonl`, `dett-det`, `dett-txt` and `iotrace-export`, each input the
-  run did not have. The root properties `utc_offset_minutes` and `utc_offset_source` (`dett-pair`, `operator` or
-  `none`) say which UTC offset dated the text exports.
-- `src/text-exports.mjs`: the DETT `.txt` join, the UTC offset and dates of ADR-0005, and the NI I/O Trace XML and
-  CSV parsers; each export is read with the bounded read of `src/bounded-read.mjs`, at most 256 MiB.
+  run did not have. A text-only DETT run still lists `dett-det` as absent, but its events remain visible in the
+  review and report. `DettEvents` records `source_format=text-only` and `overflow_status=unknown`, omitting
+  binary-only overflow, start index and message count; numeric event types are unknown (`-1`), so Compare
+  needs a capture or station marker instead of a run-close event. The root properties `utc_offset_minutes` and
+  `utc_offset_source` (`dett-pair`, `capture`, `operator` or `none`) say which UTC offset dated the text exports.
+- `src/text-exports.mjs`: DETT text reading and joining, the UTC offset and dates of ADR-0005, and NI I/O Trace
+  XML and CSV parsing; bounded reads limit each export, and the entire XML family, to 256 MiB.
 - Markers ([ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)): the `Markers`
   group holds, in time order (by integer nanoseconds; rows at one instant keep the order `capture.json`, DETT,
   station), each `capture.json` marker at `Time_s` = `instantMs` / 1000, each DETT User Defined event as kind
@@ -335,7 +346,8 @@ powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned 
 ```
 
 `-ExpectUtcOffset` is optional: the host's UTC offset at the capture start, `+hh:mm` or
-`-hh:mm`. A negative offset may be given as `-ExpectUtcOffset:-05:00` or
+`-hh:mm`. This validates the pair/capture evidence; it does not supply missing metadata or replace
+the converter's explicit `--utc-offset`. A negative offset may be given as `-ExpectUtcOffset:-05:00` or
 `-ExpectUtcOffset -05:00`. The check reads the traces with the converter's own rules,
 through the `inspectTraces()` that `convertRun` calls, so a result with no `fail`
 finding means that `tools/open-review.ps1` will not refuse the run for a trace reason.

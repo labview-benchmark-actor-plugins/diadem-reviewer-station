@@ -39,19 +39,22 @@ Concern: what the station reads, and what DIAdem opens as it is.
 | Input | Recorded by | DIAdem opens it directly | In the station |
 | --- | --- | --- | --- |
 | PNG frames, `frames.jsonl`, `ring.json` | LBA | the PNGs as pictures; no DataPlugin for JSON lines | group `Frames`; the PNGs at the cursor |
-| `capture.json` | LBA | no | `startMs` is the origin; `markers[]` become `Markers` |
+| `capture.json` | LBA | no | `startMs` is the origin; `meta.utcOffsetMinutes` and `meta.stopUtcOffsetMinutes` preserve capture-time offsets; `markers[]` become `Markers` |
 | `resources.jsonl`, `gpu.jsonl`, `gpu.json` | LBA | no | groups `Resources`, `Gpu`, `Uniform` |
 | image TDMS under `tdms\` | LBA | yes, as pixel numbers | not converted |
-| DETT `.det` | operator | no; only DETT opens it | decoded with LBA's reader |
-| DETT `.txt` export | operator | as delimited text, with no date or UTC offset | joined to the `.det` for VI names and details |
+| DETT `.det` | operator, optional in LBA 3.1.0 inbox workflow | no; only DETT opens it | decoded with LBA's reader when present |
+| DETT `.txt` export | DETT; collected by LBA after Stop | as delimited text, with no date or UTC offset | joined to `.det` when present; otherwise read as text-only and dated with the capture offset |
 | NI I/O Trace `.nitrace` | operator | no; only NI I/O Trace opens it | kept as the operator's archive |
-| NI I/O Trace `.xml`, `.csv` exports | operator | the CSV as delimited text; no DataPlugin for the XML | group `VisaCalls` |
+| NI I/O Trace `.xml`, `.csv` exports | NI I/O Trace; XML split set collected by LBA after Stop | the CSV as delimited text; no DataPlugin for the XML | group `VisaCalls`; XML parts are parsed separately and calls concatenated by numeric part |
 
-LBA records neither trace. A converter writes one `run.tdms` per run
-(`diadem-reviewer-station/run@1`) outside the run folder, and the operator
-keeps both traces in `<run folder>\NITraces\` by one convention.
+The planned LBA 3.1.0 workflow does not start or configure either NI tool. After Stop and operator
+confirmation that both writers have stopped, it copies the `dett.txt` and
+complete `niiotrace.xml` plus six-digit numbered parts unchanged from
+`%USERPROFILE%\NITraces` into the run's `NITraces`. A converter writes one
+`run.tdms` per run (`diadem-reviewer-station/run@1`) outside the run folder.
+Collector implementation and VMware/native acceptance remain separate work.
 Decisions: ADR-0002, ADR-0003, ADR-0014. Requirements: DRS-REQ-005,
-DRS-REQ-006, DRS-REQ-009, DRS-REQ-014.
+DRS-REQ-006, DRS-REQ-009, DRS-REQ-014, DRS-REQ-029.
 
 ### 3.2 Time base
 
@@ -67,10 +70,12 @@ Concern: one instant means the same in every input.
   `Time_s` is seconds after `T0`; its `Time` channel holds the same instants in
   UTC. Markers keep LBA's numbers: `Time_s` = `instantMs` / 1000.
 - **UTC offset.** The DETT and NI I/O Trace text exports hold a time of day
-  only. The DETT export's is local time; the offset comes from the `.det` and
-  `.txt` pair, row by row, or from the operator; never from the converting
-  machine. NI documents I/O Trace times to the millisecond with no time zone;
-  run-a79502ec's exports write 0.1 ms, and the station assumes local time.
+  only. The offset comes from the `.det` and `.txt` pair, LBA's recorded
+  `meta.utcOffsetMinutes`, or an explicit converter argument; never from the
+  converting machine. `meta.stopUtcOffsetMinutes` lets DRS refuse local-time
+  trace dating when the capture crosses an offset transition. NI documents I/O
+  Trace times to the millisecond with no time zone; run-a79502ec's exports
+  write 0.1 ms, and the station assumes host-local time.
 - **Unknown, and recorded as such.** The latency between an event and its DETT
   or NI I/O Trace stamp; the clock and time zone NI I/O Trace writes (assumed
   host-local; not verified, ADR-0004); a clock step during the run. The GPU's
@@ -196,9 +201,10 @@ The decisions are the [ADR register](adr/README.md).
 | [ADR-0011](adr/ADR-0011-sv-analyses-that-do-not-fit.md) | DRS-REQ-012 |
 | [ADR-0012](adr/ADR-0012-fallback-measurement-data-viewer.md) | DRS-REQ-005 |
 | [ADR-0013](adr/ADR-0013-where-it-runs.md) | DRS-REQ-006, DRS-REQ-016 |
-| [ADR-0014](adr/ADR-0014-trace-recording-convention.md) | DRS-REQ-009, DRS-REQ-013 |
+| [ADR-0014](adr/ADR-0014-trace-recording-convention.md) | DRS-REQ-009, DRS-REQ-013, DRS-REQ-024, DRS-REQ-029 |
 | [ADR-0015](adr/ADR-0015-fixtures-and-data-boundary.md) | DRS-REQ-016 |
 | [ADR-0016](adr/ADR-0016-relation-to-lba-reviewer-station.md) | none (scope) |
+| [ADR-0024](adr/ADR-0024-text-only-dett-and-split-iotrace-exports.md) | DRS-REQ-009, DRS-REQ-024, DRS-REQ-029 |
 
 ## 5. Reference material
 

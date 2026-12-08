@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+drs-convert: invented-trace.txt holds local times of day and the run has no UTC offset (the capture UTC offset is missing): use a capture that recorded both meta.utcOffsetMinutes (start) and meta.stopUtcOffsetMinutes (stop) in capture.json as integer minutes east of UTC, or pass --utc-offset <+hh:mm> (ADR-0005)

@@ -7,8 +7,8 @@ import { basename, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { StubDriver } from '../src/agent-stub.mjs';
-import { RUN_FILE } from '../src/convert.mjs';
-import { placeholderPng } from '../src/synthetic-run.mjs';
+import { convertRun, RUN_FILE } from '../src/convert.mjs';
+import { placeholderPng, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { readTdms } from '../src/tdms-reader.mjs';
 import { agentFixture, treeDigest } from './helpers/agent-fixture.mjs';
 
@@ -128,6 +128,41 @@ function traceOf(column, row) {
 }
 
 const near = (text, value, where) => assert.ok(Math.abs(Number.parseFloat(text) - value) < 0.0006, `${where}: ${text} is not ${value}`);
+
+test('T-029: text-only DETT stays visible in the review caption and report', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-text-only-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const run = await writeSyntheticRun(parent, { dettText: { offsetMinutes: 60 } });
+  const stationRoot = join(parent, 'station');
+  const converted = await convertRun({ runDir: run.runDir, stationRoot, utcOffset: 60 });
+  const file = readTdms(await readFile(converted.tdmsPath));
+  const lines = [];
+  for (const [name, value] of Object.entries(file.properties)) {
+    if (typeof value === 'string' || typeof value === 'number') lines.push(['P', hex(name), token(value)]);
+  }
+  for (const group of ['Frames', 'DettEvents', 'VisaCalls', 'Markers', 'Resources', 'Gpu']) {
+    for (const [name, channel] of file.groups.get(group).channels) {
+      if (channel.type !== 'timestamp') lines.push(['C', group, name, ...channel.values.map(token)]);
+    }
+  }
+  lines.push(['G', 'DettEvents', 'source_format', token('text-only')],
+    ['REVIEW', hex(converted.tdmsPath)], ['X', 'set', token(0.1)], ['X', 'cursor']);
+  const before = await treeDigest(run.runDir);
+  const result = runScript(lines).at(-1);
+  assert.equal(result.status, 'ok', result.value);
+  const text = (await readPages(result.value.split('|')[0])).flatMap(pageLines).join('\n');
+  assert.doesNotMatch(text, /DETT not in this run/);
+  assert.match(text, /DETT events in this window:/);
+  assert.match(text, /Invented VI/);
+  assert.deepEqual(await treeDigest(run.runDir), before);
+  const driver = new StubDriver();
+  await driver.open({}, { runDir: run.runDir, stationRoot, stationRunDir: converted.stationRunDir });
+  // Dense text-only rows must count toward the same report limit in the stub.
+  driver.file.groups.get('DettEvents').channels.get('VI').values.fill('x\n'.repeat(80));
+  assert.throws(() => driver.checkPageLines(1, 1, 0.1, []), (error) => error.code === 'report-too-dense');
+});
 
 // What one page holds, against the stub's state at the page's instant and the page's own frame row.
 function checkPage(page, { title, number, count, frameRow, x, state, column, runDir, nanCurve, expectTrace, where }) {
