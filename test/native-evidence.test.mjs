@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -222,6 +222,18 @@ test('the poster refuses a HEAD other than the commit claimed, a dirty tree and 
   mkdirSync(inside, { recursive: true });
   result = await run(['--commit', head, ...args({ ...dirs, 'a5-received': inside })]);
   assert.match(result.text, /^REFUSED: the A5 received directory is inside a git working tree/);
+  const dotted = join(root, '..evidence');
+  mkdirSync(dotted);
+  result = await run(['--commit', head, ...args({ ...dirs, 'a5-received': dotted })]);
+  assert.match(result.text, /^REFUSED: the A5 received directory is inside a git working tree/);
+  rmSync(dotted, { recursive: true });
+  const sibling = join(root, '..', 'other');
+  mkdirSync(sibling);
+  for (const name of ['view.received.json', 'report.received.json']) {
+    writeFileSync(join(sibling, name), readFileSync(join(dirs['a5-received'], name)));
+  }
+  result = await run(['--commit', head, '--dry-run', ...args({ ...dirs, 'a5-received': sibling })]);
+  assert.equal(result.code, 0, result.text);
   const elsewhere = checkout(t).root;
   result = await run(['--commit', head, ...args({ ...dirs, 'a6-approved': elsewhere })]);
   assert.match(result.text, /^REFUSED: the A6 approved directory is inside a git working tree/);

@@ -50,6 +50,22 @@ laptop, carrying the aggregate verdict only (#49).
    `native-evidence-self-test` label starts it on a pull request, so the
    method can be shown failing and passing without any status on the real
    contexts.
+6. **Producer.** `tools/native-evidence-produce.ps1` writes the received
+   files. It runs the poster's checks first (clean checkout, received
+   directories outside every working tree, the run folder and the station
+   root, by real path, and empty of received files, the name rule), opens the
+   run through `tools/open-review.ps1`, starts `diadem/evidence.vbs` in that
+   DIAdem and closes, without saving, only the one DIAdem that started after
+   its launch (none if two did), also when a step after the launch fails. A
+   staging file older than the checkout is refused as stale.
+   The VBScript sets the review's cursor with the review's own cursor move at
+   two fixed positions, `open` and `mid`, and writes A5 as canonical JSON
+   without paths, times, durations or ids. A6 uses only REPORT's documented
+   `Sheet.ExportToImage` at a fixed 1684 x 1191 pixels: `report-e5` is the
+   E5 page, and `view` is the review sheet drawn on a REPORT sheet with the
+   same curves, X range and cursor, because DIAdem documents no image export
+   of a VIEW sheet; each area's texts are wrapped, else cut, to stay inside
+   the area. The desktop is never captured.
 
 ## Consequences
 
@@ -58,8 +74,10 @@ laptop, carrying the aggregate verdict only (#49).
   was taken from.
 - CI cannot check the comparison itself; it trusts a status posted with the
   operator's token from the laptop. A bot or CI token cannot satisfy the gate.
-- The `main` ruleset must require the `native-evidence` check for a merge to
-  depend on it; that is an administrator's change.
+- The `main` ruleset requires the `native-evidence` check, so a merge into
+  `main` depends on it.
+- `view` is REPORT's drawing of the review, not VIEW's own pixels; the A5
+  state records VIEW itself.
 - The real statuses are first posted by the first laptop run of A5 and A6
   (FC-LAYOUT, #55).
 

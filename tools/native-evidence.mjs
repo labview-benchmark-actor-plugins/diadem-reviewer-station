@@ -33,7 +33,7 @@ function samePath(a, b) {
 
 function isInside(child, parent) {
   const rel = relative(parent, child);
-  return samePath(child, parent) || (rel !== '' && !rel.startsWith('..') && !isAbsolute(rel));
+  return samePath(child, parent) || (rel !== '' && !(isAbsolute(rel) || rel === '..' || /^\.\.[\\/]/.test(rel)));
 }
 
 function realDir(path) {

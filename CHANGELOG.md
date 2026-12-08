@@ -8,6 +8,22 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- The A5/A6 received-file producer (DRS-REQ-025, ADR-0022 decision 6, #49): `tools/native-evidence-produce.ps1
+  -RunFolder <run> -StationRoot <root> -A5Received <dir> -A6Received <dir>` opens the run through
+  `tools/open-review.ps1`, runs the new `diadem/evidence.vbs` at two fixed cursor positions (`open`: the run's first
+  timed sample; `mid`: the ⌈W/2⌉-th written frame) and closes, without saving, only the one DIAdem that started
+  after its launch (none, and a stop, if two did). It writes
+  `diadem-open.received.json` and `diadem-mid.received.json` (canonical JSON of the VIEW, Data Portal, E1 and E5
+  state, without paths, times or ids; a drive path or a UNC prefix, two separators in a row in any mix of `\` and `/`, anywhere in a value is refused, a web URL is not) and
+  `view.received.png` and `report-e5.received.png` (REPORT
+  `Sheet.ExportToImage` at 1684 x 1191 pixels; `view`'s texts wrap, else are cut with "...", inside their areas).
+  `tools/native-evidence-produce.mjs` refuses, writing nothing, a
+  dirty checkout, a received directory inside a git working tree or already holding received files, and a broken
+  output name, as `tools/native-evidence.mjs` does, and a received directory in the run folder or station root (by
+  real path) and a staging file older than the checkout; a write failing part-way removes every file it wrote. A
+  refusal of `tools/open-review.ps1` or of the Node.js step is reported as its own line, and every failure after the
+  launch still closes the producer's DIAdem. The producer and `tools/native-evidence.mjs` count a folder whose name
+  starts with `..` as inside its parent. The test plan's laptop step names the command and positions.
 - Compare two runs, E4 (FC-LAYOUT slice B2, DRS-REQ-023, ADR-0009 decision 2, ADR-0019 decision 7, #86):
   `tools\open-review.ps1 -RunFolder <A> -StationRoot <S> -CompareRunFolder <B>` converts both runs and opens run A's
   review with run B's frame picture and text beside run A's. The runs are aligned on the n-th DETT run-close event

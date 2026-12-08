@@ -1,0 +1,577 @@
+<?xml version="1.0"?>
+<job id="ReviewEvidence">
+  <script language="VBScript"><![CDATA[
+' Stand-ins for the DIAdem objects and the review's user commands that diadem/evidence.vbs touches; no DIAdem is
+' started. test/native-evidence-produce.test.mjs writes the run's channels and the review sheets on stdin, then RUN
+' lines. The REPORT stand-in writes each exported image as text lines: the PNG export settings at export time, then
+' one line per object of the sheet.
+SetLocale 1033
+
+Class TList
+  Public Keys, Items
+  Private Sub Class_Initialize()
+    Keys = Array()
+    Items = Array()
+  End Sub
+  Public Property Get Count()
+    Count = UBound(Keys) + 1
+  End Property
+  Public Function IndexOf(key)
+    Dim i
+    IndexOf = -1
+    For i = 0 To UBound(Keys)
+      If StrComp(Keys(i), key, vbTextCompare) = 0 Then IndexOf = i
+    Next
+  End Function
+  Public Default Function Item(key)
+    Dim i
+    If VarType(key) = vbString Then i = IndexOf(key) Else i = key - 1
+    If i < 0 Or i > UBound(Keys) Then Err.Raise 9, "Test", "No item " & key
+    Set Item = Items(i)
+  End Function
+  Public Function Exists(key)
+    Exists = IndexOf(key) >= 0
+  End Function
+  Public Sub Put(key, value)
+    ReDim Preserve Keys(UBound(Keys) + 1)
+    ReDim Preserve Items(UBound(Items) + 1)
+    Keys(UBound(Keys)) = key
+    Set Items(UBound(Items)) = value
+  End Sub
+  Public Sub Remove(key)
+    Dim i, j, k, v
+    i = IndexOf(key)
+    If i < 0 Then Err.Raise 9, "Test", "No item " & key
+    k = Array()
+    v = Array()
+    For j = 0 To UBound(Keys)
+      If j <> i Then
+        ReDim Preserve k(UBound(k) + 1)
+        ReDim Preserve v(UBound(v) + 1)
+        k(UBound(k)) = Keys(j)
+        Set v(UBound(v)) = Items(j)
+      End If
+    Next
+    Keys = k
+    Items = v
+  End Sub
+End Class
+
+Class TChannel
+  Public Name, DataType, Data
+  Private Sub Class_Initialize()
+    Data = Array()
+    DataType = 3
+  End Sub
+  Public Property Get Size()
+    Size = UBound(Data) + 1
+  End Property
+  Public Property Get Values(row)
+    Dim i
+    If row < 1 Or row > Size Then Err.Raise 9, "Test", "Row " & row & " of " & Name & " is out of range."
+    If VarType(Data(row - 1)) = vbString Then
+      For i = 1 To Len(Data(row - 1))
+        If (AscW(Mid(Data(row - 1), i, 1)) And &HF800&) = &HD800& Then Err.Raise 211, "Test", "Unreadable value."
+      Next
+    End If
+    Values = Data(row - 1)
+  End Property
+End Class
+
+Class TGroup
+  Public Name, Channels
+  Private Sub Class_Initialize()
+    Set Channels = New TList
+  End Sub
+End Class
+
+Class TRoot
+  Public ChannelGroups
+  Private Sub Class_Initialize()
+    Set ChannelGroups = New TList
+  End Sub
+End Class
+
+Class TData
+  Public Root
+End Class
+
+Class TCursor
+  Public X1
+End Class
+
+Class TVCurve
+  Public XChannelName, YChannelName, [Type]
+End Class
+
+Class TVColumn
+  Public ChannelName
+End Class
+
+Class TDisplay
+  Public Curves2D, XBegin, XEnd, FileName, Text, Columns
+  Private Sub Class_Initialize()
+    Set Curves2D = New TList
+    Set Columns = New TList
+  End Sub
+End Class
+
+Class TVArea
+  Public Name, DisplayObjType, TopMargin, LeftMargin, RightMargin, BottomMargin, DisplayObj
+  Private Sub Class_Initialize()
+    Set DisplayObj = New TDisplay
+  End Sub
+End Class
+
+Class TVSheet
+  Public Name, TagTemporary, Cursor, Areas
+  Private Sub Class_Initialize()
+    Set Cursor = New TCursor
+    Cursor.X1 = 0
+    Set Areas = New TList
+  End Sub
+End Class
+
+Class TView
+  Public Sheets, ActiveSheet
+  Private Sub Class_Initialize()
+    Set Sheets = New TList
+  End Sub
+  Public Sub Refresh()
+  End Sub
+End Class
+
+Class TFont
+  Public Size, Name
+End Class
+
+Class TXY
+  Public X, Y
+End Class
+
+Class TBox
+  Public X1, X2, Y1, Y2
+End Class
+
+Class TPosition
+  Public ByCoordinate
+  Private Sub Class_Initialize()
+    Set ByCoordinate = New TBox
+  End Sub
+End Class
+
+Class TRef
+  Public Reference
+End Class
+
+Class TShape
+  Public XChannel, YChannel, XConstant
+  Private Sub Class_Initialize()
+    Set XChannel = New TRef
+    Set YChannel = New TRef
+    Set XConstant = New TRef
+  End Sub
+End Class
+
+Class TRCurve
+  Public Name, ShapeType, Shape
+  Private Sub Class_Initialize()
+    Set Shape = New TShape
+  End Sub
+End Class
+
+' As DIAdem: the names of a REPORT sheet's objects and curves are unique on the sheet and hold no point.
+Sub TakeReportName(names, name)
+  If InStr(name, ".") > 0 Then Err.Raise 1515, "Test", "Cannot use new name because a point in an object name (""."") is invalid."
+  If names.Exists(name) Then Err.Raise 1515, "Test", "Unable to create this object because an object with the name """ & name & """ already exists."
+  Call names.Add(name, True)
+End Sub
+
+Class TRCurves
+  Public List, Names
+  Private Sub Class_Initialize()
+    Set List = New TList
+  End Sub
+  Public Function Add(shapeType, name)
+    Dim curve
+    Call TakeReportName(Names, name)
+    Set curve = New TRCurve
+    curve.Name = name
+    curve.ShapeType = shapeType
+    Call List.Put(name, curve)
+    Set Add = curve
+  End Function
+End Class
+
+Class TScaling
+  Public AutoScalingType, Begin, [End]
+End Class
+
+Class TAxis
+  Public Scaling
+  Private Sub Class_Initialize()
+    Set Scaling = New TScaling
+  End Sub
+End Class
+
+Class TRObject
+  Public Name, ObjectType, Text, Font, PositionXY, Position, FileName, Curves2D, XAxis
+  Private Sub Class_Initialize()
+    Set Font = New TFont
+    Set PositionXY = New TXY
+    Set Position = New TPosition
+    Set Curves2D = New TRCurves
+    Set XAxis = New TAxis
+  End Sub
+End Class
+
+Class TRObjects
+  Public List, Names
+  Private Sub Class_Initialize()
+    Set List = New TList
+    Set Names = CreateObject("Scripting.Dictionary")
+  End Sub
+  Public Property Get Count()
+    Count = List.Count
+  End Property
+  Public Default Function Item(key)
+    Set Item = List.Item(key)
+  End Function
+  Public Function Add(objectType, name)
+    Dim item
+    Call TakeReportName(Names, name)
+    Set item = New TRObject
+    Set item.Curves2D.Names = Names
+    item.Name = name
+    item.ObjectType = objectType
+    Call List.Put(name, item)
+    Set Add = item
+  End Function
+End Class
+
+Class TDimensions
+  Public UseLocalSettings, Orientation, Ratio
+End Class
+
+Class TRSheet
+  Public Name, Objects, Dimensions
+  Private Sub Class_Initialize()
+    Set Objects = New TRObjects
+    Set Dimensions = New TDimensions
+    Dimensions.Ratio = 0.707071
+  End Sub
+  Public Sub Activate()
+    Set Report.ActiveSheet = Me
+  End Sub
+  Public Sub ExportToImage(file, kind)
+    Dim stream, i, item, j, curve
+    exported = exported + 1
+    Call Note("export:" & Name)
+    If exported = exportFail Then Err.Raise 1515, "Test", "Export failed."
+    ' As DIAdem 2026: the extension is written in capitals.
+    If LCase(Right(file, 4)) = ".png" Then file = Left(file, Len(file) - 4) & ".PNG"
+    Set stream = fso.CreateTextFile(file, False)
+    With Report.Settings.ImageExport.PNG
+      stream.WriteLine "PNG" & vbTab & kind & vbTab & .BitsPerPixel & vbTab & .UseRatio & vbTab & .Width & vbTab & .Height & vbTab & _
+        Dimensions.UseLocalSettings & vbTab & Dimensions.Orientation
+    End With
+    For i = 1 To Objects.Count
+      Set item = Objects(i)
+      If item.ObjectType = eReportObject2DAxisSystem Then
+        stream.WriteLine "A" & vbTab & item.Name & vbTab & item.XAxis.Scaling.AutoScalingType & vbTab & item.XAxis.Scaling.Begin & vbTab & item.XAxis.Scaling.End
+        For j = 1 To item.Curves2D.List.Count
+          Set curve = item.Curves2D.List(j)
+          stream.WriteLine "C" & vbTab & curve.Name & vbTab & curve.ShapeType & vbTab & curve.Shape.XChannel.Reference & vbTab & _
+            curve.Shape.YChannel.Reference & vbTab & curve.Shape.XConstant.Reference
+        Next
+      ElseIf item.ObjectType = eReportObjectImage Then
+        stream.WriteLine "I" & vbTab & item.Name & vbTab & item.FileName
+      Else
+        stream.WriteLine "T" & vbTab & item.Name & vbTab & item.Text & vbTab & item.Font.Size & vbTab & item.PositionXY.X & _
+          vbTab & item.PositionXY.Y & vbTab & Dimensions.Ratio & vbTab & item.Font.Name
+      End If
+    Next
+    stream.Close
+  End Sub
+End Class
+
+Class TRSheets
+  Public List
+  Private Sub Class_Initialize()
+    Set List = New TList
+  End Sub
+  Public Default Function Item(key)
+    Set Item = List.Item(key)
+  End Function
+  Public Function Exists(name)
+    Exists = List.Exists(name)
+  End Function
+  Public Function Add(name)
+    Dim sheet
+    If List.Exists(name) Then Err.Raise 1515, "Test", "Sheet " & name & " exists."
+    Set sheet = New TRSheet
+    sheet.Name = name
+    Call List.Put(name, sheet)
+    Set Report.ActiveSheet = sheet
+    Set Add = sheet
+  End Function
+  Public Sub Remove(name)
+    Call List.Remove(name)
+    If Report.ActiveSheet.Name = name Then Set Report.ActiveSheet = List.Items(0)
+  End Sub
+End Class
+
+Class TPng
+  Public BitsPerPixel, UseRatio, Width, Height
+End Class
+
+Class TImageExport
+  Public PNG
+  Private Sub Class_Initialize()
+    Set PNG = New TPng
+  End Sub
+End Class
+
+Class TSettings
+  Public ImageExport
+  Private Sub Class_Initialize()
+    Set ImageExport = New TImageExport
+  End Sub
+End Class
+
+Class TReport
+  Public Sheets, ActiveSheet, Settings
+  Private Sub Class_Initialize()
+    Set Settings = New TSettings
+  End Sub
+End Class
+
+Dim Data, View, Report, fso, testLog, exported, exportFail, globals, source
+Dim DrsReviewTdms, DrsShownRow, DrsEvidenceFolder, DrsEvidenceOut
+Dim ePNGBitsPerPixelRGB24, eImageExportTypePNG, eReportObjectText, eReportObjectImage, eReportObject2DAxisSystem
+Dim e2DShapeLine, e2DShapeSpikes, e2DShapeConstant, eAxisAutoScalingManual, ePageOrientationLandscape
+ePNGBitsPerPixelRGB24 = 24
+eImageExportTypePNG = 2
+eReportObjectText = 5
+eReportObjectImage = 7
+eReportObject2DAxisSystem = 1
+e2DShapeLine = 1
+e2DShapeSpikes = 4
+e2DShapeConstant = 9
+eAxisAutoScalingManual = 0
+ePageOrientationLandscape = 1
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set globals = CreateObject("Scripting.Dictionary")
+globals.CompareMode = vbTextCompare
+ExecuteGlobal fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\evidence.vbs"), 1).ReadAll
+ExecuteGlobal ReportHelpers()
+
+' diadem/report.vbs's own text-fitting helpers and their constants, as written there; the rest of report.vbs is stood in
+' for below.
+Function ReportHelpers()
+  Dim text, line, keep, name
+  ReportHelpers = ""
+  keep = False
+  For Each line In Split(Replace(fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), _
+      "..\diadem\report.vbs"), 1).ReadAll, vbCr, ""), vbLf)
+    For Each name In Array("Const DrsReportLineStep ", "Const DrsReportFont ", "Const DrsReportNarrowEm ", "Const DrsReportWideEm ")
+      If Left(line, Len(name)) = name Then ReportHelpers = ReportHelpers & line & vbLf
+    Next
+    For Each name In Array("DrsReportEm(", "DrsReportFitChars(", "DrsReportWrap(", "DrsReportCut(")
+      If Left(line, Len("Function " & name)) = "Function " & name Then keep = True
+    Next
+    If keep Then ReportHelpers = ReportHelpers & line & vbLf
+    If keep And line = "End Function" Then keep = False
+  Next
+End Function
+
+Sub Note(entry)
+  If Len(testLog) > 0 Then testLog = testLog & ";"
+  testLog = testLog & entry
+End Sub
+
+' The review's user commands evidence.vbs calls (diadem/review.vbs, diadem/report.vbs), reduced to what it reads.
+Function ItemInfoGet(name)
+  ItemInfoGet = globals.Exists(name)
+End Function
+
+Sub GlobalDim(name)
+  globals(name) = True
+End Sub
+
+Sub ProcessMessages()
+End Sub
+
+Function DrsIsReviewSheet(sheet)
+  DrsIsReviewSheet = (sheet.Name = "DRS Review" And sheet.TagTemporary = "drs-review/run@1")
+End Function
+
+Function DrsText(channel, row, fallback)
+  Dim text
+  On Error Resume Next
+  text = "" & channel.Values(row)
+  If Err.Number = 0 Then DrsText = text Else DrsText = fallback
+  Err.Clear
+End Function
+
+' The cursor and the last written frame at or before it, as DrsCursorChanged sets DrsShownRow.
+Sub DrsSetCursor(x)
+  Dim frames, row
+  Call Note("cursor:" & DrsEvidenceNumber(x))
+  View.Sheets("DRS Review").Cursor.X1 = x
+  Set frames = Data.Root.ChannelGroups("Frames").Channels
+  DrsShownRow = 0
+  For row = 1 To frames("Time_s").Size
+    If frames("Time_s").Values(row) <= x And frames("Written").Values(row) = 1 Then DrsShownRow = row
+  Next
+  If DrsShownRow > 0 Then View.Sheets("DRS Review").Areas("Frame").DisplayObj.FileName = "C:\runs\run-x\" & frames("Image").Values(DrsShownRow)
+End Sub
+
+Sub DrsReportText(sheet, name, text, x, y, size, font)
+  With sheet.Objects.Add(eReportObjectText, name)
+    .Text = text
+    .Font.Size = size
+    If IsEmpty(font) Then .Font.Name = "Arial" Else .Font.Name = font
+    .PositionXY.X = x
+    .PositionXY.Y = y
+  End With
+End Sub
+
+Sub DrsReportPage(fso, title, page, pageCount, frameRow, x)
+  Dim sheet
+  Call Note("page:" & DrsEvidenceNumber(x))
+  Set sheet = Report.Sheets.Add("DRS Report")
+  sheet.Dimensions.UseLocalSettings = True
+  sheet.Dimensions.Orientation = ePageOrientationLandscape
+  Call DrsReportText(sheet, "Title", title, 3, 96, 2.2, Empty)
+  If DrsShownRow > 0 Then
+    With sheet.Objects.Add(eReportObjectImage, "Frame")
+      .FileName = "C:\stations\one\runs\run-x\" & Data.Root.ChannelGroups("Frames").Channels("Image").Values(DrsShownRow)
+      .Position.ByCoordinate.X1 = 3
+      .Position.ByCoordinate.X2 = 45
+      .Position.ByCoordinate.Y1 = 30
+      .Position.ByCoordinate.Y2 = 90
+    End With
+  End If
+  Call DrsReportText(sheet, "Line 1", "Instant: " & x & " s (page " & page & " of " & pageCount & ")", 48, 90, 1.5, "Courier New")
+End Sub
+
+Function Unhex(text)
+  Dim i
+  Unhex = ""
+  For i = 1 To Len(text) Step 4
+    Unhex = Unhex & ChrW(CLng("&H" & Mid(text, i, 4)))
+  Next
+End Function
+
+' S<hex> text, anything else a number with "." as the decimal sign.
+Function Decode(token)
+  If Left(token, 1) = "S" Then Decode = Unhex(Mid(token, 2)) Else Decode = CDbl(token)
+End Function
+
+Function Values(fields, first)
+  Dim i, list
+  list = Array()
+  For i = first To UBound(fields)
+    ReDim Preserve list(UBound(list) + 1)
+    list(UBound(list)) = Decode(fields(i))
+  Next
+  Values = list
+End Function
+
+Function ReportNames()
+  Dim name
+  ReportNames = Report.ActiveSheet.Name
+  For Each name In Report.Sheets.List.Keys
+    ReportNames = ReportNames & "|" & name
+  Next
+End Function
+
+Dim line, fields, group, channel, sheet, area, item, settings
+Set Data = New TData
+Set Data.Root = New TRoot
+Set View = New TView
+Set Report = New TReport
+Set Report.Sheets = New TRSheets
+Call Report.Sheets.Add("Operator sheet")
+Call Report.Sheets.Add("Second sheet")
+Call Report.Sheets("Operator sheet").Activate()
+With Report.Settings.ImageExport.PNG
+  .BitsPerPixel = 8
+  .UseRatio = True
+  .Width = 640
+  .Height = 480
+End With
+exported = 0
+exportFail = 0
+Do Until WScript.StdIn.AtEndOfStream
+  line = WScript.StdIn.ReadLine
+  If Len(line) > 0 Then
+    fields = Split(line, vbTab)
+    Select Case fields(0)
+      Case "C"
+        If Not Data.Root.ChannelGroups.Exists(fields(1)) Then
+          Set group = New TGroup
+          group.Name = fields(1)
+          Call Data.Root.ChannelGroups.Put(fields(1), group)
+        End If
+        Set channel = New TChannel
+        channel.Name = fields(2)
+        channel.Data = Values(fields, 3)
+        Call Data.Root.ChannelGroups(fields(1)).Channels.Put(fields(2), channel)
+      Case "SHEET"
+        Set sheet = New TVSheet
+        sheet.Name = Unhex(fields(1))
+        sheet.TagTemporary = Unhex(fields(2))
+        Call View.Sheets.Put(sheet.Name, sheet)
+        Set View.ActiveSheet = sheet
+      Case "AREA"
+        Set area = New TVArea
+        area.Name = Unhex(fields(1))
+        area.DisplayObjType = fields(2)
+        area.TopMargin = CDbl(fields(3))
+        area.LeftMargin = CDbl(fields(4))
+        area.RightMargin = CDbl(fields(5))
+        area.BottomMargin = CDbl(fields(6))
+        If UBound(fields) >= 7 Then area.DisplayObj.Text = Unhex(fields(7))
+        Call sheet.Areas.Put(area.Name, area)
+      Case "CURVE"
+        Set item = New TVCurve
+        item.XChannelName = Unhex(fields(1))
+        item.YChannelName = Unhex(fields(2))
+        item.Type = fields(3)
+        Call area.DisplayObj.Curves2D.Put(item.YChannelName, item)
+      Case "RANGE"
+        area.DisplayObj.XBegin = CDbl(fields(1))
+        area.DisplayObj.XEnd = CDbl(fields(2))
+      Case "COLUMN"
+        Set item = New TVColumn
+        item.ChannelName = Unhex(fields(1))
+        Call area.DisplayObj.Columns.Put(item.ChannelName, item)
+      Case "ACTIVE"
+        Set View.ActiveSheet = View.Sheets(Unhex(fields(1)))
+      Case "OPEN"
+        DrsReviewTdms = "run.tdms"
+        Call GlobalDim("DrsReviewTdms")
+      Case "BUSY"
+        Call Report.Sheets.Add(Unhex(fields(1)))
+        Call Report.Sheets("Operator sheet").Activate()
+      Case "EXPORTFAIL"
+        exportFail = CLng(fields(1))
+      Case "RUN"
+        testLog = ""
+        exported = 0
+        Call DrsEvidenceInit()
+        DrsEvidenceFolder = fields(1)
+        DrsEvidenceOut = "pending"
+        Call DrsEvidenceRun()
+        With Report.Settings.ImageExport.PNG
+          settings = .BitsPerPixel & "|" & .UseRatio & "|" & .Width & "|" & .Height
+        End With
+        WScript.Echo "R" & vbTab & DrsEvidenceOut & vbTab & DrsEvidenceHex(testLog) & vbTab & DrsEvidenceHex(ReportNames()) & _
+          vbTab & settings & vbTab & DrsEvidenceNumber(View.Sheets("DRS Review").Cursor.X1)
+    End Select
+  End If
+Loop
+  ]]></script>
+</job>

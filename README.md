@@ -399,7 +399,9 @@ names the repository and lists its requirements and API elements.
 ## Releases
 
 A release comes from a `release/*` pull request into `main` and is tagged `vX.Y.Z` on the merge commit. Besides the
-checks above, it needs the verdicts of approval checks A5 and A6, which only the DIAdem laptop can run: the laptop
+checks above, it needs the verdicts of approval checks A5 and A6, which only the DIAdem laptop can run: on a clean
+checkout of the commit, `tools/native-evidence-produce.ps1` opens a finished run in DIAdem and writes the received
+files outside the repository, and the laptop
 posts them as the commit statuses `drs/A5` and `drs/A6` with `tools/native-evidence.mjs`, carrying the verdict and
 aggregate numbers only ([ADR-0022](docs/architecture/adr/ADR-0022-native-evidence-as-same-commit-statuses.md)). The
 `native-evidence` workflow fails the release pull request's head, the push to `main` and the `v*` tag unless both are
