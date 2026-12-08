@@ -336,6 +336,30 @@ test('T-029.4: NI I/O Trace XML times that mix decimal separators are refused, i
     assert.deepEqual(failedReasons(await checkTraces({ runDir: s.run.runDir })), ['split-traces']);
   }
 
+  // Each file is checked on its own before it is compared with the set: a numbered part that mixes separators within
+  // itself, after a clean period base, is that part's bad export, whether its first fractional time agrees with the
+  // base or not. The check's result names no file (DRS-REQ-024), so the refusal its default source raised is observed
+  // to see which file the check refused, and its result is asserted to give the bad-export finding unnamed.
+  const internallyMixed = [
+    ['.,', `line 9: call 0 has the time ${time} with a comma before its fraction, but call 0 at line 5 has ${time} with a period`],
+    [',.', `line 9: call 0 has the time ${time} with a period before its fraction, but call 0 at line 5 has ${time} with a comma`],
+  ];
+  await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([first], { offsetMinutes: 60 }));
+  await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), ioTraceXmlExport([third], { offsetMinutes: 60 }));
+  for (const [separators, message] of internallyMixed) {
+    await writeFile(join(s.nitraces, 'niiotrace.000001.xml'), withSeparators(ioTraceXmlExport([second], { offsetMinutes: 60 }), separators));
+    const expected = new RegExp(`^niiotrace\\.000001\\.xml ${message}; one NI I/O Trace XML export uses one decimal separator \\(ADR-0014\\)$`);
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'bad-export', expected);
+    const source = ioTraceExportSource();
+    const seen = [];
+    const visa = (context) => source(context).catch((error) => { seen.push(error); throw error; });
+    const checked = await checkTraces({ runDir: s.run.runDir, visa });
+    assert.deepEqual(seen.map(({ code, message: text }) => [code, expected.test(text)]), [['bad-export', true]], seen.map(String).join('\n'));
+    assert.deepEqual(checked.findings.filter(({ level }) => level === 'fail').map(({ id, reason, message: text }) => [id, reason, text]),
+      [['iotrace-export', 'bad-export', 'The NI I/O Trace export is not in a format the converter reads, so conversion refuses the run.']], separators);
+    assert.doesNotMatch(JSON.stringify(checked), /niiotrace/);
+  }
+
   // A file or part whose times are all whole seconds has no separator, so it mixes with neither.
   await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([first], { offsetMinutes: 60 }).replace(/(time="\d\d:\d\d:\d\d)\.\d{4}"/g, '$1"'));
   await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), ioTraceXmlExport([third], { offsetMinutes: 60, decimalSeparator: ',' }));

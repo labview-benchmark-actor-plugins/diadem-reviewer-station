@@ -184,9 +184,12 @@ forms it knows.
 2. **One separator per writer.** One NI writer uses one regional format. An
    export whose fractional times mix the period and the comma is refused with
    `bad-export`, naming the line and call of the differing time and of the
-   first. A split set (amendment 2, item 4) whose files mix them is refused
-   with `split-traces`, since its files then come from different sources.
-   Whole-second times carry no separator and mix with neither.
+   first. Each file of a split set (amendment 2, item 4) is checked so on its
+   own first, so a part that mixes them is refused with `bad-export` naming
+   that part. Only a set whose files each use one separator, but not the same
+   one, is refused with `split-traces`, since its files then come from
+   different sources. Whole-second times carry no separator and mix with
+   neither.
 3. **DETT text and CSV unchanged.** DETT text times remain period-only, as the
    native evidence shows; a comma there is refused with `relative-time`, as
    before. The CSV fallback is unchanged until a native comma-locale CSV

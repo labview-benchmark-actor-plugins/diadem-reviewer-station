@@ -104,6 +104,10 @@ const REFUSALS = [
     await writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(run.visaCalls.slice(0, 2), { offsetMinutes: 60, decimalSeparator: ',' }));
     await writeFile(join(nitraces, 'invented-capture.000001.xml'), ioTraceXmlExport(run.visaCalls.slice(1), { offsetMinutes: 60 }));
   }), (s) => pairWith(s.run.dettTrace), 'split-traces', 'iotrace-export'],
+  ['an I/O Trace XML split part that mixes decimal separators after a period base', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false }, async ({ run, nitraces }) => {
+    await writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(run.visaCalls.slice(0, 2), { offsetMinutes: 60 }));
+    await writeFile(join(nitraces, 'invented-capture.000001.xml'), ioTraceXmlExport(run.visaCalls.slice(1), { offsetMinutes: 60 }).replace(/(<output time="\d\d:\d\d:\d\d)\./, '$1,'));
+  }), (s) => pairWith(s.run.dettTrace), 'bad-export', 'iotrace-export'],
   ['I/O Trace calls over 12 hours', () => syntheticRun({ dettText: { offsetMinutes: 0 }, visa: { offsetsUs: [-HOUR_US, 5 * HOUR_US, 11 * HOUR_US + 1_000_000] }, iotrace: { format: 'xml', offsetMinutes: 0 } }), (s) => pairWith(s.run.dettTrace), 'time-span', 'iotrace-export'],
   ['traces too long for the Uniform group', () => syntheticRun({ dett: { offsetsUs: [-5 * HOUR_US, 1, 5 * HOUR_US] } }), (s) => pairWith(s.run.dettTrace), 'uniform-limit', 'trace-span-limit'],
 ];

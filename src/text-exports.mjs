@@ -340,8 +340,9 @@ function parseStatusCode(text) {
  * that is not at the start of the file, does not match its grammar or names an encoding other than UTF-8; outside the
  * root element only S may stand, and no CDATA section. Line ends and attribute values are normalised as XML 1.0 does.
  * Times have a period or, as a decimal-comma regional format writes them, a comma before their fraction; one export
- * uses one of them, and `family` (one object shared by the files of a split set) carries the first fractional time's
- * separator across its files, so a set whose files mix them is refused too (ADR-0014).
+ * uses one of them. Each file is checked against its own first fractional time as it is read, and only then is its
+ * separator compared with the one `family` (one object shared by the files of a split set) carries from the set's
+ * earlier files, so a file that mixes them is its own bad export and a set whose files differ is refused (ADR-0014).
  */
 export function parseIoTraceXml(source, file, { family = {} } = {}) {
   // End-of-line handling (XML 1.0 section 2.11): CRLF and a lone CR become LF, in CDATA too; &#13; stays a CR.
@@ -353,18 +354,17 @@ export function parseIoTraceXml(source, file, { family = {} } = {}) {
     return line;
   };
   const fail = (message, position = i) => refuse('bad-export', `${file} line ${lineAt(position)}: ${message} (ADR-0014)`);
+  const mixedTime = ({ separator, time, k }) => `call ${k} has the time ${quotedField(time)} with ${separatorName(separator)} before its fraction, but`;
+  const earlierTime = ({ separator, time, k, line }) => `call ${k} at line ${line} has ${quotedField(time)} with ${separatorName(separator)}`;
+  let documentFirst;
   const checkSeparator = ({ separator }, time, k, position) => {
     if (separator === null) return;
-    const first = family.firstSeparator;
-    if (first === undefined) {
-      family.firstSeparator = { separator, file, k, time, line: lineAt(position) };
+    if (documentFirst === undefined) {
+      documentFirst = { separator, file, k, time, line: lineAt(position) };
       return;
     }
-    if (first.separator === separator) return;
-    const mixed = `call ${k} has the time ${quotedField(time)} with ${separatorName(separator)} before its fraction, but`;
-    const earlier = `call ${first.k} at line ${first.line} has ${quotedField(first.time)} with ${separatorName(first.separator)}`;
-    if (first.file === file) fail(`${mixed} ${earlier}; one NI I/O Trace XML export uses one decimal separator`, position);
-    refuse('split-traces', `${file} line ${lineAt(position)}: ${mixed} ${first.file} ${earlier}; the files of one NI I/O Trace XML split set come from one writer and use one decimal separator (ADR-0014)`);
+    if (documentFirst.separator === separator) return;
+    fail(`${mixedTime({ separator, time, k })} ${earlierTime(documentFirst)}; one NI I/O Trace XML export uses one decimal separator`, position);
   };
   const notChar = XML_NOT_CHAR.exec(text);
   if (notChar !== null) fail(`a character U+${notChar[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} that XML 1.0 does not allow`, notChar.index);
@@ -529,6 +529,13 @@ export function parseIoTraceXml(source, file, { family = {} } = {}) {
   }
   if (stack.length > 0) fail(`<${stack[stack.length - 1].name}> does not end`, stack[stack.length - 1].position);
   if (!rootSeen) fail('no <iotracelog> element');
+  const setFirst = family.firstSeparator;
+  if (documentFirst !== undefined) {
+    if (setFirst === undefined) family.firstSeparator = documentFirst;
+    else if (setFirst.separator !== documentFirst.separator) {
+      refuse('split-traces', `${file} line ${documentFirst.line}: ${mixedTime(documentFirst)} ${setFirst.file} ${earlierTime(setFirst)}; the files of one NI I/O Trace XML split set come from one writer and use one decimal separator (ADR-0014)`);
+    }
+  }
   return calls;
 }
 
