@@ -24,7 +24,8 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { dettLimits as resolveDettLimits, readDettFile } from './dett.mjs';
 import { correlate } from './correlate.mjs';
@@ -149,28 +150,65 @@ async function lbaRunMarker(dir) {
   return null;
 }
 
+/** Where a `NITraces` entry of `dir` that is a link or junction leads, canonical, or null when it is none. */
+async function redirectedInbox(dir) {
+  const entry = join(dir, NITRACES_DIR);
+  try {
+    if (!(await lstat(entry)).isSymbolicLink()) return null;
+    try {
+      return { entry, target: await realpath(entry) };
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      // A dangling link: where it would lead once its target is made.
+      return { entry, target: await realpathOfExisting(resolve(dir, await readlink(entry))) };
+    }
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    return { entry, unreadable: error.code };
+  }
+}
+
+function insideRedirectedInbox(path, inbox) {
+  if (inbox === null) return null;
+  if (inbox.unreadable) return { dir: dirname(inbox.entry), marker: null, reason: `its ${NITRACES_DIR} link cannot be resolved: ${inbox.unreadable}` };
+  if (isWithin(path, inbox.target)) return { dir: inbox.target, marker: null, reason: `the target of the trace inbox link ${inbox.entry}` };
+  return null;
+}
+
 /**
  * The nearest folder at or above `path` that LBA owns, or null: a `NITraces` folder (a run's traces or the trace
  * inbox), a folder holding a capture marker (CAPTURE_MARKERS), or a `run-<uuid>` folder holding `NITraces`. A folder
- * holding only `NITraces` under another name, such as the profile that holds the inbox, is not a run. `reason` says
- * why. Fails closed on an unreadable folder.
+ * holding only `NITraces` under another name, such as the profile that holds the inbox, is not a run. A `NITraces`
+ * entry that is a link or junction excludes its canonical target too: in every folder at or above `path`, and, on
+ * Windows, the capture account's inbox `%USERPROFILE%\NITraces` wherever it leads (LBA ADR-0102). `reason` says why.
+ * Fails closed on an unreadable folder or inbox link.
  */
 export async function enclosingLbaRun(path) {
   for (let dir = path; ; dir = dirname(dir)) {
     if (isNitracesDir(dir)) return { dir, marker: null, reason: "a run's traces or the trace inbox" };
     const marker = await lbaRunMarker(dir);
     if (marker !== null) return { dir, marker, reason: `it holds ${marker}` };
-    if (dirname(dir) === dir) return null;
+    const redirected = insideRedirectedInbox(path, await redirectedInbox(dir));
+    if (redirected !== null) return redirected;
+    if (dirname(dir) === dir) break;
   }
+  return process.platform === 'win32' ? insideRedirectedInbox(path, await redirectedInbox(homedir())) : null;
+}
+
+/** What enclosingLbaRun found, for a message: the folder, what it is, and why. */
+export function describeLbaRun(run) {
+  const what = run.marker !== null ? 'the LBA run folder' : isNitracesDir(run.dir) ? `the ${NITRACES_DIR} folder` : 'the folder';
+  return `${what} ${run.dir} (${run.reason})`;
 }
 
 /**
  * Check a station root before any input is read (DRS-REQ-014). The root, and the folder the run would go to,
  * `<root>/<run folder name>`, are each checked by the path as given and by its real path (that of the nearest
  * existing ancestor while it does not exist): refused inside a `captures/run-*` folder (ADR-0002), equal to or
- * inside the run folder, and equal to or inside any folder that enclosingLbaRun finds (a `NITraces` folder, a folder
- * holding a capture marker, a `run-<uuid>` folder holding `NITraces`), up to the filesystem root. A station output
- * folder (run.tdms only) holds no marker, and a profile holding the `NITraces` inbox is no run. Returns the absolute root.
+ * inside the run folder, and equal to or inside any folder that enclosingLbaRun finds (a `NITraces` folder, the
+ * canonical target of a `NITraces` link or junction, a folder holding a capture marker, a `run-<uuid>` folder holding
+ * `NITraces`), up to the filesystem root. A station output folder (run.tdms only) holds no marker, and a profile
+ * holding the `NITraces` inbox is no run. Returns the absolute root.
  */
 export async function checkStationRoot(stationRoot, runDir) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
@@ -192,8 +230,7 @@ export async function checkStationRoot(stationRoot, runDir) {
     }
     const run = await enclosingLbaRun(path);
     if (run !== null) {
-      const where = run.marker === null ? `the ${NITRACES_DIR} folder ${run.dir}` : `the LBA run folder ${run.dir}`;
-      refuse('root-in-run', `the station root ${stationRoot} puts the run inside ${where} (${run.reason}); the converter never writes inside a run (DRS-REQ-014)`);
+      refuse('root-in-run', `the station root ${stationRoot} puts the run inside ${describeLbaRun(run)}; the converter never writes inside a run (DRS-REQ-014)`);
     }
   }
   return absolute;

@@ -32,6 +32,9 @@ Const DrsReportMinFont = 1
 Const DrsReportCaptureMarkers = "capture.json|ring.json|frames.jsonl|resources.jsonl|gpu.jsonl|gpu.json"
 Const DrsReportNitraces = "NITraces"
 Const DrsReportRunDirectory = "^run-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+' node -e: exit 3 when argv[2] (its nearest existing folder resolved) is the canonical target of the link argv[1], or
+' inside it; a dangling link counts by where it would lead. Lower case, as Windows paths compare.
+Const DrsReportInsideLink = "const f=require('fs'),p=require('path');const c=(h)=>{let t='';for(;;){try{return p.join(f.realpathSync.native(h),t)}catch(e){const d=p.dirname(h);if(d===h)return p.join(h,t);t=p.join(p.basename(h),t);h=d}}};const j=process.argv[1],x=process.argv[2];let g;try{g=f.realpathSync.native(j)}catch(e){g=c(p.resolve(p.dirname(j),f.readlinkSync(j)))}const r=p.relative(g.toLowerCase(),c(p.resolve(x)).toLowerCase());process.exit(r===''||(r!=='..'&&!r.startsWith('..'+p.sep)&&!p.isAbsolute(r))?3:0)"
 Const DrsReportSheet = "DRS Report"
 
 Sub DrsReportRefuse(code, message)
@@ -318,7 +321,7 @@ Function DrsReportFolder(fso, runFolder)
 End Function
 
 Sub DrsReportCheckTarget(fso, path, runFolder)
-  Dim parts, i, folder, name, why, markers, runName
+  Dim parts, i, folder, name, why, markers, runName, longName, profile
   Set runName = New RegExp
   runName.Pattern = DrsReportRunDirectory
   runName.IgnoreCase = True
@@ -337,10 +340,16 @@ Sub DrsReportCheckTarget(fso, path, runFolder)
       why = ""
       ' FILE_ATTRIBUTE_REPARSE_POINT: a link or junction could lead into a run folder.
       If (fso.GetFolder(folder).Attributes And 1024) <> 0 Then why = "is a link or junction"
-      If Len(why) = 0 And StrComp(fso.GetFileName(folder), DrsReportNitraces, vbTextCompare) = 0 Then why = "is a " & _
+      longName = DrsReportLongName(fso, folder)
+      If Len(why) = 0 And IsEmpty(longName) Then why = "has a short (8.3) name whose long name DRS cannot read"
+      If Len(why) = 0 And StrComp(longName, DrsReportNitraces, vbTextCompare) = 0 Then why = "is a " & _
         DrsReportNitraces & " folder, a run's traces or the trace inbox"
+      If Len(why) = 0 And LCase(Left(longName, 4)) = "run-" And Len(fso.GetParentFolderName(folder)) > 0 Then
+        If StrComp(DrsReportLongName(fso, fso.GetParentFolderName(folder)), "captures", vbTextCompare) = 0 Then why = _
+          "is a captures\run-* folder, where LBA keeps its runs"
+      End If
       markers = DrsReportCaptureMarkers
-      If runName.Test(fso.GetFileName(folder)) Then markers = markers & "|" & DrsReportNitraces
+      If runName.Test(longName) Then markers = markers & "|" & DrsReportNitraces
       For Each name In Split(markers, "|")
         If Len(why) = 0 Then
           If fso.FileExists(fso.BuildPath(folder, name)) Or fso.FolderExists(fso.BuildPath(folder, name)) Then why = "holds " & name & ", so it is an LBA run folder"
@@ -348,9 +357,52 @@ Sub DrsReportCheckTarget(fso, path, runFolder)
       Next
       If Len(why) > 0 Then Call DrsReportRefuse("report-target", "DRS will not write the report under " & folder & ": it " & _
         why & " (DRS-REQ-014). Nothing was saved.")
+      Call DrsReportCheckInboxLink(fso, path, fso.BuildPath(folder, DrsReportNitraces))
     End If
     folder = fso.GetParentFolderName(folder)
   Loop
+  profile = CreateObject("WScript.Shell").Environment("Process")("USERPROFILE")
+  If Len(profile) > 0 Then Call DrsReportCheckInboxLink(fso, path, fso.BuildPath(profile, DrsReportNitraces))
+End Sub
+
+' The folder's long name, or Empty when it cannot be read: a path may name a folder by its 8.3 short name, such as
+' RUN-00~1, which no name rule matches. FileSystemObject keeps the name as given, so the shell resolves it.
+Function DrsReportLongName(fso, folder)
+  Dim item
+  DrsReportLongName = fso.GetFileName(folder)
+  If InStr(DrsReportLongName, "~") = 0 Then Exit Function
+  DrsReportLongName = Empty
+  On Error Resume Next
+  Set item = CreateObject("Shell.Application").NameSpace(fso.GetAbsolutePathName(folder))
+  If Err.Number = 0 Then
+    If Not item Is Nothing Then
+      If InStr(item.Self.Path, ":\") = 2 Or Left(item.Self.Path, 2) = "\\" Then DrsReportLongName = fso.GetFileName(item.Self.Path)
+    End If
+  End If
+  On Error GoTo 0
+  Err.Clear
+End Function
+
+' A NITraces entry that is a link or junction excludes its canonical target, as checkStationRoot in src/convert.mjs
+' does (LBA ADR-0102): for the inbox in each folder above the report and for the capture account's inbox
+' %USERPROFILE%\NITraces. FileSystemObject cannot read where a junction leads, so Node.js, which the station needs to
+' open a review, resolves both paths: exit 0 outside the target, 3 inside it, anything else refused.
+Sub DrsReportCheckInboxLink(fso, path, inbox)
+  Dim code, cause
+  If Not fso.FolderExists(inbox) Then Exit Sub
+  If (fso.GetFolder(inbox).Attributes And 1024) = 0 Then Exit Sub
+  cause = Empty
+  On Error Resume Next
+  code = DrsRunNode("""node"" -e """ & DrsReportInsideLink & """ " & DrsArg(inbox) & " " & DrsArg(path))
+  If Err.Number <> 0 Then cause = "Node.js could not be started: " & DrsClause(Err.Description)
+  On Error GoTo 0
+  Err.Clear
+  If IsEmpty(cause) And code = 3 Then cause = "it is inside the target of the trace inbox link " & inbox & _
+    ", where LBA collects traces"
+  If IsEmpty(cause) And code <> 0 Then cause = "DRS could not resolve where the trace inbox link " & inbox & _
+    " leads (exit code " & code & ")"
+  If Not IsEmpty(cause) Then Call DrsReportRefuse("report-target", "DRS will not write the report under " & path & ": " & _
+    cause & " (DRS-REQ-014). Nothing was saved.")
 End Sub
 
 Function DrsReportWithin(fso, path, folder)

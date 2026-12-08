@@ -25,8 +25,8 @@
 // The sidecar's lock is held through the conversion and the publishing of run.tdms, so a step that started later
 // waits (up to TOOL_LOCK_TIMEOUT_MS) and its marker set is the one published. --result is checked before any edit or
 // lock, and again before it is written: outside the run folder, outside any other LBA run (a captures\run-* folder, or
-// a folder at or above it that LBA owns, as checkStationRoot finds one: a NITraces folder, a folder holding a capture
-// marker or a run-<uuid> folder holding NITraces) and outside the station root,
+// a folder at or above it that LBA owns, as checkStationRoot finds one: a NITraces folder or the target of a NITraces
+// link, a folder holding a capture marker or a run-<uuid> folder holding NITraces) and outside the station root,
 // which holds each run's station markers, both as given and once links on its path are resolved; and not itself a link
 // or anything but a file. It is written as a new file renamed over that name, so a link put there meanwhile is
 // replaced, never followed. A refused --result writes nothing and exits with its reason's code in RESULT_EXIT, the
@@ -40,7 +40,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { validInstant } from '../src/agent-contract.mjs';
 import {
-  addStationMarker, ConvertRefusal, convertRun, enclosingLbaRun, insideCapturesRun, isWithin, realpathOfExisting, removeStationMarker,
+  addStationMarker, ConvertRefusal, convertRun, describeLbaRun, enclosingLbaRun, insideCapturesRun, isWithin, realpathOfExisting, removeStationMarker,
 } from '../src/convert.mjs';
 import { parseUtcOffset } from '../src/text-exports.mjs';
 
@@ -179,7 +179,7 @@ export async function resultTarget(args) {
   for (const dir of new Set([dirname(given), folder])) {
     const run = await enclosingLbaRun(dir);
     if (run !== null) {
-      const why = run.marker === null ? `${run.dir} is a NITraces folder, ${run.reason}` : `${run.dir} holds ${run.marker}`;
+      const why = run.marker !== null ? `${run.dir} holds ${run.marker}` : describeLbaRun(run);
       return refuse('lba-run', `Give --result outside any LBA run folder (${why})`);
     }
   }

@@ -63,8 +63,9 @@ later, as CI runs.
     per group, `absent_inputs` and the UTC offset as JSON. It only reads the run folder; it refuses a station root inside a
     `captures\run-*` folder or inside any LBA run folder (one holding `capture.json`, `frames.jsonl` or another capture
     marker, wherever it is, or a `run-<uuid>` folder holding `NITraces`) or inside any `NITraces` folder, the trace
-    inbox included, before it reads anything; a profile holding the inbox is not a run, so a station root under it is
-    accepted. It also refuses an LBA schema string it does not know. The
+    inbox included, before it reads anything. A `NITraces` entry that is a link or junction excludes its target too, in
+    any folder above the station root and, on Windows, `%USERPROFILE%\NITraces` wherever it leads. A profile holding
+    the inbox is not a run, so a station root under it is accepted. It also refuses an LBA schema string it does not know. The
     traces are in the run's `NITraces` folder
     ([ADR-0014](docs/architecture/adr/ADR-0014-trace-recording-convention.md)): at most one `.det`, `.txt`,
     `.nitrace` and `.csv`, and one XML base plus contiguous six-digit parts (`trace.000001.xml`, ...).

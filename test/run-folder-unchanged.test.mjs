@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { open as openAsync, rename as renameAsync, rm as rmAsync } from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -409,8 +410,32 @@ test('T-014.4: a station root that already holds earlier run-<uuid>/run.tdms out
   assert.deepEqual(readdirSync(next.stationRunDir), ['run.tdms']);
 });
 
-test('T-014.5: a profile holding the NITraces inbox is no run; the inbox, a run-<uuid> with NITraces, and NITraces beside a capture marker are (#108)', async () => {
-  const base = join(work.dir, 'inbox');
+/** A synthetic tree under the system temporary folder, by its real path, removed after the test. */
+function tempTree(t, label) {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), `drs-${label}-`)));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A junction (a directory link elsewhere) at `path` to `target`; on Windows a link that cannot be made fails the test. */
+function mustLink(target, path) {
+  mkdirSync(dirname(path), { recursive: true });
+  const made = tryLink(target, path);
+  if (process.platform === 'win32') assert.ok(made, `the junction ${path} could not be made`);
+  return made;
+}
+
+async function refusedRoot(stationRoot, run, includes, label) {
+  await assert.rejects(checkStationRoot(stationRoot, run), (error) => {
+    assert.ok(error instanceof ConvertRefusal, String(error));
+    assert.equal(error.code, 'root-in-run');
+    assert.ok(error.message.includes(includes), `${label}: ${error.message}`);
+    return true;
+  }, label);
+}
+
+test('T-014.5: a profile holding the NITraces inbox is no run; the inbox, a run-<uuid> with NITraces, and NITraces beside a capture marker are (#108)', async (t) => {
+  const base = tempTree(t, 'inbox');
   const profile = join(base, 'Users', 'operator');
   const inbox = join(profile, 'NITraces');
   mkdirSync(inbox, { recursive: true });
@@ -418,14 +443,7 @@ test('T-014.5: a profile holding the NITraces inbox is no run; the inbox, a run-
   const runName = ['run', '00000000-0000-4000-8000-00000000000b'].join('-');
   const run = join(base, 'elsewhere', runName);
   mkdirSync(run, { recursive: true });
-  const refused = async (stationRoot, includes, label) => {
-    await assert.rejects(checkStationRoot(stationRoot, run), (error) => {
-      assert.ok(error instanceof ConvertRefusal, String(error));
-      assert.equal(error.code, 'root-in-run');
-      assert.ok(error.message.includes(includes), `${label}: ${error.message}`);
-      return true;
-    }, label);
-  };
+  const refused = (stationRoot, includes, label) => refusedRoot(stationRoot, run, includes, label);
 
   const station = join(profile, 'Documents', 'drs-station');
   assert.equal(await checkStationRoot(station, run), station, 'a station root under a profile holding the inbox is accepted');
@@ -436,8 +454,9 @@ test('T-014.5: a profile holding the NITraces inbox is no run; the inbox, a run-
   await refused(join(profile, 'nitraces', 'station'), `the NITraces folder ${join(profile, 'nitraces')}`, 'a NITraces folder in another case');
 
   const link = join(profile, 'Documents', 'inbox-link');
-  if (process.platform === 'win32' && tryLink(inbox, link)) {
+  if (mustLink(inbox, link)) {
     await refused(join(link, 'station'), `the NITraces folder ${inbox}`, 'reached through a junction into the inbox');
+    await refused(link, `the NITraces folder ${inbox}`, 'the junction into the inbox itself');
   }
 
   const tracesOnly = join(base, 'captures-elsewhere', runName);
@@ -451,6 +470,55 @@ test('T-014.5: a profile holding the NITraces inbox is no run; the inbox, a run-
   await refused(join(withCapture, 'station'), `the LBA run folder ${withCapture} (it holds capture.json)`, 'NITraces beside capture.json');
 });
 
+test('T-014.5: a NITraces inbox that is a junction excludes its target, also through another junction or before the target exists (#108)', async (t) => {
+  const base = tempTree(t, 'redirected-inbox');
+  const runName = ['run', '00000000-0000-4000-8000-00000000000c'].join('-');
+  const run = join(base, 'elsewhere', runName);
+  mkdirSync(run, { recursive: true });
+  const profile = join(base, 'Users', 'operator');
+  const store = join(profile, 'trace-store');
+  mkdirSync(store, { recursive: true });
+  const inbox = join(profile, 'NITraces');
+  if (!mustLink(store, inbox)) return;
+  const why = `the folder ${store} (the target of the trace inbox link ${inbox})`;
+
+  assert.equal(await checkStationRoot(join(profile, 'Documents', 'drs-station'), run), join(profile, 'Documents', 'drs-station'));
+  await refusedRoot(join(store, 'station'), run, why, 'inside the inbox target');
+  await refusedRoot(store, run, why, 'the inbox target itself');
+  const alias = join(profile, 'Documents', 'store-alias');
+  mustLink(store, alias);
+  await refusedRoot(join(alias, 'station'), run, why, 'the inbox target through another junction');
+
+  const later = join(base, 'Users', 'later');
+  mkdirSync(later, { recursive: true });
+  if (mustLink(join(later, 'trace-store'), join(later, 'NITraces'))) {
+    await refusedRoot(join(later, 'trace-store', 'station'), run, `the trace inbox link ${join(later, 'NITraces')}`, 'a dangling inbox junction');
+  }
+});
+
+test('T-014.5: on Windows, the capture account inbox %USERPROFILE%\\NITraces excludes its target outside the profile (#108)', {
+  skip: process.platform !== 'win32' && 'the capture account inbox is a Windows rule (LBA ADR-0102)',
+}, async (t) => {
+  const base = tempTree(t, 'account-inbox');
+  const runName = ['run', '00000000-0000-4000-8000-00000000000d'].join('-');
+  const run = join(base, 'elsewhere', runName);
+  mkdirSync(run, { recursive: true });
+  const profile = join(base, 'Users', 'operator');
+  const store = join(base, 'D', 'trace-store');
+  mkdirSync(store, { recursive: true });
+  mustLink(store, join(profile, 'NITraces'));
+  const saved = process.env.USERPROFILE;
+  t.after(() => {
+    process.env.USERPROFILE = saved;
+  });
+  // os.homedir() reads USERPROFILE on Windows, so the synthetic profile stands in for the capture account's.
+  process.env.USERPROFILE = profile;
+  assert.equal(homedir(), profile);
+  await refusedRoot(join(store, 'station'), run, `the folder ${store} (the target of the trace inbox link ${join(profile, 'NITraces')})`, 'the account inbox target');
+  assert.equal(await checkStationRoot(join(base, 'D', 'station'), run), join(base, 'D', 'station'), 'a sibling of the target is accepted');
+  process.env.USERPROFILE = saved;
+  assert.equal(await checkStationRoot(join(store, 'station'), run), join(store, 'station'), 'for another account the folder is no inbox');
+});
 test('T-014.3: a station root inside a captures\\run-* folder is refused before any input is read', async () => {
   const parent = join(work.dir, 'refused');
   // Built at run time so that this file holds no run folder name with a UUID (DRS-REQ-016).

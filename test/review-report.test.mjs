@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
@@ -43,8 +43,9 @@ function token(value) {
   return `D${high >>> 31 ? '-' : '+'}${mantissa >> 26n}_${mantissa & 0x3ffffffn}_${exponent}`;
 }
 
-function runScript(lines) {
+function runScript(lines, env = process.env) {
   const child = spawnSync('cscript.exe', ['//nologo', SCRIPT], {
+    env,
     input: `${lines.map((line) => line.join('\t')).join('\r\n')}\r\n`, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
   });
   assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
@@ -492,6 +493,86 @@ test('T-023 E5, P7: a report never replaces a file, nor writes outside the stati
   assert.deepEqual(await readdir(join(otherRun, runName)), []);
   assert.deepEqual(await treeDigest(lbaRun), lbaBefore);
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
+});
+
+// The 8.3 short form of an existing path, or the path itself when the volume keeps no short names.
+function shortPath(path) {
+  const child = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${path}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true });
+  return child.status === 0 && child.stdout.trim() ? child.stdout.trim() : path;
+}
+
+test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-REQ-014, long and short names and redirected inboxes (#108)', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'drs-review-report-inbox-')));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const file = readTdms(await readFile(join(args.stationRoot, basename(run.runDir), RUN_FILE)));
+  const runName = basename(run.runDir);
+  const lbaRun = join(parent, 'lba', runName);
+  await mkdir(lbaRun, { recursive: true });
+  const load = [];
+  for (const [name, value] of Object.entries(file.properties)) {
+    if (typeof value === 'string' || typeof value === 'number') load.push(['P', hex(name), token(name === 'lba_run_dir' ? lbaRun : value)]);
+  }
+  for (const group of ['Frames', 'DettEvents', 'VisaCalls', 'Markers']) {
+    for (const [name, channel] of file.groups.get(group).channels) {
+      if (channel.type !== 'timestamp') load.push(['C', group, name, ...channel.values.map(token)]);
+    }
+  }
+  // A station folder for the run under `root`, made, so every folder above the reports folder exists.
+  const stationRun = async (root) => {
+    await mkdir(join(root, runName), { recursive: true });
+    return join(root, runName, RUN_FILE);
+  };
+
+  const profile = join(parent, 'Users', 'operator');
+  await mkdir(join(profile, 'NITraces'), { recursive: true });
+  const beside = await stationRun(join(profile, 'Documents', 'drs-station'));
+  const inInbox = await stationRun(join(profile, 'NITraces', 'station'));
+  // Built at run time so that this file holds no run folder name with a UUID (DRS-REQ-016).
+  const tracesOnly = join(parent, 'elsewhere', ['run', '00000000-0000-4000-8000-0000000000e1'].join('-'));
+  await mkdir(join(tracesOnly, 'NITraces'), { recursive: true });
+  const inTracesOnly = await stationRun(join(tracesOnly, 'station'));
+  const shortTracesOnly = shortPath(tracesOnly);
+  const redirected = join(parent, 'Users', 'redirected');
+  await mkdir(join(redirected, 'trace-store'), { recursive: true });
+  await symlink(join(redirected, 'trace-store'), join(redirected, 'NITraces'), 'junction');
+  const inRedirected = await stationRun(join(redirected, 'trace-store', 'station'));
+  const account = join(parent, 'Users', 'account');
+  await mkdir(join(parent, 'D', 'trace-store'), { recursive: true });
+  await mkdir(account, { recursive: true });
+  await symlink(join(parent, 'D', 'trace-store'), join(account, 'NITraces'), 'junction');
+  const inAccountTarget = await stationRun(join(parent, 'D', 'trace-store', 'station'));
+
+  const places = [
+    [beside, null],
+    [inInbox, `${join(profile, 'NITraces')}: it is a NITraces folder, a run's traces or the trace inbox`],
+    [inTracesOnly, `${tracesOnly}: it holds NITraces, so it is an LBA run folder`],
+    [inRedirected, `it is inside the target of the trace inbox link ${join(redirected, 'NITraces')}`],
+    [inAccountTarget, `it is inside the target of the trace inbox link ${join(account, 'NITraces')}`],
+  ];
+  if (shortTracesOnly !== tracesOnly) {
+    places.push([join(shortTracesOnly, 'station', runName, RUN_FILE), `${shortTracesOnly}: it holds NITraces, so it is an LBA run folder`]);
+  } else {
+    t.diagnostic('8.3 short names are disabled on this volume; the short-name case is not run');
+  }
+  const lines = [...load];
+  for (const [place] of places) lines.push(['REVIEW', hex(place)], ['X', 'cursor']);
+  const results = runScript(lines, { ...process.env, USERPROFILE: account });
+  for (const [i, [place, reason]] of places.entries()) {
+    if (reason === null) {
+      assert.equal(results[i].status, 'ok', `${place}: ${results[i].value}`);
+      assert.equal((await readdir(join(place, '..', 'reports'))).length, 1, 'the report is saved beside the inbox');
+    } else {
+      assert.equal(results[i].status, 'error', place);
+      assert.match(results[i].value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /, place);
+      assert.ok(results[i].value.includes(reason), `${reason}: ${results[i].value}`);
+      assert.deepEqual(await readdir(join(place, '..')), [], `${place}: no reports folder`);
+    }
+  }
+  assert.deepEqual(await readdir(join(profile, 'NITraces')), ['station']);
+  assert.deepEqual(await readdir(join(redirected, 'trace-store')), ['station']);
 });
 
 test('P7: a clip has at most 200 pages, and one of more is refused before any page is made', {
