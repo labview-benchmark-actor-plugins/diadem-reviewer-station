@@ -146,6 +146,23 @@ function Get-DrsNotClosedFailure([Exception] $Failure) {
     return $exception
 }
 
+# The DIAdem this invocation started: the one process whose start is at or after $Since, taken just before
+# tools/open-review.ps1 ran. A DIAdem started earlier, or one whose start cannot be read, is not ours and is never
+# closed. With none, nothing is closed; with two or more, which one is ours is unknown, so nothing is closed and the
+# entry stops.
+function Select-DrsOwnedDIAdem([datetime] $Since) {
+    $started = @(@(Get-DrsDIAdemInstances) | Where-Object {
+        $start = $null
+        try { $start = $_.StartTime } catch { }
+        $null -ne $start -and $start -ge $Since
+    })
+    if ($started.Count -gt 1) {
+        Stop-DrsEntry $DrsExit.Session ('{0} DIAdem processes (ids {1}) started while the review opened, so this tool closes none. Close each without saving; no received file was written.' -f $started.Count, (($started | ForEach-Object { $_.Id }) -join ', '))
+    }
+    if ($started.Count -eq 1) { return $started[0] }
+    return $null
+}
+
 function Read-DrsEvidenceArguments([object[]] $Arguments, [string[]] $Names, [string] $Usage) {
     $options = @{}
     for ($i = 0; $i -lt $Arguments.Count; $i++) {
@@ -188,10 +205,11 @@ Invoke-DrsEntry -SuccessFromBody -Body {
     if (-not (Test-Path -LiteralPath $stationRoot -PathType Container)) { Stop-DrsEntry $DrsExit.StationRoot 'The station root is not a folder. Create an empty one and retry.' }
 
     $host64 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $launchedAt = [DateTime]::Now
     $openOutput = & $host64 -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File (Join-Path $PSScriptRoot 'open-review.ps1') `
         -RunFolder ([string] $options['RunFolder']) -StationRoot $stationRoot 2>&1
     $openCode = $LASTEXITCODE
-    $diademProcess = @(Get-DrsDIAdemInstances) | Select-Object -First 1
+    $diademProcess = Select-DrsOwnedDIAdem $launchedAt
     # Not below the station root: DIAdem's image export writes nothing below a folder whose name starts with a dot.
     $staging = Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('drs-evidence-staging-' + [guid]::NewGuid().ToString('N'))
     $result = $null

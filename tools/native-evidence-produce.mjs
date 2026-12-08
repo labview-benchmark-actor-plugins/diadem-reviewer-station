@@ -114,8 +114,9 @@ const lower = (text) => text.replaceAll('/', '\\').toLowerCase();
 
 /**
  * One state-*.txt of diadem/evidence.vbs as a value. Refuses any line it cannot read, a picture or image that is not
- * a bare file name, a text that looks like an absolute path, and a text holding one of the local paths given (the
- * staging and received folders and the checkout), which differ between laptops and runs.
+ * a bare file name, a text holding a drive path (C:\ or C:/) or a UNC prefix (\\) anywhere, and a text holding one of
+ * the local paths given (the staging and received folders and the checkout), which differ between laptops and runs.
+ * A library-qualified VI name such as Lib.lvlib:Foo.vi is not a path.
  */
 export function parseState(text, localPaths = []) {
   // win32.normalize keeps a drive or UNC path absolute on any platform, where resolve() would prefix a POSIX cwd.
@@ -132,7 +133,7 @@ export function parseState(text, localPaths = []) {
       if (/(?:^|\.)(?:picture|image)$/.test(path) && /[\\/:]/.test(value)) {
         throw new Refusal(`the state value at ${path} is not a bare file name; evidence never names a local path`);
       }
-      if (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(value) || forbidden.some((local) => lower(value).includes(local))) {
+      if (/[A-Za-z]:[\\/]|\\\\/.test(value) || forbidden.some((local) => lower(value).includes(local))) {
         throw new Refusal(`the state value at ${path} holds a local path; evidence never names a local path`);
       }
     } else if (kind === 'n') {
@@ -184,12 +185,17 @@ export function finalize({ git, root, staging, a5, a6, commit, localPaths = [], 
     outputs.push({ target: join(dirs.a6, `${name}.received.png`), source });
   }
   const written = [];
+  let current = null;
   try {
     for (const output of outputs) {
+      current = output.target;
       write(output);
-      written.push(output.target);
+      written.push(current);
+      current = null;
     }
   } catch (error) {
+    // A write that failed part-way may have left its file; with EEXIST the file was there before and is not ours.
+    if (current !== null && error.code !== 'EEXIST') written.push(current);
     for (const file of written) rmSync(file, { force: true });
     throw new Refusal(`a received file could not be written (${error.code ?? error.message}); nothing was kept`);
   }

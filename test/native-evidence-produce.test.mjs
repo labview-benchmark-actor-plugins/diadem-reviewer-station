@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { A6_SCHEMA, Refusal, main as evidenceMain } from '../tools/native-evidence.mjs';
@@ -276,6 +276,10 @@ test('the state refuses local paths and lines it cannot read', () => {
   assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('D:\\captures\\run')]]), /holds a local path/);
   assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('see \\\\server\\share')]], ['\\\\server\\share']), /holds a local path/);
   assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('at c:/Stations/One/x')]], ['C:\\stations\\one']), /holds a local path/);
+  assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('First VI: C:\\x\\y.vi')]]), /holds a local path/);
+  assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('First VI: d:/x/y.vi')]]), /holds a local path/);
+  assert.throws(bad([['view.sheets[0].areas[2].text', 's', hex('First VI: \\\\server\\share\\y.vi')]]), /holds a local path/);
+  assert.doesNotThrow(bad([['view.sheets[0].areas[2].text', 's', hex('First VI: Lib.lvlib:Foo.vi')]]));
   assert.throws(bad([['view.cursor.x1', 'n', '1,5']]), /is not a number/);
   assert.throws(bad([['x', 'b', 'yes']]), /is not True or False/);
   assert.throws(bad([['x', 'q', '']]), /unknown kind/);
@@ -319,6 +323,37 @@ test('a write that fails after earlier outputs were written removes them, and sa
     (error) => error instanceof Refusal && /^a received file could not be written \(ENOSPC\); nothing was kept$/.test(error.message));
   assert.equal(attempted.length, 4);
   assert.deepEqual([...readdirSync(target.a5), ...readdirSync(target.a6)], []);
+});
+
+test('a write that leaves a partial file is removed with the rest; a file another writer put first is kept', (t) => {
+  const { root, head, git: run } = checkout(t);
+  const source = staging(t);
+  const nothingKept = (error) => error instanceof Refusal && /; nothing was kept$/.test(error.message);
+  const partial = dirs(t);
+  let count = 0;
+  const torn = (item) => {
+    if (++count === 3) {
+      writeFileSync(item.target, 'half');
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    }
+    writeOutput(item);
+  };
+  assert.throws(() => finalize({ git: run, root, staging: source, ...partial, commit: head, write: torn }), nothingKept);
+  assert.deepEqual([...readdirSync(partial.a5), ...readdirSync(partial.a6)], []);
+  const raced = dirs(t);
+  let foreign = null;
+  count = 0;
+  const race = (item) => {
+    if (++count === 3) {
+      foreign = item.target;
+      writeFileSync(foreign, 'not ours');
+    }
+    writeOutput(item);
+  };
+  assert.throws(() => finalize({ git: run, root, staging: source, ...raced, commit: head, write: race }),
+    (error) => nothingKept(error) && /\(EEXIST\)/.test(error.message));
+  assert.equal(readFileSync(foreign, 'utf8'), 'not ours');
+  assert.deepEqual([...readdirSync(raced.a5), ...readdirSync(raced.a6)], [basename(foreign)]);
 });
 
 test('preflight and finalize refuse, writing nothing, as tools/native-evidence.mjs refuses', (t) => {
@@ -423,24 +458,57 @@ test('the PowerShell entry refuses bad arguments and received directories inside
   assert.deepEqual([...readdirSync(target.a5), ...readdirSync(target.a6)], []);
 });
 
-// The outer finally needs a DIAdem that does not close, so its message is tested through the function it throws.
-test('a failed step whose DIAdem did not close keeps its cause and exit code and says to close DIAdem without saving', windowsOnly, () => {
+
+// Runs PowerShell with tools/drs-entry.ps1 and the named functions of the producer, taken from its syntax tree so the
+// entry's body (which needs DIAdem) does not run. Returns stdout's lines.
+function runEntryFunctions(names, body) {
   const entry = fileURLToPath(new URL('../tools/drs-entry.ps1', import.meta.url));
   const script = [
     `. '${entry}'`,
     `$ast = [Management.Automation.Language.Parser]::ParseFile('${PS1}', [ref] $null, [ref] $null)`,
-    "$definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-DrsNotClosedFailure' }, $true)",
-    '. ([scriptblock]::Create($definition.Extent.Text))',
+    ...names.map((name) => `. ([scriptblock]::Create($ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq '${name}' }, $true).Extent.Text))`),
+    ...body,
+  ].join('\n');
+  const child = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  return child.stdout.trim().split(/\r?\n/);
+}
+
+// The outer finally needs a DIAdem that does not close, so its message is tested through the function it throws.
+test('a failed step whose DIAdem did not close keeps its cause and exit code and says to close DIAdem without saving', windowsOnly, () => {
+  const [known, unknown] = runEntryFunctions(['Get-DrsNotClosedFailure'], [
     "try { Stop-DrsEntry $DrsExit.NotConfirmed 'DIAdem refused ScriptStart of DrsEvidenceRun. See the DIAdem window; no received file was written.' } catch { $known = $_.Exception }",
     '$a = Get-DrsNotClosedFailure $known',
     "$b = Get-DrsNotClosedFailure ([IO.IOException]::new('pipe broken'))",
     "foreach ($e in $a, $b) { [Console]::Out.WriteLine(('{0}|{1}' -f $e.Data['DrsExitCode'], $e.Message)) }",
-  ].join('\n');
-  const child = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-'],
-    { input: `${script}\n`, encoding: 'utf8' });
-  assert.equal(child.status, 0, child.stderr);
-  const [known, unknown] = child.stdout.trim().split(/\r?\n/);
+  ]);
   assert.equal(known, '8|DIAdem refused ScriptStart of DrsEvidenceRun. See the DIAdem window; no received file was written. '
     + 'DIAdem did not close either: close it without saving.');
   assert.match(unknown, /^1\|The station failed unexpectedly: pipe broken\. .* DIAdem did not close either: close it without saving\.$/);
+});
+
+test('only the one DIAdem started after the launch is the producer\'s to close; a foreign or ambiguous one never is', windowsOnly, () => {
+  const lines = runEntryFunctions(['Select-DrsOwnedDIAdem'], [
+    '$launch = [DateTime]::new(2026, 12, 8, 3, 0, 0)',
+    '$cases = [ordered]@{',
+    "  'one owned' = @([pscustomobject]@{ Id = 11; StartTime = $launch.AddSeconds(2) })",
+    "  'one foreign' = @([pscustomobject]@{ Id = 12; StartTime = $launch.AddSeconds(-1) })",
+    "  'foreign and owned' = @([pscustomobject]@{ Id = 12; StartTime = $launch.AddSeconds(-1) }, [pscustomobject]@{ Id = 13; StartTime = $launch })",
+    "  'two after' = @([pscustomobject]@{ Id = 14; StartTime = $launch.AddSeconds(1) }, [pscustomobject]@{ Id = 15; StartTime = $launch.AddSeconds(3) })",
+    "  'none' = @()",
+    '}',
+    'foreach ($name in $cases.Keys) {',
+    '  $script:instances = $cases[$name]',
+    '  function Get-DrsDIAdemInstances { return $script:instances }',
+    '  try {',
+    '    $owned = Select-DrsOwnedDIAdem $launch',
+    "    [Console]::Out.WriteLine(('{0}|{1}' -f $name, $(if ($null -eq $owned) { 'none' } else { $owned.Id })))",
+    '  } catch {',
+    "    [Console]::Out.WriteLine(('{0}|stop {1}|{2}' -f $name, $_.Exception.Data['DrsExitCode'], $_.Exception.Message))",
+    '  }',
+    '}',
+  ]);
+  assert.deepEqual(lines, ['one owned|11', 'one foreign|none', 'foreign and owned|13', 'two after|stop 7|2 DIAdem processes (ids 14, 15) '
+    + 'started while the review opened, so this tool closes none. Close each without saving; no received file was written.', 'none|none']);
 });
