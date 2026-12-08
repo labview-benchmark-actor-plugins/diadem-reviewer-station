@@ -20,10 +20,11 @@ member meets
 ADR-0001). DRS-REQ-005 to DRS-REQ-016 hold what the design pass fixes
 (ADR-0002 to ADR-0015). DRS-REQ-018 to DRS-REQ-023 hold the station's part of the
 ecosystem's DIAdem adoption, under the operator's grant G25 (ADR-0017,
-ADR-0018, ADR-0019). DRS-REQ-024 checks a run's manually recorded traces
-before LBA opens the run in DIAdem
+ADR-0018, ADR-0019). DRS-REQ-024 checks a run's copied traces before LBA opens
+the run in DIAdem
 ([#73](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/73),
-ADR-0014). DRS-REQ-025 holds the release gate for the evidence that
+ADR-0014). DRS-REQ-029 defines LBA 3.1.0's text-only DETT and split XML
+collection contract (ADR-0024). DRS-REQ-025 holds the release gate for the evidence that
 only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
 [#28](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station/issues/28).
 
@@ -109,13 +110,13 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
 ### DRS-REQ-008: UTC offset of text exports
 
 - Status: Accepted
-- Statement: The converter shall convert a local time of day from a text export only with the UTC offset derived from the DETT `.det` and `.txt` pair or given with `--utc-offset`.
-- Rationale: LBA records no UTC offset, and the converting machine's time zone may not be the recording's (ADR-0005).
+- Statement: The converter shall convert a local time of day from a text export only with the UTC offset derived from the DETT `.det` and `.txt` pair, recorded in `capture.json` as `meta.utcOffsetMinutes`, or given with `--utc-offset`; an explicit offset shall agree with capture metadata when present.
+- Rationale: A text export has no date or UTC offset; the pair, capture metadata or explicit input provides that evidence, unlike the converting machine's current time zone (ADR-0005, ADR-0024).
 - Acceptance Criteria:
   1. A pair recorded at +02:00, converted in another time zone, gives `utc_offset_minutes` 120 and `utc_offset_source` `dett-pair`.
   2. A pair whose offset changes between rows is refused, naming the first row where it changes.
-  3. A run needing an offset, with no pair and no `--utc-offset`, is refused; with `--utc-offset`, `utc_offset_source` is `operator`.
-  4. A `--utc-offset` that does not agree with the pair's offset modulo 24 hours is refused; one that agrees is stored, with `utc_offset_source` `operator`.
+  3. A run needing an offset, with no pair, capture metadata or `--utc-offset`, is refused; with only `--utc-offset`, `utc_offset_source` is `operator`.
+  4. An explicit offset that does not agree with the pair's offset modulo 24 hours or with capture metadata is refused; one that agrees is stored with its source.
   5. A text export whose times span more than 12 hours, and a DETT export in relative time, are refused.
   6. The pair's offset is wrapped into (-12:00, +14:00]: a pair recorded at -05:00 gives `utc_offset_minutes` -300. A pair offset in (+12:00, +14:00] is a whole day from one in (-12:00, -10:00], so without `--utc-offset` it is refused, naming both offsets and `--utc-offset`.
   7. An I/O Trace time of day takes the date nearest `T0` in local time: with `T0` just after local midnight, calls just before midnight take the day before.
@@ -127,10 +128,10 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
 ### DRS-REQ-009: Trace files and the DETT pair
 
 - Status: Accepted
-- Statement: The converter shall refuse a run whose `NITraces` folder holds two files of one trace kind, a DETT `.txt` export without its `.det` or not matching it event for event, or a `.det` over the reader limits of ADR-0003.
+- Statement: The converter shall refuse a run whose `NITraces` folder holds duplicate `.det`, `.txt`, `.nitrace` or `.csv` files, a DETT `.txt` paired with a `.det` that does not match it event for event, or a `.det` over the reader limits of ADR-0003.
 - Rationale: The `.det` holds the reference clock and the text export the VI names, joined row by row; one convention and sized limits let the converter find and read each trace (ADR-0003, ADR-0014).
 - Acceptance Criteria:
-  1. A folder with two `.det`, `.txt`, `.nitrace`, `.xml` or `.csv` files, or a `.txt` without a `.det`, is refused, naming the files.
+  1. A folder with duplicate `.det`, `.txt`, `.nitrace` or `.csv` files is refused, naming the files. A text-only `.txt` and a split XML set are governed by DRS-REQ-029.
   2. A pair is refused, naming the first bad row, when the counts differ, a row's number is not its position, or a row's time, after the UTC offset, is more than 1 µs from its event's.
   3. A matching pair fills `VI`, `Event` and `Details` of `DettEvents` row for row.
   4. A `.det` alone is converted with empty text channels; `absent_inputs` names the `.txt`.
@@ -327,7 +328,7 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
 - Acceptance Criteria:
   1. Each trace refusal of `convertRun` on a synthetic run gives a `fail` finding whose `reason` is the refusal's code, including traces that span too long a time for the `Uniform` group (DRS-REQ-011). A run whose `Uniform` group is refused for its own resource samples gives no trace finding.
   2. Each synthetic run that `convertRun` accepts, with its traces within the capture, gives `pass` or `warn`: `warn` for a `.det` without its `.txt`, a `.nitrace` without an export and a run with no trace files. The result is a `drs-trace-check@1` object with the fields of the first table below, aggregates only: no path, file name, file content or event text.
-  3. A DETT pair whose UTC offset differs from the expected offset modulo 24 hours gives `fail`, with `reason` `utc-offset-mismatch`.
+  3. A DETT pair whose UTC offset differs from the expected offset modulo 24 hours gives `fail`, with `reason` `utc-offset-mismatch`. A capture offset must equal the expected offset exactly. The expected offset validates evidence; it cannot supply missing dating metadata or clear a converter refusal.
   4. A trace with no events or calls, or whose span does not overlap the capture's, gives `fail`. A trace that extends more than 2 s (ADR-0014, amendment 1) before the capture start or after its stop gives `warn`; one within 2 s gives no finding. An NI I/O Trace export of exactly 1000 calls, NI I/O Trace's default Call history depth (NI I/O Trace help, Capture Options), whose first call is more than 2 s after the capture start gives `warn` with the id `iotrace-history-depth`, because the calls before it were probably dropped; another count, or a first call within 2 s, gives no such finding.
   5. `tools/check-traces.ps1 -RunFolder <run> [-ExpectUtcOffset <+hh:mm>]` follows the argument rules of `tools/open-review.ps1`, takes no station root and neither detects nor contacts DIAdem. With a DIAdem stub whose detection would fail the case, the run folder's tree digest is unchanged and nothing is written anywhere, whatever the outcome.
 
@@ -336,7 +337,7 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
   | `schema` | `drs-trace-check@1`. |
   | `verdict` | `fail` if a finding fails, else `warn` if one warns, else `pass`. |
   | `inputs` | `{ dettDet, dettTxt, ioTraceCapture, ioTraceExport }`: whether `NITraces` holds a `.det`, a `.txt`, a `.nitrace`, and an `.xml` or `.csv` export. |
-  | `utcOffset` | `{ minutes, source }`: the DETT pair's offset in minutes east of UTC (`dett-pair`); without one, the expected offset (`expected`); without that, `null` (`none`). |
+  | `utcOffset` | `{ minutes, source }`: the capture offset (`capture`), else the DETT pair's offset (`dett-pair`), in minutes east of UTC; without either, the expected offset (`expected`); without that, `null` (`none`). An expected-only value is not a dating source. |
   | `capture` | `{ spanS }`: the capture's duration in seconds from `capture.json`, or `null`. |
   | `dett`, `ioTrace` | `{ events, firstS, lastS }` and `{ calls, firstS, lastS }`: the count, and the first and last instant in seconds from the capture start; `null` where not known. |
   | `findings` | `[{ id, level, reason, message, fix }]`: `level` `fail` or `warn`; `reason` the converter's refusal code, or `null`; `message` and `fix` one sentence each, the fix actionable. |
@@ -372,3 +373,16 @@ only the DIAdem laptop can produce (ADR-0022). DRS-REQ-017 is reserved by
   5. The gate's end-to-end self-test uses the contexts `drs/self-test/A5` and `drs/self-test/A6`, which never satisfy criterion 3.
   6. The `main` ruleset requires the `native-evidence` check.
 - Verification: Test (T-025).
+
+### DRS-REQ-029: Text-only DETT and split NI I/O Trace exports
+
+- Status: Proposed
+- Statement: The converter and read-only trace check shall accept a DETT text-only export and a contiguous split NI I/O Trace XML set copied into an LBA run, and place their records on the capture time base without inventing unavailable binary metadata.
+- Rationale: LBA 3.1.0 collects one `dett.txt` and the base plus numbered NI I/O Trace XML parts after Stop. The run must remain reviewable from its copied files, with dates derived from capture-time evidence rather than the review machine's current time zone (ADR-0024).
+- Acceptance Criteria:
+  1. LBA 3.1.0 records `meta.utcOffsetMinutes` and `meta.stopUtcOffsetMinutes` in `capture.json` as integer minutes east of UTC at capture start and stop. DRS validates their range, refuses partial metadata (only one field present), and refuses local-time trace conversion if the offsets differ; it never consults the current process time zone. Older captures without either field may use a matching DETT pair or an explicit `--utc-offset`.
+  2. A single DETT `.txt` without `.det` is parsed in the default seven-column, tab-separated absolute-time format, dated relative to `capture.json` using the captured offset, and represented as text-only. `DettEvents` identifies `source_format` as `text-only`, sets `overflow_status` to `unknown`, and omits binary-only overflow, start-index and message-count fields. Missing offset, malformed or non-sequential rows, row-limit excess, or ambiguous spans are refused. `absent_inputs` still reports the missing binary input, without hiding text-only events in review/report; numeric event types remain unknown, so a run-close comparison anchor is unavailable.
+  3. One unsplit NI I/O Trace XML file remains valid. A split set is one base XML followed by contiguous parts named `<base>.000001.xml`, `<base>.000002.xml`, and so on. DRS parses each document separately, concatenates calls in numeric part order, preserves duplicate calls at boundaries, and refuses a missing base, gap, competing base, or malformed part.
+  4. The combined XML input is limited to 256 MiB before parsing. CSV remains the fallback only when no XML set exists; `.nitrace` remains an archive and is not parsed.
+  5. Conversion and `check-traces` share discovery, ordering, offset and parse rules. A passing check's run folder remains unchanged; every refusal produces a `fail` finding with the converter's refusal code.
+- Verification: Test (T-029).

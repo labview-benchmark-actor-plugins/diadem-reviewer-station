@@ -77,6 +77,9 @@ function inTimeOrder(times, rows) {
 export function findAnchor(file, spec, run) {
   if (file.properties.drs_schema !== RUN_SCHEMA) refuse('not-a-run', `${run} is not a DRS run`);
   if (spec.kind === 'run-close') {
+    if (file.groups.get('DettEvents')?.properties.source_format === 'text-only') {
+      refuse('anchor-absent', `${run} has text-only DETT with no numeric event types; choose a capture or station marker as the anchor`);
+    }
     if (`, ${file.properties.absent_inputs ?? ''},`.includes(', dett-det,')) {
       refuse('anchor-absent', `${run} has no DETT trace, so it has no DETT run-close event (type ${RUN_CLOSE_EVENT_TYPE})`);
     }

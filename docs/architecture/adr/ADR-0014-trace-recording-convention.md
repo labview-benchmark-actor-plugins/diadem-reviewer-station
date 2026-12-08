@@ -129,3 +129,36 @@ change how the converter reads a trace. It adds:
   worth reviewing; the recorded span tells the specialist what is missing.
 - **Read the `.nitrace` file.** Rejected: only NI I/O Trace opens it
   (`iotrace.chm/LoggingCapturedData.html`), and the exports carry the calls.
+
+## Amendment 2 (2026-12-08): LBA 3.1.0 trace inbox
+
+Raised by the Windows manual-run workflow for LBA 3.1.0 and DRS-REQ-029. This
+amendment supersedes decision 1's one-XML and required-pair constraints for
+that workflow; existing binary DETT pairs and single-file exports remain
+supported.
+
+1. **Collection.** LBA waits until Stop and an operator confirms both NI
+   writers have stopped, then copies the one `dett.txt` and the complete
+   `niiotrace.xml`, `niiotrace.000001.xml`, `niiotrace.000002.xml`, ... set
+   unchanged from `%USERPROFILE%\NITraces` into the run's `NITraces`. LBA does
+   not set the NI split size and does not copy an incomplete family.
+2. **Capture offset.** LBA records the capture-start and capture-stop UTC
+   offsets in `capture.json` as `meta.utcOffsetMinutes` and
+   `meta.stopUtcOffsetMinutes`. DRS uses the recorded capture-start value and
+   refuses local-time trace dating if the two values differ; it never uses the
+   review machine's current time zone.
+3. **Text-only DETT.** DRS parses the default seven-column absolute-time
+   `dett.txt` without inventing a `.det`. It retains the text and records
+   `source_format=text-only` and `overflow_status=unknown`; binary overflow,
+   start-index and message-count fields remain absent. Legacy `.det`/`.txt`
+   row-by-row validation remains unchanged.
+4. **Split XML.** DRS accepts one base XML and its contiguous six-digit parts.
+   Each part is parsed as a separate document, then calls are appended by
+   numeric part order with duplicate boundary calls preserved. The combined
+   input is bounded to 256 MiB. A gap, missing base, competing family or
+   oversized set is refused. CSV remains the fallback only when no XML set is
+   present; `.nitrace` is still not parsed.
+5. **One rule.** `inspectTraces()` applies the same file discovery and time
+   rules to conversion and the read-only trace check. The check covers the
+   copied run, not the source inbox; a copied set alone does not establish
+   trace completeness or a passing review.

@@ -125,3 +125,22 @@ The operator decided to fail closed:
   Unix time only, not the local timestamp, so it holds no offset.
 - **Asking the operator always.** Rejected as the default: the DETT pair
   answers the question exactly and the operator's input can be wrong.
+
+## Proposed amendment 2 (2026-12-08): capture-time UTC offset metadata
+
+Raised by DRS-REQ-029 and the LBA 3.1.0 trace-inbox proposal. This amendment
+supersedes decision 2's operator-only fallback for captures whose LBA metadata
+records the capture-time offset.
+
+1. LBA records integer minutes east of UTC in `capture.json` as
+   `meta.utcOffsetMinutes` at capture start and
+   `meta.stopUtcOffsetMinutes` at Stop. DRS uses the start offset for local-time
+   DETT and NI I/O Trace exports, and refuses metadata containing only one of
+   the two fields. An explicit `--utc-offset` must agree with capture metadata
+   when present.
+2. If the start and stop offsets differ, DRS refuses to date local trace times
+   from one offset. A trace crossing a daylight-saving transition needs a
+   time-zone-aware per-event basis, which this export format does not provide.
+3. Older captures without these fields retain decision 1's DETT-pair offset
+   and decision 2's explicit `--utc-offset` fallback. DRS never uses the
+   converter's current time zone.

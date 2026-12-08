@@ -17,16 +17,16 @@
 //     day) in place of epochUs, and endTimeOfDayNs when supplied; otherwise, finite nonnegative durationS gives its end.
 //     The default, ioTraceExportSource(), reads the `.xml` export, else the `.csv`.
 //
-// `NITraces` follows ADR-0014: at most one file of each kind (.det, .txt, .nitrace, .xml, .csv), and a DETT `.txt`
-// only with its `.det`. The `.txt` is joined to the trace row by row; the pair gives the UTC offset that dates the
-// I/O Trace times of day, or the operator gives it with utcOffset (ADR-0005, src/text-exports.mjs). inspectTraces holds
-// these rules for both convertRun and the trace check (src/trace-check.mjs, DRS-REQ-024).
+// `NITraces` follows ADR-0014: at most one file of each kind (.det, .txt, .nitrace, .csv), plus one NI I/O Trace XML
+// base file and its contiguous numbered split parts. A DETT `.txt` may stand alone; otherwise it is joined to the
+// `.det` row by row. Local times use the DETT pair's offset, LBA's capture-time offset, or utcOffset (ADR-0005).
+// inspectTraces holds these rules for conversion and the trace check (src/trace-check.mjs, DRS-REQ-024).
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { readDettFile } from './dett.mjs';
+import { dettLimits as resolveDettLimits, readDettFile } from './dett.mjs';
 import { correlate } from './correlate.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
@@ -59,7 +59,7 @@ const GPU_FIELDS = Object.freeze([
   ['memoryTotalMb', 'MemoryTotalMb', 'MiB'],
 ]);
 
-/** The trace kinds of `NITraces`, at most one file each (ADR-0014). */
+/** The trace kinds of `NITraces`; XML is a base file plus optional numbered split parts (ADR-0014). */
 export const TRACE_KINDS = Object.freeze(['.det', '.txt', '.nitrace', '.xml', '.csv']);
 
 /** The kind of TRACE_KINDS that a file name of `NITraces` has, or null for a file of no trace kind. */
@@ -67,7 +67,7 @@ export const traceKindOf = (name) => TRACE_KINDS.find((kind) => name.toLowerCase
 
 /** Refuse `NITraces` holding two files of one kind, naming them (ADR-0014, DRS-REQ-009). */
 function checkTraceKinds(nitracesDir, nitraceFiles) {
-  for (const kind of TRACE_KINDS) {
+  for (const kind of TRACE_KINDS.filter((item) => item !== '.xml')) {
     const files = nitraceFiles.filter((name) => traceKindOf(name) === kind);
     if (files.length > 1) refuse('two-traces', `${nitracesDir} holds two ${kind} files: ${files.join(', ')} (ADR-0014)`);
   }
@@ -279,6 +279,18 @@ export function readCapture(textValue) {
   }
   if (!finite(capture.startMs)) refuse('bad-input', 'capture.json has no finite startMs');
   const meta = capture.meta && typeof capture.meta === 'object' ? capture.meta : {};
+  for (const field of ['utcOffsetMinutes', 'stopUtcOffsetMinutes']) {
+    if (meta[field] !== undefined) {
+      try {
+        checkUtcOffset(meta[field], `capture.json meta.${field}`);
+      } catch (error) {
+        refuse('bad-input', error.message);
+      }
+    }
+  }
+  if ((meta.stopUtcOffsetMinutes === undefined) !== (meta.utcOffsetMinutes === undefined)) {
+    refuse('bad-input', 'capture.json must provide both meta.utcOffsetMinutes and meta.stopUtcOffsetMinutes, or neither');
+  }
   if (meta.frameClock !== undefined && !FRAME_CLOCKS.includes(meta.frameClock)) {
     refuse('unknown-schema', `capture.json meta.frameClock ${JSON.stringify(meta.frameClock)} is not one of ${FRAME_CLOCKS.join(', ')}`);
   }
@@ -445,6 +457,10 @@ function dettGroup(source, t0Ns, firstFrameS) {
     event_count: { type: 'int32', value: rows.length },
     late_start: lateStart(rows, firstFrameS),
   };
+  if (trace?.sourceFormat === 'text-only') {
+    properties.source_format = 'text-only';
+    properties.overflow_status = 'unknown';
+  }
   if (typeof trace?.isOverflowed === 'boolean') properties.isOverflowed = trace.isOverflowed;
   if (Number.isSafeInteger(trace?.startIndex)) properties.startIndex = { type: 'int32', value: trace.startIndex };
   if (Number.isSafeInteger(trace?.messageCount)) properties.messageCount = { type: 'int32', value: trace.messageCount };
@@ -605,11 +621,11 @@ async function renameReplacing(from, to, renameFile = rename, check = async () =
 }
 
 /**
- * The run's UTC offset (ADR-0005, decisions 1 and 3): the operator's when given, which must agree with the DETT
- * pair's modulo 24 hours; else the pair's, refused when it is ambiguous (in (+12:00, +14:00], one day from an offset
- * in (-12:00, -10:00]) or when the export's first row is at 00:00:00, as a relative export's is; else none.
+ * The run's UTC offset (ADR-0005): an explicit or capture-time offset when given, which must agree with
+ * the DETT pair modulo 24 hours; else the pair's, refused when it is ambiguous or its first row is at 00:00:00;
+ * otherwise none.
  */
-function utcOffsetOf(pairOffset, utcOffset, pair) {
+function utcOffsetOf(pairOffset, utcOffset, pair, source = 'operator') {
   if (pairOffset !== null) {
     if (utcOffset === undefined && pair.firstAtMidnight) {
       refuse(
@@ -621,9 +637,10 @@ function utcOffsetOf(pairOffset, utcOffset, pair) {
     }
     if (utcOffset !== undefined) {
       if ((((utcOffset - pairOffset) % 1440) + 1440) % 1440 !== 0) {
-        refuse('utc-offset-mismatch', `--utc-offset ${formatUtcOffset(utcOffset)} does not agree with the DETT pair, which gives ${formatUtcOffset(pairOffset)} (ADR-0005)`);
+        const label = source === 'operator' ? '--utc-offset' : 'capture.json meta.utcOffsetMinutes';
+        refuse('utc-offset-mismatch', `${label} ${formatUtcOffset(utcOffset)} does not agree with the DETT pair, which gives ${formatUtcOffset(pairOffset)} (ADR-0005)`);
       }
-      return { minutes: utcOffset, source: 'operator' };
+      return { minutes: utcOffset, source };
     }
     if (pairOffset > AMBIGUOUS_UTC_OFFSET_MINUTES.min) {
       const other = pairOffset - 1440;
@@ -635,7 +652,7 @@ function utcOffsetOf(pairOffset, utcOffset, pair) {
     }
     return { minutes: pairOffset, source: 'dett-pair' };
   }
-  if (utcOffset !== undefined) return { minutes: utcOffset, source: 'operator' };
+  if (utcOffset !== undefined) return { minutes: utcOffset, source };
   return { minutes: Number.NaN, source: 'none' };
 }
 
@@ -657,9 +674,26 @@ function utcOffsetOf(pairOffset, utcOffset, pair) {
  * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
  * @param {Function} [options.visa] the NI I/O Trace source (default ioTraceExportSource())
  * @param {number} [options.utcOffset] the operator's UTC offset in minutes east of UTC
+ * @param {number} [options.captureUtcOffset] LBA's UTC offset at capture start, in minutes east of UTC
+ * @param {number} [options.stopUtcOffset] LBA's UTC offset at capture stop, in minutes east of UTC
  * @param {object} [options.progress] filled as the inspection goes
  */
-export async function inspectTraces({ runPath, t0Ns, dett, dettLimits = {}, visa = ioTraceExportSource(), utcOffset, progress = {} }) {
+export async function inspectTraces({
+  runPath, t0Ns, dett, dettLimits = {}, visa = ioTraceExportSource(), utcOffset,
+  captureUtcOffset, stopUtcOffset, progress = {},
+}) {
+  const textEvent = (row, epochUs) => ({
+    index: row.number,
+    eventType: -1,
+    evtSubType: -1,
+    threadID: row.threadID ?? -1,
+    callChainID: -1,
+    cpuId: row.cpuId ?? -1,
+    ...(epochUs === undefined ? {} : { epochUs }),
+    vi: row.vi,
+    event: row.event,
+    details: row.details,
+  });
   progress.stage = 'nitraces';
   const nitracesDir = join(runPath, NITRACES_DIR);
   const nitraceFiles = existsSync(nitracesDir) ? (await readdir(nitracesDir, { withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name) : [];
@@ -670,6 +704,7 @@ export async function inspectTraces({ runPath, t0Ns, dett, dettLimits = {}, visa
   progress.stage = 'dett-det';
   let dettSource = await (dett ?? detFileDettSource(dettLimits))(context);
   progress.dettSource = dettSource;
+  let textOnlyRows = null;
   if (dettSource === null) absent.push('dett-det');
   const txtFile = nitraceFiles.find((name) => traceKindOf(name) === '.txt');
   let pairOffset = null;
@@ -678,23 +713,72 @@ export async function inspectTraces({ runPath, t0Ns, dett, dettLimits = {}, visa
     absent.push('dett-txt');
   } else {
     progress.stage = 'dett-txt';
-    if (dettSource === null) refuse('txt-without-det', `${nitracesDir} holds the DETT text export ${txtFile} without its .det; the .det holds the reference clock (ADR-0014)`);
-    const joined = joinDettText(dettSource.trace, await readDettText(nitracesDir, txtFile, { maxRows: (dettSource.trace?.events?.length ?? 0) + 1 }), { detFile: dettSource.file, txtFile });
-    dettSource = { ...dettSource, trace: { ...dettSource.trace, events: joined.events } };
-    pairOffset = joined.offsetMinutes;
-    progress.pairOffset = pairOffset;
-    pair = { txtFile, firstAtMidnight: joined.firstAtMidnight };
+    if (dettSource === null) {
+      const maxRecords = resolveDettLimits(dettLimits).maxRecords;
+      const parsed = await readDettText(nitracesDir, txtFile, { maxRows: maxRecords });
+      for (let i = 0; i < parsed.rows.length; i += 1) {
+        if (parsed.rows[i].number !== i) {
+          refuse('bad-export', `${txtFile} row ${i} is numbered ${parsed.rows[i].number}; a text-only DETT export must number each row with its position`);
+        }
+      }
+      if (parsed.pending !== null) throw parsed.pending.refusal;
+      if (parsed.rowCount > maxRecords) {
+        refuse('limit-records', `${txtFile}: the DETT text export has ${parsed.rowCount} rows; the limit is ${maxRecords} records`);
+      }
+      textOnlyRows = parsed.rows;
+      dettSource = { trace: { events: textOnlyRows.map((row) => textEvent(row)), sourceFormat: 'text-only' }, file: txtFile };
+      progress.dettSource = dettSource;
+    } else {
+      const joined = joinDettText(dettSource.trace, await readDettText(nitracesDir, txtFile, { maxRows: (dettSource.trace?.events?.length ?? 0) + 1 }), { detFile: dettSource.file, txtFile });
+      dettSource = { ...dettSource, trace: { ...dettSource.trace, events: joined.events } };
+      pairOffset = joined.offsetMinutes;
+      progress.pairOffset = pairOffset;
+      pair = { txtFile, firstAtMidnight: joined.firstAtMidnight };
+    }
   }
   progress.stage = 'utc-offset';
-  const offset = utcOffsetOf(pairOffset, utcOffset, pair);
+  const hasLocalTimes = txtFile !== undefined || nitraceFiles.some((name) => ['.xml', '.csv'].includes(traceKindOf(name)));
+  if (hasLocalTimes && utcOffset !== undefined && captureUtcOffset !== undefined && utcOffset !== captureUtcOffset) {
+    refuse(
+      'utc-offset-mismatch',
+      `--utc-offset ${formatUtcOffset(utcOffset)} does not agree with capture.json meta.utcOffsetMinutes ${formatUtcOffset(captureUtcOffset)}`,
+    );
+  }
+  const selectedOffset = utcOffset ?? captureUtcOffset;
+  const selectedSource = utcOffset !== undefined ? 'operator' : captureUtcOffset !== undefined ? 'capture' : 'operator';
+  const offset = utcOffsetOf(pairOffset, selectedOffset, pair, selectedSource);
   progress.offset = offset;
+  if (hasLocalTimes && stopUtcOffset !== undefined && captureUtcOffset !== stopUtcOffset) {
+    refuse(
+      'utc-offset-changes',
+      `the capture UTC offset changes from ${formatUtcOffset(captureUtcOffset)} at start to ${formatUtcOffset(stopUtcOffset)} at stop; local trace times of day cannot be dated across that change (ADR-0005)`,
+    );
+  }
+  if (textOnlyRows !== null) {
+    progress.stage = 'dett-txt';
+    if (offset.source === 'none') {
+      refuse('no-utc-offset', `${txtFile} holds local times of day and the run has no UTC offset (the capture UTC offset is missing): record capture.json meta.utcOffsetMinutes or pass --utc-offset <+hh:mm> (ADR-0005)`);
+    }
+    const datedRows = textOnlyRows.length === 0 ? [] : dateTimesOfDay(
+      textOnlyRows.map((row) => ({ ...row, durationS: 0 })),
+      { t0Ns, offsetMinutes: offset.minutes, file: txtFile },
+    );
+    dettSource = {
+      ...dettSource,
+      trace: {
+        ...dettSource.trace,
+        events: datedRows.map((row) => textEvent(row, row.epochUs)),
+      },
+    };
+    progress.dettSource = dettSource;
+  }
   progress.stage = 'iotrace-export';
   let visaSource = await visa(context);
   progress.visaSource = visaSource;
   if (visaSource === null) absent.push('iotrace-export');
   else if (visaSource.timesOfDay === true) {
     if (offset.source === 'none') {
-      refuse('no-utc-offset', `${visaSource.file} holds local times of day and the run has no UTC offset: add the DETT .det and .txt pair to ${nitracesDir}, or pass --utc-offset <+hh:mm> (ADR-0005)`);
+      refuse('no-utc-offset', `${visaSource.file} holds local times of day and the run has no UTC offset (the capture UTC offset is missing): record capture.json meta.utcOffsetMinutes or pass --utc-offset <+hh:mm> (ADR-0005)`);
     }
     visaSource = { ...visaSource, calls: dateTimesOfDay(visaSource.calls, { t0Ns, offsetMinutes: offset.minutes, file: visaSource.file }) };
   }
@@ -802,7 +886,10 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const gpu = gpuGroup(await readText(join(runPath, 'gpu.json')), await readText(join(runPath, 'gpu.jsonl')), startMs, plane);
   if (!gpu.present) absent.add('gpu.jsonl');
 
-  const traces = await inspectTraces({ runPath, t0Ns, dett, dettLimits, visa, utcOffset });
+  const traces = await inspectTraces({
+    runPath, t0Ns, dett, dettLimits, visa, utcOffset, captureUtcOffset: meta.utcOffsetMinutes,
+    stopUtcOffset: meta.stopUtcOffsetMinutes,
+  });
   for (const name of traces.absent) absent.add(name);
   const { dettSource, visaSource, offset } = traces;
 

@@ -755,7 +755,7 @@ Function DrsTraceText(cols, times, row)
   Else
     text = text & vbCrLf & "Trace from this frame to the next written frame at " & times.Values(following) & " s: "
   End If
-  If InStr(absent, ", dett-det,") > 0 Then
+  If Not DrsHasDettTrace() Then
     text = text & "DETT not in this run, "
   Else
     text = text & cols("DettCount").Values(row) & " DETT events, "
@@ -777,6 +777,18 @@ Function DrsTraceText(cols, times, row)
   If first > 0 Then text = text & vbCrLf & "First call: " & _
     DrsText(Data.Root.ChannelGroups("VisaCalls").Channels("Call"), first, "(not readable in DIAdem)")
   DrsTraceText = text
+End Function
+
+Function DrsHasDettTrace()
+  Dim props
+  DrsHasDettTrace = InStr(", " & DrsRootText("absent_inputs") & ",", ", dett-det,") = 0
+  If DrsHasDettTrace Then Exit Function
+  If Data.Root.ChannelGroups.Exists("DettEvents") Then
+    Set props = Data.Root.ChannelGroups("DettEvents").Properties
+    If props.Exists("source_format") Then
+      If props("source_format").Value = "text-only" Then DrsHasDettTrace = True
+    End If
+  End If
 End Function
 
 Function DrsRootText(name)

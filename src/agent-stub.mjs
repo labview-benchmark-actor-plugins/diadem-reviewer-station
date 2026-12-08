@@ -356,7 +356,9 @@ export class StubDriver {
         return sum + (count > REPORT_MAX_ROWS ? 1 : 0);
       };
       const absent = `, ${this.file.properties.absent_inputs ?? ''},`;
-      if (!absent.includes(', dett-det,')) lines += section(frame('DettCount'), frame('FirstDettRow'), dett);
+      if (!absent.includes(', dett-det,') || this.file.groups.get('DettEvents')?.properties.source_format === 'text-only') {
+        lines += section(frame('DettCount'), frame('FirstDettRow'), dett);
+      }
       if (!absent.includes(', iotrace-export,')) lines += section(frame('VisaCount'), frame('FirstVisaRow'), visa);
       lines += section(this.markerCounts[row - 1], this.firstMarkers[row - 1], marker);
     }

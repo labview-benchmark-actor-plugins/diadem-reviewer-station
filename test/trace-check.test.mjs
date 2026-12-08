@@ -80,11 +80,12 @@ async function refusedCode(promise) {
 
 // Each trace refusal of convertRun, on the fixtures of T-008 and T-009: [name, run, options, code, finding id].
 const REFUSALS = [
-  ...TRACE_KINDS.map((kind) => [`two ${kind} files`, () => syntheticRun({ nitraceFiles: { [`a${kind}`]: 'x', [`B${kind.toUpperCase()}`]: 'y' } }), () => ({}), 'two-traces', 'nitraces']),
+  ...TRACE_KINDS.filter((kind) => kind !== '.xml').map((kind) => [`two ${kind} files`, () => syntheticRun({ nitraceFiles: { [`a${kind}`]: 'x', [`B${kind.toUpperCase()}`]: 'y' } }), () => ({}), 'two-traces', 'nitraces']),
+  ['two independent XML files', () => syntheticRun({ iotrace: false, nitraceFiles: { 'first.xml': 'x', 'second.xml': 'y' } }), () => ({}), 'split-traces', 'iotrace-export'],
   ['NITraces that is not a folder', () => syntheticRun({}, ({ nitraces }) => writeFile(nitraces, 'not a folder')), () => ({}), 'ENOTDIR', 'nitraces'],
   ['a .det that is not a trace', () => syntheticRun({ detBytes: Buffer.from([0x00, 0x01]) }), () => ({}), undefined, 'dett-det'],
   ['a .det over the input limit', () => syntheticRun({ detBytes: Buffer.alloc(100) }), () => ({ dettLimits: { dettMaxMib: 10 / MIB } }), 'limit-input', 'dett-det'],
-  ['a .txt without its .det', () => syntheticRun({ nitraceFiles: { 'invented-trace.txt': '0\t09:26:52.5005000\tInvented VI 0.vi\tInvented Event 25\t7001\t0\t\r\n' } }), () => ({}), 'txt-without-det', 'dett-txt'],
+  ['a text-only .txt without an offset', () => syntheticRun({ nitraceFiles: { 'invented-trace.txt': '0\t09:26:52.5005000\tInvented VI 0.vi\tInvented Event 25\t7001\t0\t\r\n' } }), () => ({}), 'no-utc-offset', 'dett-txt'],
   ['a renumbered row', () => syntheticRun({ dettText: { offsetMinutes: 60 } }, ({ run, nitraces }) => writeFile(join(nitraces, 'invented-trace.txt'), dettTextExport(run.dettTrace, { offsetMinutes: 60, rows: (rows) => rows.map((f, i) => (i === 2 ? ['5', ...f.slice(1)] : f)) }))), (s) => pairWith(s.run.dettTrace), 'dett-pair', 'dett-txt'],
   ['a row 2 µs late', () => syntheticRun({ dettText: { offsetMinutes: 60 } }, ({ run, nitraces }) => writeFile(join(nitraces, 'invented-trace.txt'), dettTextExport(run.dettTrace, { offsetMinutes: 60, rows: (rows) => rows.map((f, i) => (i === 5 ? [f[0], timeOfDayText(run.dettTrace.events[i].epochUs * 1000n + 2000n, 60, 7), ...f.slice(2)] : f)) }))), (s) => pairWith(s.run.dettTrace), 'dett-pair', 'dett-txt'],
   ['a time that is not a time of day', () => syntheticRun({ dettText: { offsetMinutes: 60 } }, ({ run, nitraces }) => writeFile(join(nitraces, 'invented-trace.txt'), dettTextExport(run.dettTrace, { offsetMinutes: 60, rows: (rows) => rows.map((f, i) => (i === 1 ? [f[0], '25:00:00', ...f.slice(2)] : f)) }))), (s) => pairWith(s.run.dettTrace), 'relative-time', 'dett-txt'],

@@ -123,8 +123,8 @@ test('reachable converter refusals', async (t) => {
   capture.startMs = null;
   writeFileSync(capturePath, JSON.stringify(capture));
   cases.push(['cli-drs-convert-bad-input', [badInput.runDir, '--station-root', station], []]);
-  const txtOnly = await writeSyntheticRun(join(parent, 'txt-only'), { nitraceFiles: { 'invented.txt': 'invented' } });
-  cases.push(['cli-drs-convert-txt-without-det', [txtOnly.runDir, '--station-root', station], [
+  const txtOnly = await writeSyntheticRun(join(parent, 'txt-only'), { dettText: { offsetMinutes: 60 } });
+  cases.push(['cli-drs-convert-text-only-no-utc-offset', [txtOnly.runDir, '--station-root', station], [
     [join(txtOnly.runDir, 'NITraces'), '<work>/convert-refusals/txt-only/captures/run-<uuid>/NITraces'],
   ]]);
   const io = await writeSyntheticRun(join(parent, 'no-offset'), { iotrace: { format: 'xml' } });
