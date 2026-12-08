@@ -89,7 +89,7 @@ function realPath(path) {
 
 function isInside(child, parent) {
   const rel = relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || !(isAbsolute(rel) || rel === '..' || /^\.\.[\\/]/.test(rel));
 }
 
 function unhex(text) {

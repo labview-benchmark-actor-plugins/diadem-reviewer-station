@@ -64,7 +64,8 @@ laptop, carrying the aggregate verdict only (#49).
    `Sheet.ExportToImage` at a fixed 1684 x 1191 pixels: `report-e5` is the
    E5 page, and `view` is the review sheet drawn on a REPORT sheet with the
    same curves, X range and cursor, because DIAdem documents no image export
-   of a VIEW sheet. The desktop is never captured.
+   of a VIEW sheet; each area's texts are wrapped, else cut, to stay inside
+   the area. The desktop is never captured.
 
 ## Consequences
 

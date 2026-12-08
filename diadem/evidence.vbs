@@ -347,12 +347,16 @@ End Sub
 
 ' The review sheet on a REPORT sheet: each area at its own place, its name above it, and its display: a chart's curves
 ' with the chart's X range and the cursor as a constant line, the frame picture, the caption's lines, the table's
-' columns. Y axes scale automatically.
+' columns. Y axes scale automatically. Every text stays inside its area (DrsEvidenceAreaLines).
 Sub DrsEvidenceDrawView(fso, folder, review)
-  Dim page, j, area, kind, x1, x2, y1, y2, obj, k, axis, curve, shape, lines, n, columns
+  Dim page, j, area, kind, x1, x2, y1, y2, obj, k, axis, curve, shape, lines, n, columns, ratio, width
   Set page = Report.Sheets.Add(DrsEvidenceViewSheet)
   page.Dimensions.UseLocalSettings = True
   page.Dimensions.Orientation = ePageOrientationLandscape
+  ' As DrsReportPage: the sheet's ratio of height to width sets how wide a character is.
+  ratio = page.Dimensions.Ratio
+  If Not IsNumeric(ratio) Then ratio = 0
+  Call DrsEvidenceRequire(ratio > 0, "diadem-failed", "DIAdem REPORT gave no page format for the evidence view.")
   For j = 1 To review.Areas.Count
     Set area = review.Areas(j)
     kind = "" & area.DisplayObjType
@@ -361,7 +365,9 @@ Sub DrsEvidenceDrawView(fso, folder, review)
     y1 = area.BottomMargin
     y2 = 100 - area.TopMargin
     Set obj = area.DisplayObj
-    Call DrsReportText(page, "Area " & j, area.Name, x1 + 0.5, y2 - 0.5, DrsEvidenceTextSize, Empty)
+    width = x2 - x1 - 1
+    lines = DrsEvidenceAreaLines(Array("" & area.Name), width, y2 - 0.5, y1, ratio)
+    If UBound(lines) >= 0 Then Call DrsReportText(page, "Area " & j, lines(0), x1 + 0.5, y2 - 0.5, DrsEvidenceTextSize, Empty)
     Select Case kind
       Case "CurveChart2D"
         Set axis = page.Objects.Add(eReportObject2DAxisSystem, "Chart " & j)
@@ -393,9 +399,10 @@ Sub DrsEvidenceDrawView(fso, folder, review)
           End With
         End If
       Case "TextBox"
-        lines = Split(Replace("" & obj.Text, vbCr, ""), vbLf)
+        lines = DrsEvidenceAreaLines(Split(Replace("" & obj.Text, vbCr, ""), vbLf), width, y2 - 2.5, y1, ratio)
         For n = 0 To UBound(lines)
-          Call DrsReportText(page, "Text " & j & "_" & (n + 1), lines(n), x1 + 0.5, y2 - 2.5 - 2 * n, DrsEvidenceTextSize, "Courier New")
+          Call DrsReportText(page, "Text " & j & "_" & (n + 1), lines(n), x1 + 0.5, y2 - 2.5 - n * DrsReportLineStep * DrsEvidenceTextSize, _
+            DrsEvidenceTextSize, DrsReportFont)
         Next
       Case "ChannelTable"
         columns = ""
@@ -403,12 +410,48 @@ Sub DrsEvidenceDrawView(fso, folder, review)
           If k > 1 Then columns = columns & ", "
           columns = columns & obj.Columns(k).ChannelName
         Next
-        Call DrsReportText(page, "Columns " & j, columns, x1 + 0.5, y2 - 2.5, DrsEvidenceTextSize, "Courier New")
+        lines = DrsEvidenceAreaLines(Array(columns), width, y2 - 2.5, y1, ratio)
+        For n = 0 To UBound(lines)
+          Call DrsReportText(page, "Columns " & j & "_" & (n + 1), lines(n), x1 + 0.5, y2 - 2.5 - n * DrsReportLineStep * DrsEvidenceTextSize, _
+            DrsEvidenceTextSize, DrsReportFont)
+        Next
     End Select
   Next
   Call DrsEvidenceExport(fso, page, fso.BuildPath(folder, "view.png"))
   Call Report.Sheets.Remove(DrsEvidenceViewSheet)
 End Sub
+
+' The rows of text, top row at top, that fit an area width wide (percent of the page width) and above bottom (percent
+' of the page height), at DrsEvidenceTextSize: each line wraps as diadem/report.vbs wraps a page's lines (DrsReportWrap,
+' width / (size * ratio) em), in the rows left; a line that still does not fit is cut to one row with "..."
+' (DrsReportCut). A row is kept only when a whole text row is above bottom; when rows run out before the lines do, the
+' last row ends with "...".
+Function DrsEvidenceAreaLines(lines, width, top, bottom, ratio)
+  Dim rows, ems, step, placed, i, parts, k, last
+  placed = Array()
+  DrsEvidenceAreaLines = placed
+  If width <= 0 Then Exit Function
+  step = DrsReportLineStep * DrsEvidenceTextSize
+  rows = Int((top - bottom - step) / step + 0.0001) + 1
+  If top - bottom < step Then rows = 0
+  ems = width / (DrsEvidenceTextSize * ratio)
+  For i = 0 To UBound(lines)
+    If UBound(placed) + 1 >= rows Then
+      If UBound(placed) >= 0 Then
+        last = placed(UBound(placed))
+        placed(UBound(placed)) = RTrim(Left(last, DrsReportFitChars(last, ems - 3 * DrsReportNarrowEm))) & "..."
+      End If
+      Exit For
+    End If
+    parts = DrsReportWrap(lines(i), ems, rows - UBound(placed) - 1)
+    If IsEmpty(parts) Then parts = Array(DrsReportCut(lines(i), ems))
+    For k = 0 To UBound(parts)
+      ReDim Preserve placed(UBound(placed) + 1)
+      placed(UBound(placed)) = parts(k)
+    Next
+  Next
+  DrsEvidenceAreaLines = placed
+End Function
 
 Function DrsEvidenceIsNumber(value)
   DrsEvidenceIsNumber = False

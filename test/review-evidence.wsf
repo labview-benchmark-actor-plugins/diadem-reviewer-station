@@ -287,7 +287,8 @@ Class TRSheet
       ElseIf item.ObjectType = eReportObjectImage Then
         stream.WriteLine "I" & vbTab & item.Name & vbTab & item.FileName
       Else
-        stream.WriteLine "T" & vbTab & item.Name & vbTab & item.Text
+        stream.WriteLine "T" & vbTab & item.Name & vbTab & item.Text & vbTab & item.Font.Size & vbTab & item.PositionXY.X & _
+          vbTab & item.PositionXY.Y & vbTab & Dimensions.Ratio
       End If
     Next
     stream.Close
@@ -363,6 +364,26 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 Set globals = CreateObject("Scripting.Dictionary")
 globals.CompareMode = vbTextCompare
 ExecuteGlobal fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\evidence.vbs"), 1).ReadAll
+ExecuteGlobal ReportHelpers()
+
+' diadem/report.vbs's own text-fitting helpers and their constants, as written there; the rest of report.vbs is stood in
+' for below.
+Function ReportHelpers()
+  Dim text, line, keep, name
+  ReportHelpers = ""
+  keep = False
+  For Each line In Split(Replace(fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), _
+      "..\diadem\report.vbs"), 1).ReadAll, vbCr, ""), vbLf)
+    For Each name In Array("Const DrsReportLineStep ", "Const DrsReportFont ", "Const DrsReportNarrowEm ", "Const DrsReportWideEm ")
+      If Left(line, Len(name)) = name Then ReportHelpers = ReportHelpers & line & vbLf
+    Next
+    For Each name In Array("DrsReportEm(", "DrsReportFitChars(", "DrsReportWrap(", "DrsReportCut(")
+      If Left(line, Len("Function " & name)) = "Function " & name Then keep = True
+    Next
+    If keep Then ReportHelpers = ReportHelpers & line & vbLf
+    If keep And line = "End Function" Then keep = False
+  Next
+End Function
 
 Sub Note(entry)
   If Len(testLog) > 0 Then testLog = testLog & ";"

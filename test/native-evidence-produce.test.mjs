@@ -187,6 +187,41 @@ test('evidence.vbs exports at a fixed PNG size and draws the review with its X r
   assert.equal(run.sheets, 'Operator sheet|Operator sheet|Second sheet');
 });
 
+test('evidence.vbs keeps every text of the drawn review inside its area: wrapped in the rows it has, else cut', windowsOnly, (t) => {
+  const caption = 'Trace from this frame to the next written frame at 12.345678 s: 3 I/O Trace calls, 2 DETT events, 1 marker';
+  assert.ok(caption.length > 100);
+  const columns = Array.from({ length: 20 }, (_, i) => `[4]/Channel_${i}`);
+  // Margins top, left, right, bottom in percent: the right 34 % for the caption, a one-row table, a one-row text box.
+  const areas = { 6: [50, 66, 0, 0], 7: [85, 66, 0, 10], 8: [80, 0, 70, 15] };
+  const run = runEvidence(t, scenario({ extra: [
+    ['AREA', hex('Frame caption'), 'TextBox', ...areas[6], hex(`${caption}\r\nNearest packet: 3`)],
+    ['AREA', hex('Long table'), 'ChannelTable', ...areas[7]], ...columns.map((name) => ['COLUMN', hex(name)]),
+    ['AREA', hex('Short notes'), 'TextBox', ...areas[8], hex('first\r\nsecond\r\nthird')],
+  ] }));
+  assert.equal(run.status, 'ok', run.message);
+  const texts = run.image('view.png').filter((row) => row[0] === 'T');
+  const geometry = { 1: [0, 0, 50, 60], 4: [40, 0, 50, 0], 5: [50, 0, 0, 0], 2: [0, 50, 0, 40], 3: [60, 50, 0, 0], ...areas };
+  for (const [, name, text, size, x, y, ratio] of texts) {
+    const [top, left, right, bottom] = geometry[/ (\d+)/.exec(name)[1]];
+    const ems = [...text].reduce((sum, c) => sum + (c.charCodeAt(0) >= 0x1100 ? 1.2 : 0.6), 0);
+    assert.ok(Number(x) >= left && Number(x) + ems * Number(size) * Number(ratio) <= 100 - right - 0.5 + 1e-9, `${name} is wider than its area`);
+    assert.ok(Number(y) <= 100 - top && Number(y) - 1.4 * Number(size) >= bottom - 1e-9, `${name} is below its area`);
+  }
+  const shown = (prefix) => texts.filter((row) => row[1].startsWith(prefix)).map((row) => row[2]);
+  const lines = shown('Text 6_');
+  assert.ok(lines.length > 2 && lines.slice(1, -1).every((line) => line.startsWith('    ')), lines.join('|'));
+  assert.equal(lines.slice(0, -1).map((line) => line.trim()).join(' '), caption);
+  assert.equal(lines.at(-1), 'Nearest packet: 3');
+  const [table] = shown('Columns 7_');
+  assert.equal(shown('Columns 7_').length, 1);
+  assert.ok(table.endsWith('...') && columns.join(', ').startsWith(table.slice(0, -3)), table);
+  assert.deepEqual(shown('Text 8_'), ['first...']);
+  // The state records the areas' text and columns whole: only the drawing is fitted.
+  const area = run.state('mid').view.sheets[1].areas;
+  assert.equal(area[5].text, `${caption}\r\nNearest packet: 3`);
+  assert.deepEqual(area[6].columns, columns);
+});
+
 test('evidence.vbs restores REPORT after a failed export', windowsOnly, (t) => {
   for (const failAt of [1, 2]) {
     const run = runEvidence(t, scenario({ extra: [['EXPORTFAIL', failAt]] }));
@@ -535,6 +570,13 @@ test('a received directory in the run folder or station root, also through a jun
   assert.throws(() => preflight({ git: run, root, a5: outside.a5, a6: runFolder, inputs }), inside);
   assert.throws(() => preflight({ git: run, root, a5: outside.a5, a6: join(stationRoot, 'a6'), inputs }), inside);
   assert.throws(() => preflight({ git: run, root, a5: join(link, 'a5'), a6: outside.a6, inputs }), inside);
+  for (const dotted of [join(runFolder, '..received', 'a5'), join(stationRoot, '..received')]) {
+    mkdirSync(dotted, { recursive: true });
+    assert.throws(() => preflight({ git: run, root, a5: dotted, a6: outside.a6, inputs }), inside);
+  }
+  const sibling = join(runFolder, '..', 'other');
+  mkdirSync(sibling);
+  assert.doesNotThrow(() => preflight({ git: run, root, a5: sibling, a6: outside.a6, inputs }));
   assert.doesNotThrow(() => preflight({ git: run, root, ...outside, inputs }));
   const source = staging(t);
   assert.throws(() => finalize({ git: run, root, staging: source, a5: join(link, 'a5'), a6: outside.a6, commit: head, localPaths: inputs }), inside);
