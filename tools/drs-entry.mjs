@@ -130,7 +130,7 @@ async function review(request) {
 // in each; a run without it is refused (code 4) before DIAdem is contacted. The instants go to PowerShell as text,
 // which it parses with the invariant culture.
 async function compare({ runFolder, compareRunFolder, stationRoot, anchorMarker, anchorRunClose }) {
-  const [{ realpath }, { basename, resolve }, { anchorSpec, compareRuns, CompareRefusal }] = await Promise.all([
+  const [{ realpath }, { basename, join, resolve }, { anchorSpec, compareRuns, CompareRefusal }] = await Promise.all([
     import('node:fs/promises'), import('node:path'), import('../src/compare.mjs'),
   ]);
   let spec;
@@ -155,6 +155,10 @@ async function compare({ runFolder, compareRunFolder, stationRoot, anchorMarker,
   // convertRun writes each run to <stationRoot>\<its folder name>, so two runs of one name would share one station copy.
   if (same(basename(resolve(runFolder)), basename(resolve(compareRunFolder)))) {
     return failure(CODE.arguments, `Both run folders are named ${basename(resolve(runFolder))}, so they would share one station copy. Give -CompareRunFolder as a run with a different folder name; nothing was written and DIAdem was not contacted.`);
+  }
+  const stationCopy = (run) => canonical(join(resolve(stationRoot), basename(resolve(run))));
+  if (same(await stationCopy(runFolder), await stationCopy(compareRunFolder))) {
+    return failure(CODE.arguments, 'The two runs would share one station copy through a junction or link under the station root. Remove that link or choose another station root; nothing was written and DIAdem was not contacted.');
   }
   const refusal = await checkDIAdem();
   if (refusal !== null) return refusal;

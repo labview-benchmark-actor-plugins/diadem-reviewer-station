@@ -82,6 +82,28 @@ test('E4: the anchor is the n-th DETT run-close event or one marker by id or lab
     assert.throws(() => findAnchor(fileB, anchorSpec({ anchorMarker: 'invented twin' }), 'run B'),
       refusal('anchor-ambiguous', /^run B has 2 markers with the anchor's label; choose one by its id$/));
     assert.equal(findAnchor(fileB, anchorSpec({ anchorMarker: 'cue-2-b' }), 'run B').timeS, 0.3);
+    // An id can pick one marker only when each match has its own; otherwise another anchor is the advice.
+    const withIds = (twinIds) => {
+      const markers = new Map(fileB.groups.get('Markers').channels);
+      const ids = [...markers.get('Id').values];
+      const labels = markers.get('Label').values;
+      let next = 0;
+      labels.forEach((label, row) => { if (label === 'invented twin') ids[row] = twinIds[next++]; });
+      markers.set('Id', { ...markers.get('Id'), values: ids });
+      const groups = new Map(fileB.groups);
+      groups.set('Markers', { ...fileB.groups.get('Markers'), channels: markers });
+      return { ...fileB, groups };
+    };
+    const other = /^run B has 2 markers with the anchor's label; choose another marker, or a DETT run-close event with -AnchorRunClose$/;
+    assert.throws(() => findAnchor(withIds(['', '']), anchorSpec({ anchorMarker: 'invented twin' }), 'run B'),
+      refusal('anchor-ambiguous', other), 'blank ids, as DETT user markers have');
+    assert.throws(() => findAnchor(withIds(['cue-1-b', ' ']), anchorSpec({ anchorMarker: 'invented twin' }), 'run B'),
+      refusal('anchor-ambiguous', other), 'one blank id');
+    assert.throws(() => findAnchor(withIds(['cue-9', 'cue-9']), anchorSpec({ anchorMarker: 'invented twin' }), 'run B'),
+      refusal('anchor-ambiguous', other), 'a repeated label with one shared id');
+    assert.throws(() => findAnchor(withIds(['cue-9', 'cue-9']), anchorSpec({ anchorMarker: 'cue-9' }), 'run B'),
+      refusal('anchor-ambiguous', /^run B has 2 markers with the anchor's id; choose another marker, or a DETT run-close event with -AnchorRunClose$/),
+      'a duplicate id');
     await assert.rejects(compareRuns({ tdmsA: a.tdms, tdmsB: b.tdms, spec: anchorSpec({ anchorMarker: 'invented station anchor' }) }),
       refusal('anchor-absent', /^run A has no marker with the anchor's id or label$/));
 

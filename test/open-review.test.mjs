@@ -232,6 +232,23 @@ test('T-018: success prints only "DRS Review opened" after DIAdem confirms the l
   )));
 });
 
+test('T-023 E4: a run B whose station copy is a junction to run A\'s is refused before anything is written', {
+  skip: process.platform === 'win32' ? skip : 'a directory junction exists only on Windows',
+}, async (t) => {
+  const f = await fixture(t);
+  const runB = (await writeSyntheticRun(join(f.parent, 'captures'))).runDir;
+  const copyA = join(f.stationRoot, basename(f.runDir));
+  await mkdir(copyA, { recursive: true });
+  await writeFile(join(copyA, 'run.tdms'), 'run A station copy');
+  await symlink(copyA, join(f.stationRoot, basename(runB)), 'junction');
+  await writeStub(f.stub);
+  const before = [await treeDigest(f.runDir), await treeDigest(runB), await treeDigest(copyA)];
+  const result = await runEntry([...reviewArgs(f), '-CompareRunFolder', runB], { stub: f.stub });
+  assertRefused(result, 2, /^The two runs would share one station copy through a junction or link under the station root\. Remove that link or choose another station root; nothing was written and DIAdem was not contacted\.$/);
+  assert.deepEqual([await treeDigest(f.runDir), await treeDigest(runB), await treeDigest(copyA)], before, 'both runs and run A\'s station copy are unchanged');
+  assert.deepEqual(await readCalls(f.stub), [], 'DIAdem was not contacted');
+});
+
 // E4: the second run is converted beside the first and both anchor instants reach diadem/launch.vbs as numbers.
 test('T-023 E4: -CompareRunFolder converts both runs and passes run B and both anchors to the launch', { skip }, async (t) => {
   const f = await fixture(t);

@@ -91,7 +91,11 @@ export function findAnchor(file, spec, run) {
   const rows = byId.length > 0 ? byId : labels.flatMap((label, row) => (label === spec.marker ? [row] : []));
   if (rows.length === 0) refuse('anchor-absent', `${run} has no marker with the anchor's id or label`);
   if (rows.length > 1) {
-    refuse('anchor-ambiguous', `${run} has ${rows.length} markers with the anchor's ${byId.length > 0 ? 'id' : 'label'}; choose one by its id`);
+    // An id picks one marker only when each match has its own: DETT user markers have a blank id (src/convert.mjs).
+    const matched = rows.map((row) => ids[row]);
+    const distinct = matched.every((id) => typeof id === 'string' && id.trim() !== '') && new Set(matched).size === rows.length;
+    const advice = distinct ? 'choose one by its id' : 'choose another marker, or a DETT run-close event with -AnchorRunClose';
+    refuse('anchor-ambiguous', `${run} has ${rows.length} markers with the anchor's ${byId.length > 0 ? 'id' : 'label'}; ${advice}`);
   }
   return { timeS: times[rows[0]], label: anchorLabel(spec) };
 }
