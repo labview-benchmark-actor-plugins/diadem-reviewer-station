@@ -50,8 +50,11 @@ files' modification times are not evidence of the capture-time offset.
    six-digit parts, `<base>.000001.xml`, `<base>.000002.xml`, and so on. Each
    file is parsed as its own XML document. Calls are concatenated in numeric
    file order and record order; identical calls at boundaries remain distinct.
-   A missing base, gap, competing base or invalid member is refused. CSV is
-   still used only when there is no XML set; `.nitrace` remains unread.
+   A missing base, gap, competing base or invalid member is refused, and so
+   are a member whose times mix the period and the comma before their
+   fractions (`bad-export`) and members that each use one but not the same one
+   (`split-traces`) (ADR-0014, amendment 3). CSV is still used only when there
+   is no XML set; `.nitrace` remains unread.
 4. **Bounded aggregate input.** The combined XML byte count is checked before
    parsing and may not exceed 256 MiB. The existing per-file bounded reader
    remains in force. Conversion and the read-only trace check call the same

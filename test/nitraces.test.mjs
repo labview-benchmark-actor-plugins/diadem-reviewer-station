@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, TRACE_KINDS } from '../src/convert.mjs';
@@ -223,6 +223,168 @@ test('T-029.2: incomplete split XML and capture-time-zone transitions are refuse
   await setCaptureOffsets(s.run.runDir, -600);
   await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 840 }), 'utc-offset-mismatch');
   assert.equal((await checkTraces({ runDir: s.run.runDir, expectUtcOffset: 840 })).findings[0].reason, 'utc-offset-mismatch');
+});
+
+// #106: NI I/O Trace XML times may have a comma before their fraction, as a writer in a decimal-comma regional format
+// gives them. Synthetic exports only; in ioTraceXmlExport's text of the synthetic calls (one parameter each), call k
+// has its input at line 5 + 8k and its output at line 9 + 8k.
+const xmlCallsAt = (...times) => `<iotracelog>${times.map(([start, end]) => '<call type="VISA" description="invented" process="0x1" thread="0x2">' +
+  `<status code="0x0" name="ok"/><input time="${start}"/><output time="${end}"/></call>`).join('')}</iotracelog>`;
+/** The XML text with its n-th time's decimal separator replaced by `separators[n]`. */
+const withSeparators = (text, separators) => {
+  let n = 0;
+  return text.replace(/time="(\d\d:\d\d:\d\d)[.,](\d+)"/g, (_, hms, fraction) => `time="${hms}${separators[n++]}${fraction}"`);
+};
+const failedReasons = (checked) => checked.findings.filter(({ level }) => level === 'fail').map(({ reason }) => reason);
+
+test('T-029.4: a decimal-comma NI I/O Trace XML converts and checks exactly as its period form (#106)', async () => {
+  const period = await syntheticRun({ dett: false, iotrace: { format: 'xml', offsetMinutes: 60 } });
+  const comma = await syntheticRun({ dett: false, iotrace: { format: 'xml', offsetMinutes: 60, decimalSeparator: ',' } });
+  const commaText = readFileSync(join(comma.nitraces, 'invented-capture.xml'), 'utf8');
+  assert.equal([...commaText.matchAll(/ time="\d\d:\d\d:\d\d,\d{4}"/g)].length, 2 * comma.run.visaCalls.length);
+  assert.doesNotMatch(commaText, / time="[^"]*\./);
+  for (const s of [period, comma]) await setCaptureOffsets(s.run.runDir, 60);
+
+  const [periodTdms, commaTdms] = [read(await convertRun({ runDir: period.run.runDir, stationRoot: period.station })), read(await convertRun({ runDir: comma.run.runDir, stationRoot: comma.station }))];
+  const periodCalls = periodTdms.groups.get('VisaCalls');
+  assert.deepEqual(commaTdms.groups.get('VisaCalls').properties, periodCalls.properties);
+  for (const [name, channel] of periodCalls.channels) assert.deepEqual(values(commaTdms, 'VisaCalls', name), channel.values, name);
+  assert.deepEqual(values(commaTdms, 'VisaCalls', 'Time_s'), comma.run.expected.VisaCalls);
+  const [periodCheck, commaCheck] = [await checkTraces({ runDir: period.run.runDir }), await checkTraces({ runDir: comma.run.runDir })];
+  assert.equal(commaCheck.verdict, 'pass');
+  assert.deepEqual(commaCheck, periodCheck, 'the checker reads the comma form as the converter does');
+
+  // Each fraction of 1 to 9 digits gives the period form's nanoseconds; whole seconds have no separator to mix.
+  for (let digits = 1; digits <= 9; digits += 1) {
+    const fraction = '987654321'.slice(0, digits);
+    const parse = (separator) => parseIoTraceXml(xmlCallsAt([`23:59:58${separator}${fraction}`, `00:00:01${separator}${fraction}`], ['23:59:59', `23:59:59${separator}${fraction}`]), 'invented-capture.xml');
+    const strip = (calls) => calls.map(({ time, endTime, ...call }) => call);
+    const [periodParsed, commaParsed] = [parse('.'), parse(',')];
+    assert.deepEqual(strip(commaParsed), strip(periodParsed), `${digits} digits`);
+    assert.equal(commaParsed[0].timeOfDayNs, 86_398_000_000_000n + BigInt(fraction.padEnd(9, '0')));
+    assert.deepEqual([commaParsed[0].time, commaParsed[1].endTime], [`23:59:58,${fraction}`, `23:59:59,${fraction}`]);
+  }
+});
+
+test('T-029.4: a decimal-comma split XML set keeps its order and repeated boundary calls; DETT text and CSV times stay period-only (#106)', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+  await setCaptureOffsets(s.run.runDir, 60);
+  const [first, second, third] = s.run.visaCalls;
+  const comma = { offsetMinutes: 60, decimalSeparator: ',' };
+  await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), ioTraceXmlExport([third], comma));
+  await writeFile(join(s.nitraces, 'niiotrace.000001.xml'), ioTraceXmlExport([second, third], comma));
+  await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([first, second], comma));
+
+  const tdms = read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station }));
+  const calls = values(tdms, 'VisaCalls', 'Call');
+  assert.deepEqual(calls, [first, second, second, third, third].map((c) => c.call), 'each repeated boundary call is retained');
+  const times = values(tdms, 'VisaCalls', 'Time_s');
+  assert.ok(times.every((time, index) => Math.abs(time - [-0.1, 0.4, 0.4, 1.5, 1.5][index]) < 0.000001), JSON.stringify(times));
+  const checked = await checkTraces({ runDir: s.run.runDir });
+  assert.equal(checked.verdict, 'pass');
+  assert.deepEqual([checked.inputs.ioTraceExport, checked.ioTrace.calls], [true, 5]);
+
+  // Only the XML reads a comma: a DETT text row with one is still not an absolute time of day.
+  const txt = join(s.nitraces, 'invented-trace.txt');
+  const rows = readFileSync(txt, 'utf8').split('\r\n');
+  rows[1] = rows[1].replace(/^(1\t\d\d:\d\d:\d\d)\./, '$1,');
+  assert.match(rows[1], /^1\t\d\d:\d\d:\d\d,\d{7}\t/);
+  await writeFile(txt, rows.join('\r\n'));
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'relative-time', /invented-trace\.txt row 1 \(line 2\) has the time "\d\d:\d\d:\d\d,\d{7}", not an absolute time of day/);
+  assert.deepEqual(failedReasons(await checkTraces({ runDir: s.run.runDir })), ['relative-time']);
+  const paired = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+  await writeFile(join(paired.nitraces, 'invented-trace.txt'), dettTextExport(paired.run.dettTrace, { offsetMinutes: 60, rows: (fields) => fields.map((f, i) => (i === 2 ? [f[0], f[1].replace('.', ','), ...f.slice(2)] : f)) }));
+  await refusal(convert(paired), 'relative-time', /invented-trace\.txt row 2 \(line 3\) has the time "\d\d:\d\d:\d\d,\d{7}"/);
+
+  // The CSV is split on commas, as before: a comma in its start time is refused, not read as a fraction.
+  const csv = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: 60 } });
+  const csvPath = join(csv.nitraces, 'invented-capture.csv');
+  await writeFile(csvPath, readFileSync(csvPath, 'utf8').replace(/(Start Time: \d\d:\d\d:\d\d)\./, '$1,'));
+  await refusal(convertRun({ runDir: csv.run.runDir, stationRoot: csv.station, utcOffset: 60 }), 'bad-export', /invented-capture\.csv line 1: call 0 has more than 5 fields/);
+});
+
+test('T-029.4: NI I/O Trace XML times that mix decimal separators are refused, in one file or across a split set (#106)', async () => {
+  const s = await syntheticRun({ dett: false, iotrace: false });
+  await setCaptureOffsets(s.run.runDir, 60);
+  await mkdir(s.nitraces, { recursive: true });
+  const [first, second, third] = s.run.visaCalls;
+  const period = ioTraceXmlExport(s.run.visaCalls, { offsetMinutes: 60 });
+  const time = '"\\d\\d:\\d\\d:\\d\\d[.,]\\d{4}"';
+  const inFile = [
+    ['..,...', `line 13: call 1 has the time ${time} with a comma before its fraction, but call 0 at line 5 has ${time} with a period`],
+    ['.,....', `line 9: call 0 has the time ${time} with a comma before its fraction, but call 0 at line 5 has ${time} with a period`],
+    [',,,,.,', `line 21: call 2 has the time ${time} with a period before its fraction, but call 0 at line 5 has ${time} with a comma`],
+  ];
+  for (const [separators, message] of inFile) {
+    await writeFile(join(s.nitraces, 'invented-capture.xml'), withSeparators(period, separators));
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'bad-export',
+      new RegExp(`invented-capture\\.xml ${message}; one NI I/O Trace XML export uses one decimal separator \\(ADR-0014\\)`));
+    assert.deepEqual(failedReasons(await checkTraces({ runDir: s.run.runDir })), ['bad-export']);
+  }
+  await rm(join(s.nitraces, 'invented-capture.xml'));
+
+  const family = [
+    [[',', '.', ','], `niiotrace\\.000001\\.xml line 5: call 0 has the time ${time} with a period before its fraction, but niiotrace\\.xml call 0 at line 5 has ${time} with a comma`],
+    [['.', '.', ','], `niiotrace\\.000002\\.xml line 5: call 0 has the time ${time} with a comma before its fraction, but niiotrace\\.xml call 0 at line 5 has ${time} with a period`],
+  ];
+  for (const [separators, message] of family) {
+    await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([first], { offsetMinutes: 60, decimalSeparator: separators[0] }));
+    await writeFile(join(s.nitraces, 'niiotrace.000001.xml'), ioTraceXmlExport([second], { offsetMinutes: 60, decimalSeparator: separators[1] }));
+    await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), ioTraceXmlExport([third], { offsetMinutes: 60, decimalSeparator: separators[2] }));
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'split-traces',
+      new RegExp(`${message}; the files of one NI I/O Trace XML split set come from one writer and use one decimal separator \\(ADR-0014\\)`));
+    assert.deepEqual(failedReasons(await checkTraces({ runDir: s.run.runDir })), ['split-traces']);
+  }
+
+  // Each file is checked on its own before it is compared with the set: a numbered part that mixes separators within
+  // itself, after a clean period base, is that part's bad export, whether its first fractional time agrees with the
+  // base or not. The check's result names no file (DRS-REQ-024), so the refusal its default source raised is observed
+  // to see which file the check refused, and its result is asserted to give the bad-export finding unnamed.
+  const internallyMixed = [
+    ['.,', `line 9: call 0 has the time ${time} with a comma before its fraction, but call 0 at line 5 has ${time} with a period`],
+    [',.', `line 9: call 0 has the time ${time} with a period before its fraction, but call 0 at line 5 has ${time} with a comma`],
+  ];
+  await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([first], { offsetMinutes: 60 }));
+  await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), ioTraceXmlExport([third], { offsetMinutes: 60 }));
+  for (const [separators, message] of internallyMixed) {
+    await writeFile(join(s.nitraces, 'niiotrace.000001.xml'), withSeparators(ioTraceXmlExport([second], { offsetMinutes: 60 }), separators));
+    const expected = new RegExp(`^niiotrace\\.000001\\.xml ${message}; one NI I/O Trace XML export uses one decimal separator \\(ADR-0014\\)$`);
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'bad-export', expected);
+    const source = ioTraceExportSource();
+    const seen = [];
+    const visa = (context) => source(context).catch((error) => { seen.push(error); throw error; });
+    const checked = await checkTraces({ runDir: s.run.runDir, visa });
+    assert.deepEqual(seen.map(({ code, message: text }) => [code, expected.test(text)]), [['bad-export', true]], seen.map(String).join('\n'));
+    assert.deepEqual(checked.findings.filter(({ level }) => level === 'fail').map(({ id, reason, message: text }) => [id, reason, text]),
+      [['iotrace-export', 'bad-export', 'The NI I/O Trace export is not in a format the converter reads, so conversion refuses the run.']], separators);
+    assert.doesNotMatch(JSON.stringify(checked), /niiotrace/);
+  }
+
+  // A file or part whose times are all whole seconds has no separator, so it mixes with neither.
+  await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([first], { offsetMinutes: 60 }).replace(/(time="\d\d:\d\d:\d\d)\.\d{4}"/g, '$1"'));
+  await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), ioTraceXmlExport([third], { offsetMinutes: 60, decimalSeparator: ',' }));
+  await writeFile(join(s.nitraces, 'niiotrace.000001.xml'), ioTraceXmlExport([second], { offsetMinutes: 60, decimalSeparator: ',' }));
+  assert.equal(values(read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station })), 'VisaCalls', 'Call').length, 3);
+  assert.equal((await checkTraces({ runDir: s.run.runDir })).verdict, 'pass');
+});
+
+test('T-029.4: malformed decimal-comma NI I/O Trace XML times are refused (#106)', () => {
+  const malformed = [
+    '12:00:00,', '12:00:00.', '12:00:00.1,2', '12:00:00,1.2', '12:00:00,1,2', '12:00:00,,1', '12:00:00.,1', '12:00:00,.1',
+    '12:00:00,1234567890', '12:00:00.1234567890', '12,00,00,1', '12:00,00', '24:00:00,0', '12:00:00;1', '12:00:00 ,1',
+    '12:00:00, 1', '12:00:00,-1', '12:00:00,1 ', ',12:00:00', '12:00:00\u066b1',
+  ];
+  for (const time of malformed) {
+    for (const call of [[time, '12:00:01,0'], ['12:00:00,0', time]]) {
+      assert.throws(() => parseIoTraceXml(xmlCallsAt(['12:00:00,5', '12:00:00,6'], call), 'invented-capture.xml'), (error) => {
+        assert.ok(error instanceof ConvertRefusal, String(error));
+        assert.equal(error.code, 'bad-export', error.message);
+        assert.match(error.message, /^invented-capture\.xml line 1: call 1 has a time that is not a time of day hh:mm:ss\.ffff or hh:mm:ss,ffff \(ADR-0014\)$/);
+        return true;
+      }, `${call.join(' to ')}`);
+    }
+  }
+  assert.equal(parseIoTraceXml(xmlCallsAt(['12:00:00,123456789', '12:00:00,1']), 'invented-capture.xml')[0].timeOfDayNs, 43_200_123_456_789n);
 });
 
 test('T-029: capture UTC offset metadata is bounded and complete', async () => {

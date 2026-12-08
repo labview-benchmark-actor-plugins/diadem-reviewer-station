@@ -37,14 +37,30 @@ const wrapHalfDay = (ns) => {
 const abs = (value) => (value < 0n ? -value : value);
 
 const TIME_OF_DAY = /^(\d{1,2}):([0-5]\d):([0-5]\d)(?:\.(\d{1,9}))?$/;
+// NI I/O Trace writes its XML times in the writer's regional format, so a comma may stand before the fraction (#106).
+const IO_TRACE_XML_TIME = /^(\d{1,2}):([0-5]\d):([0-5]\d)(?:([.,])(\d{1,9}))?$/;
 const THREAD_ID = /^\d{1,15}$/;
+
+const nsOfDay = (h, m, s, fraction = '') =>
+  Number(h) > 23 ? null : ((BigInt(h) * 60n + BigInt(m)) * 60n + BigInt(s)) * NS_PER_S + BigInt(fraction.padEnd(9, '0'));
 
 /** A time of day `h:mm:ss[.fffffffff]` as BigInt nanoseconds after midnight, or null when it is not one. */
 export function parseTimeOfDay(text) {
   const m = typeof text === 'string' ? TIME_OF_DAY.exec(text) : null;
-  if (m === null || Number(m[1]) > 23) return null;
-  return ((BigInt(m[1]) * 60n + BigInt(m[2])) * 60n + BigInt(m[3])) * NS_PER_S + BigInt((m[4] ?? '').padEnd(9, '0'));
+  return m === null ? null : nsOfDay(m[1], m[2], m[3], m[4]);
 }
+
+/**
+ * An NI I/O Trace XML time `h:mm:ss[.fffffffff]` or `h:mm:ss[,fffffffff]` as { ns, separator }, the separator being
+ * '.', ',' or null for whole seconds; null when it is not one. DETT text and CSV times stay period-only (ADR-0014).
+ */
+function parseIoTraceXmlTime(text) {
+  const m = typeof text === 'string' ? IO_TRACE_XML_TIME.exec(text) : null;
+  const ns = m === null ? null : nsOfDay(m[1], m[2], m[3], m[5]);
+  return ns === null ? null : { ns, separator: m[4] ?? null };
+}
+
+const separatorName = (separator) => (separator === ',' ? 'a comma' : 'a period');
 
 function formatTimeOfDay(ns) {
   const day = mod(ns, DAY_NS);
@@ -323,8 +339,12 @@ function parseStatusCode(text) {
  * its Char production, a literal `]]>` outside CDATA, a comment holding `--` or ending in `-`, and an XML declaration
  * that is not at the start of the file, does not match its grammar or names an encoding other than UTF-8; outside the
  * root element only S may stand, and no CDATA section. Line ends and attribute values are normalised as XML 1.0 does.
+ * Times have a period or, as a decimal-comma regional format writes them, a comma before their fraction; one export
+ * uses one of them. Each file is checked against its own first fractional time as it is read, and only then is its
+ * separator compared with the one `family` (one object shared by the files of a split set) carries from the set's
+ * earlier files, so a file that mixes them is its own bad export and a set whose files differ is refused (ADR-0014).
  */
-export function parseIoTraceXml(source, file) {
+export function parseIoTraceXml(source, file, { family = {} } = {}) {
   // End-of-line handling (XML 1.0 section 2.11): CRLF and a lone CR become LF, in CDATA too; &#13; stays a CR.
   const text = normaliseLineEnds(source);
   let i = 0;
@@ -334,6 +354,18 @@ export function parseIoTraceXml(source, file) {
     return line;
   };
   const fail = (message, position = i) => refuse('bad-export', `${file} line ${lineAt(position)}: ${message} (ADR-0014)`);
+  const mixedTime = ({ separator, time, k }) => `call ${k} has the time ${quotedField(time)} with ${separatorName(separator)} before its fraction, but`;
+  const earlierTime = ({ separator, time, k, line }) => `call ${k} at line ${line} has ${quotedField(time)} with ${separatorName(separator)}`;
+  let documentFirst;
+  const checkSeparator = ({ separator }, time, k, position) => {
+    if (separator === null) return;
+    if (documentFirst === undefined) {
+      documentFirst = { separator, file, k, time, line: lineAt(position) };
+      return;
+    }
+    if (documentFirst.separator === separator) return;
+    fail(`${mixedTime({ separator, time, k })} ${earlierTime(documentFirst)}; one NI I/O Trace XML export uses one decimal separator`, position);
+  };
   const notChar = XML_NOT_CHAR.exec(text);
   if (notChar !== null) fail(`a character U+${notChar[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} that XML 1.0 does not allow`, notChar.index);
   // Decode references into pieces joined in blocks (appending one piece at a time builds a long chain of strings, and
@@ -418,7 +450,7 @@ export function parseIoTraceXml(source, file) {
       if (top.parameterParts.length > 0) top.parameterBlocks.push(top.parameterParts.join(''));
       top.parameters = top.parameterBlocks.join('');
     }
-    if (name === 'call') calls.push(xmlCall(top, calls.length, fail));
+    if (name === 'call') calls.push(xmlCall(top, calls.length, fail, checkSeparator));
     else if (top.keepsText) {
       const input = stack[stack.length - 1];
       input.parameterParts.push(`${input.parameterCount === 0 ? '' : ', '}${top.text}`);
@@ -497,10 +529,17 @@ export function parseIoTraceXml(source, file) {
   }
   if (stack.length > 0) fail(`<${stack[stack.length - 1].name}> does not end`, stack[stack.length - 1].position);
   if (!rootSeen) fail('no <iotracelog> element');
+  const setFirst = family.firstSeparator;
+  if (documentFirst !== undefined) {
+    if (setFirst === undefined) family.firstSeparator = documentFirst;
+    else if (setFirst.separator !== documentFirst.separator) {
+      refuse('split-traces', `${file} line ${documentFirst.line}: ${mixedTime(documentFirst)} ${setFirst.file} ${earlierTime(setFirst)}; the files of one NI I/O Trace XML split set come from one writer and use one decimal separator (ADR-0014)`);
+    }
+  }
   return calls;
 }
 
-function xmlCall(element, k, fail) {
+function xmlCall(element, k, fail, checkSeparator) {
   const one = (name) => {
     const found = element.children.filter((c) => c.name === name);
     if (found.length !== 1) fail(`call ${k} has ${found.length} <${name}> elements; it needs one`, element.position);
@@ -509,9 +548,11 @@ function xmlCall(element, k, fail) {
   const status = one('status');
   const input = one('input');
   const output = one('output');
-  const start = parseTimeOfDay(input.attributes.time);
-  const end = parseTimeOfDay(output.attributes.time);
-  if (start === null || end === null) fail(`call ${k} has a time that is not a time of day hh:mm:ss.ffff`, element.position);
+  const start = parseIoTraceXmlTime(input.attributes.time);
+  const end = parseIoTraceXmlTime(output.attributes.time);
+  if (start === null || end === null) fail(`call ${k} has a time that is not a time of day hh:mm:ss.ffff or hh:mm:ss,ffff`, element.position);
+  checkSeparator(start, input.attributes.time, k, input.position);
+  checkSeparator(end, output.attributes.time, k, output.position);
   const { type, description, process, thread } = element.attributes;
   const processId = parseId(process);
   const threadId = parseId(thread);
@@ -519,11 +560,11 @@ function xmlCall(element, k, fail) {
   const statusCode = parseStatusCode(status.attributes.code);
   if (statusCode === null) fail(`call ${k} has the status code ${quotedField(status.attributes.code)}, not a 32-bit number`, element.position);
   return {
-    timeOfDayNs: start,
+    timeOfDayNs: start.ns,
     time: input.attributes.time,
-    endTimeOfDayNs: end,
+    endTimeOfDayNs: end.ns,
     endTime: output.attributes.time,
-    durationS: Number(mod(end - start, DAY_NS)) / 1e9,
+    durationS: Number(mod(end.ns - start.ns, DAY_NS)) / 1e9,
     statusCode,
     processId,
     threadId,
@@ -800,7 +841,8 @@ function orderedIoTraceXmlFiles(nitracesDir, nitraceFiles) {
 
 /**
  * The default NI I/O Trace source: one XML export or its base file followed by contiguous numbered XML parts, else
- * the `.csv` export (ADR-0014). Parts are independent XML documents and calls remain in file and record order.
+ * the `.csv` export (ADR-0014). Parts are independent XML documents and calls remain in file and record order; the
+ * parts share one decimal separator before their times' fractions, as they come from one writer.
  * The combined XML input is bounded by `maxBytes`; calls carry local times of day for the converter to date.
  */
 export function ioTraceExportSource({ maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 1024, fs } = {}) {
@@ -818,10 +860,11 @@ export function ioTraceExportSource({ maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 10
         }
       }
       const calls = [];
+      const family = {};
       for (let i = 0; i < xmlFiles.length; i += 1) {
         const name = xmlFiles[i];
         const text = await readTextExport(join(nitracesDir, name), { maxBytes: sizes[i], fs });
-        for (const call of parseIoTraceXml(text, name)) calls.push(call);
+        for (const call of parseIoTraceXml(text, name, { family })) calls.push(call);
       }
       return { calls, file: xmlFiles.join(', '), files: xmlFiles, format: 'xml', timesOfDay: true };
     }
