@@ -6,6 +6,8 @@ All notable changes to this repository are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Added
 
 - The A5/A6 received-file producer (DRS-REQ-025, ADR-0022 decision 6, #49): `tools/native-evidence-produce.ps1
@@ -115,7 +117,8 @@ All notable changes to this repository are recorded here. The format follows
   contacts DIAdem. ADR-0014, amendment 1, records its 2 s tolerance. An I/O
   Trace export of exactly 1000 calls, NI I/O Trace's default Call history depth
   (NI I/O Trace help, Capture Options), that starts more than 2 s after the
-  capture warns that its earlier calls were probably dropped.
+  capture warns that its earlier calls were probably dropped. The release archive
+  includes `src/trace-check.mjs` and `tools/check-traces.ps1` (#93).
 - A release gate for the native approval checks A5 and A6 (DRS-REQ-025, ADR-0022, #49). On the DIAdem laptop,
   `tools/native-evidence.mjs` compares the received VIEW and REPORT state with the approved state, and the received
   screenshots with the operator-approved images, all kept outside the repository. It posts only the verdicts and
