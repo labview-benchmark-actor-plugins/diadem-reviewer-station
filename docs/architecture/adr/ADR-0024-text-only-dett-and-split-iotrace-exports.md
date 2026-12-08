@@ -26,7 +26,8 @@ files' modification times are not evidence of the capture-time offset.
    two offsets differ, DRS refuses to date local trace times: a single offset
    cannot represent a trace crossing that change. A run without this metadata
    may use a DETT pair or an explicit `--utc-offset`; DRS never consults the
-   current process time zone. Capture and explicit offsets must agree exactly;
+   current process time zone. Capture and explicit offsets must agree exactly,
+   even for runs with no traces or only binary DETT;
    only comparison with a pair-derived offset is modulo 24 hours. The checker's
    expected offset validates evidence but cannot supply missing dating metadata.
 2. **DETT text-only source.** A `.txt` without `.det` is parsed as DETT's

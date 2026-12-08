@@ -738,7 +738,7 @@ export async function inspectTraces({
   }
   progress.stage = 'utc-offset';
   const hasLocalTimes = txtFile !== undefined || nitraceFiles.some((name) => ['.xml', '.csv'].includes(traceKindOf(name)));
-  if (hasLocalTimes && utcOffset !== undefined && captureUtcOffset !== undefined && utcOffset !== captureUtcOffset) {
+  if (utcOffset !== undefined && captureUtcOffset !== undefined && utcOffset !== captureUtcOffset) {
     refuse(
       'utc-offset-mismatch',
       `--utc-offset ${formatUtcOffset(utcOffset)} does not agree with capture.json meta.utcOffsetMinutes ${formatUtcOffset(captureUtcOffset)}`,

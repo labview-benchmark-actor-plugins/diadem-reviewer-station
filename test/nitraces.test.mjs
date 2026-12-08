@@ -248,6 +248,42 @@ test('T-029: capture UTC offset metadata is bounded and complete', async () => {
   await refusal(convertRun({ runDir: startOnly.run.runDir, stationRoot: startOnly.station }), 'bad-input', /both meta\.utcOffsetMinutes and meta\.stopUtcOffsetMinutes/);
 });
 
+test('T-029: explicit and capture offsets must agree even without text exports', async () => {
+  for (const binaryOnly of [false, true]) {
+    const options = { dett: binaryOnly ? {} : false, iotrace: false };
+    const s = await syntheticRun(options);
+    const sources = binaryOnly ? { dett: injectedDettSource(s.run.dettTrace) } : {};
+    await setCaptureOffsets(s.run.runDir, 60);
+    await refusal(
+      convertRun({ runDir: s.run.runDir, stationRoot: s.station, ...sources, utcOffset: 120 }),
+      'utc-offset-mismatch', /--utc-offset \+02:00 does not agree with capture\.json meta\.utcOffsetMinutes \+01:00/,
+    );
+    const checked = await checkTraces({ runDir: s.run.runDir, ...sources, expectUtcOffset: 120 });
+    assert.equal(checked.verdict, 'fail');
+    assert.deepEqual(checked.findings.filter(({ level }) => level === 'fail').map(({ reason }) => reason), ['utc-offset-mismatch']);
+
+    for (const utcOffset of [undefined, 60]) {
+      const tdms = read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station, ...sources, utcOffset }));
+      assert.equal(tdms.properties.utc_offset_minutes, 60);
+      assert.equal(tdms.properties.utc_offset_source, utcOffset === undefined ? 'capture' : 'operator');
+    }
+    assert.notEqual((await checkTraces({ runDir: s.run.runDir, ...sources, expectUtcOffset: 60 })).verdict, 'fail');
+
+    await setCaptureOffsets(s.run.runDir, 60, 120);
+    await convertRun({ runDir: s.run.runDir, stationRoot: s.station, ...sources, utcOffset: 60 });
+    assert.notEqual((await checkTraces({ runDir: s.run.runDir, ...sources, expectUtcOffset: 60 })).verdict, 'fail',
+      'offset transitions only prevent local-time dating');
+
+    const legacy = await syntheticRun(options);
+    const legacySources = binaryOnly ? { dett: injectedDettSource(legacy.run.dettTrace) } : {};
+    for (const utcOffset of [undefined, 120]) {
+      const tdms = read(await convertRun({ runDir: legacy.run.runDir, stationRoot: legacy.station, ...legacySources, utcOffset }));
+      assert.equal(tdms.properties.utc_offset_source, utcOffset === undefined ? 'none' : 'operator');
+      assert.notEqual((await checkTraces({ runDir: legacy.run.runDir, ...legacySources, expectUtcOffset: utcOffset })).verdict, 'fail');
+    }
+  }
+});
+
 test('T-029.3: text-only DETT needs a capture or explicit UTC offset', async () => {
   const s = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
   await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'no-utc-offset', /invented-trace\.txt.*capture UTC offset/);
