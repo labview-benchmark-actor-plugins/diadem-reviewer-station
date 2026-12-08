@@ -8,6 +8,8 @@ Option Explicit
 Dim DrsReviewTools, DrsReviewTdms, DrsReviewGroupCount, DrsReviewRootValues, DrsReviewCallbacks, DrsReviewShape
 Dim DrsStepKey, DrsStepIndex, DrsStepX, DrsReviewNote, DrsReviewNoteX
 Dim DrsStepLists, DrsStepMoving, DrsCursorCalls, DrsFileSystem, DrsStepsMade, DrsReviewOpenX, DrsShownRow
+' E4: the run compared with this one, while diadem/compare.vbs shows it beside this run; Empty otherwise.
+Dim DrsCompareState
 
 Sub DrsRequire(condition, message)
   If Not condition Then Err.Raise vbObjectError + 1515, "DRS Review", message
@@ -133,6 +135,7 @@ Sub DrsForgetSteps()
   DrsReviewOpenX = Empty
   DrsStepMoving = False
   DrsStepsMade = 0
+  DrsCompareState = Empty
 End Sub
 
 ' diadem/launch.vbs names the station's tools folder, which holds tools/station-marker.mjs.
@@ -316,7 +319,7 @@ End Function
 
 ' This run's sheets, groups and root properties, and overwritten root values restored; errors add to failures.
 Sub DrsRemoveReview(groupCount, rootValues, ByRef failures)
-  Dim groups, props, i, key, value, original, sheetName
+  Dim groups, i, sheetName
   On Error Resume Next
   For Each sheetName In Array("DRS Review", "DRS Frame timing")
     If View.Sheets.Exists(sheetName) Then Call View.Sheets.Remove(sheetName)
@@ -327,6 +330,13 @@ Sub DrsRemoveReview(groupCount, rootValues, ByRef failures)
     Call groups.Remove(i)
     Call DrsRecordRollbackError(failures, Err.Number, Err.Description)
   Next
+  Call DrsRestoreRoot(rootValues, failures)
+End Sub
+
+' The root properties as rootValues holds them: others removed, changed values restored; errors add to failures.
+Sub DrsRestoreRoot(rootValues, ByRef failures)
+  Dim props, i, key, value, original
+  On Error Resume Next
   Set props = Data.Root.Properties
   For i = props.Count To 1 Step -1
     If Not rootValues.Exists(props(i).Name) Then Call props.Remove(i)
@@ -694,6 +704,7 @@ Sub DrsCursorChanged(cursor)
   caption.Text = info
   DrsShownRow = row
   sheet.Areas("Frame details").TagTemporary = x
+  If Not IsEmpty(DrsCompareState) Then Call DrsCompareCursor(sheet, x)
 End Sub
 
 ' One FileSystemObject for the review's callbacks.
@@ -1338,6 +1349,8 @@ Function DrsEditStationMarkers(x, args, done)
   Dim fso, tdms, stationRunDir, runFolder, result, command, code, outcome, failures, message, sheet, shape, offset, refusal
   Dim script, places, started, unread, undeleted
   Call DrsRequire(Not IsEmpty(DrsReviewTdms), "This review was not opened by DRS. Open the run with tools\open-review.ps1.")
+  Call DrsRequire(IsEmpty(DrsCompareState), "Station markers are not edited while two runs are compared. Open the run " & _
+    "with tools\open-review.ps1 without -CompareRunFolder to add or remove one. Nothing was saved.")
   Call DrsRequire(Len("" & DrsReviewTools) > 0, "Station markers need the station's tools folder. Open the run with tools\open-review.ps1.")
   shape = DrsPortalShape()
   Call DrsRequire(IsArray(shape) And IsArray(DrsReviewShape), "DRS cannot read every name and root property value in the Data Portal " & _
