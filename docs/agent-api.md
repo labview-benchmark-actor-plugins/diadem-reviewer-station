@@ -331,6 +331,10 @@ Run it from the station's checkout, on the Windows station with the licensed DIA
 
 The report codes of `diadem/report.vbs` are listed with the commands above.
 
+E4's two-run comparison (`tools\open-review.ps1 -CompareRunFolder`, ADR-0019 decision 7, #86) is not an E7
+command. While a review compares two runs, the driver moves run A's cursor and reads run A's state; a station
+marker edit is refused, with the review's message naming the comparison.
+
 ## Host-free validation and baseline addition
 
 `test/agent.test.mjs` checks known answers, RFC 4231 HMAC output, privacy including errors,

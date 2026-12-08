@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import posixpath
 import re
 import subprocess
@@ -131,6 +132,43 @@ class PackageReleaseTest(unittest.TestCase):
                 result = run(*argv)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
+    def test_unpacked_release_compares_two_runs(self) -> None:
+        """E4 (#86): the archive holds the compare modules, and its entry step converts two runs and finds both anchors."""
+        version = json.loads((REPO / "package.json").read_bytes())["version"]
+        package = json.dumps({"version": version if version != "0.0.0" else "0.1.0"}).encode()
+        root, out, commit = self.fixture(real=True, changed={"package.json": package})
+        target = package_release(root, commit, out, native_evidence=offline_evidence)
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        unpacked = work / "station"
+        with zipfile.ZipFile(target) as archive:
+            archive.extractall(unpacked)
+        for name in ("src/compare.mjs", "diadem/compare.vbs"):
+            self.assertTrue((unpacked / name).is_file(), name)
+        stub = work / "stub"
+        stub.mkdir()
+        support = json.loads((unpacked / "diadem-support.json").read_bytes())
+        (stub / "registration.json").write_text(json.dumps({
+            "productVersion": support["releases"][0]["productVersion"], "bitness": 64,
+            "executable": "C:\\NI\\DIAdem\\DIAdem.exe"}), encoding="utf-8")
+        run = lambda *args, stdin="", env=None: subprocess.run(  # noqa: E731
+            ["node", *args], cwd=unpacked, input=stdin, capture_output=True, text=True, encoding="utf-8",
+            timeout=120, check=False, env=env)
+        script = ("import { writeSyntheticRun } from './src/synthetic-run.mjs'; const p = process.argv[1]; "
+                  "const a = await writeSyntheticRun(p); const b = await writeSyntheticRun(p, { markers: [{ id: 'm-1234-1', "
+                  "kind: 'user-marker', label: 'invented user marker', instantMs: 1500, frameIndex: 18 }] }); "
+                  "console.log(JSON.stringify([a.runDir, b.runDir]));")
+        made = run("--input-type=module", "-e", script, str(work / "runs"))
+        self.assertEqual(made.returncode, 0, made.stderr)
+        run_a, run_b = json.loads(made.stdout)
+        request = json.dumps({"action": "compare", "runFolder": run_a, "compareRunFolder": run_b,
+                              "stationRoot": str(work / "out"), "anchorMarker": "m-1234-1"})
+        result = run("tools/drs-entry.mjs", stdin=request, env={**os.environ, "DRS_DIADEM_STUB": str(stub)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual((answer["anchor"], answer["anchorA"], answer["anchorB"]), ('marker "m-1234-1"', "1.2345", "1.5"))
+        for key in ("tdms", "compareTdms"):
+            self.assertTrue(Path(answer[key]).is_file(), key)
+
     def test_refuse_a_missing_runtime_file_without_creating_outputs(self) -> None:
         root, out, commit = self.fixture(missing="diadem-support.json")
         (root / "diadem-support.json").write_bytes(b"uncommitted placeholder\n")
@@ -208,7 +246,7 @@ class PackageReleaseTest(unittest.TestCase):
     def test_every_script_launch_vbs_loads_is_released_and_preflighted(self) -> None:
         launch = (REPO / "diadem" / "launch.vbs").read_text(encoding="utf-8")
         loaded = set(re.findall(r'BuildPath\(folder, "([^"]+\.vbs)"\)', launch))
-        self.assertLessEqual({"review.vbs", "report.vbs", "requirements.vbs"}, loaded)
+        self.assertLessEqual({"review.vbs", "report.vbs", "compare.vbs", "requirements.vbs"}, loaded)
         self.assertEqual({f"diadem/{name}" for name in loaded} - set(FILES), set())
         entry = (REPO / "tools" / "drs-entry.ps1").read_text(encoding="utf-8")
         preflight = entry[entry.index("function Get-DrsLaunchScript"):]

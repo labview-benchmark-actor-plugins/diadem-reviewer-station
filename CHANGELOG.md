@@ -8,6 +8,19 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Added
 
+- Compare two runs, E4 (FC-LAYOUT slice B2, DRS-REQ-023, ADR-0009 decision 2, ADR-0019 decision 7, #86):
+  `tools\open-review.ps1 -RunFolder <A> -StationRoot <S> -CompareRunFolder <B>` converts both runs and opens run A's
+  review with run B's frame picture and text beside run A's. The runs are aligned on the n-th DETT run-close event
+  (type 26; `-AnchorRunClose <n>`, 1 by default) or on a capture or station marker chosen by id or label
+  (`-AnchorMarker`), in a new `AlignedTime_s` channel made with DIAdem's `ChnOffset`; `Time_s` is never changed. At
+  each cursor each run shows its frame at or before the aligned instant, or says it is before its first or after its
+  last frame; run B's frames are placed on run A's time in whole nanoseconds, so frames at the same offset from their
+  anchors are shown together. A run without the anchor, or with two markers matching it, is refused with exit code 4
+  before DIAdem is contacted. Both runs are checked before either is converted; a run compared with itself (also through a junction
+  or link) or two runs with the same folder name or one shared station copy (including a link to a missing folder) is
+  refused with exit code 2 and nothing written. Station markers are not edited while two runs are compared. A third
+  run and cross-correlation are #88. New shipped files: `diadem/compare.vbs`, `src/compare.mjs`.
+
 - The E7 agent's DIAdem driver (FC-LAYOUT slice C, DRS-REQ-023, #55): `drs-agent --driver=diadem` and
   `drs-agent --mcp --driver=diadem` drive the open DRS Review on the licensed DIAdem 2026 (the stub stays the
   default). `open` (with P6, at an instant or a marker), `cursor.set`, `cursor.step` (frame, marker, DETT event,
@@ -112,6 +125,9 @@ All notable changes to this repository are recorded here. The format follows
 - A review opened again forgets every step's state. Before, a step's move cut short, such as by a script stopped
   inside the cursor callback, left the review treating every later manual cursor move as a step's, so a step's note
   never cleared.
+- Concurrent first opens of the E7 agent no longer refuse with `busy`: a waiter for the station salt's lock reads the
+  complete 32-byte salt without the lock instead of waiting its turn behind every other opener, so eight concurrent
+  first opens share one salt within the 2-second lock wait (#70).
 
 ## [0.1.0] - 2026-12-06
 
@@ -262,9 +278,6 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Fixed
 
-- Concurrent first opens of the E7 agent no longer refuse with `busy`: a waiter for the station salt's lock reads the
-  complete 32-byte salt without the lock instead of waiting its turn behind every other opener, so eight concurrent
-  first opens share one salt within the 2-second lock wait (#70).
 - The wiki workflow runs one at a time per ref, in push order, and `wiki-publish` publishes only when its commit
   is still `develop`'s head, so neither an older push nor a re-run of an older run can leave the wiki behind `develop`
   (#6).

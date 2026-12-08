@@ -162,18 +162,19 @@ function Invoke-DrsCommand($Automation, [string] $Command) {
     }
 }
 
-function Set-DrsVariable($Automation, [string] $Name, [string] $Value) {
+# $Value is passed as given: text stays text and a double stays a double, so no culture formats a number.
+function Set-DrsVariable($Automation, [string] $Name, $Value) {
     if ($Automation.VariantVarSet($Name, $Value) -ne 1) {
         Stop-DrsEntry $DrsExit.NotConfirmed "DIAdem did not accept $Name. See the DIAdem window and retry; no review was opened."
     }
 }
 
 # Returns the full path of diadem/launch.vbs once it and the layout's scripts, which it loads with ScriptCmdAdd
-# (diadem/review.vbs and diadem/report.vbs, or diadem/requirements.vbs), are all installed; otherwise refuses the
+# (diadem/review.vbs, diadem/report.vbs and diadem/compare.vbs, or diadem/requirements.vbs), are all installed; otherwise refuses the
 # incomplete station (code 1) before DIAdem is contacted.
 function Get-DrsLaunchScript([string] $Layout = 'review') {
     $folder = Join-Path (Split-Path -Parent $PSScriptRoot) 'diadem'
-    $layoutScripts = if ($Layout -eq 'requirements') { @('requirements.vbs') } else { @('review.vbs', 'report.vbs') }
+    $layoutScripts = if ($Layout -eq 'requirements') { @('requirements.vbs') } else { @('review.vbs', 'report.vbs', 'compare.vbs') }
     foreach ($name in @('launch.vbs') + $layoutScripts) {
         if (-not (Test-Path -LiteralPath (Join-Path $folder $name) -PathType Leaf)) {
             Stop-DrsEntry $DrsExit.Station "The station is incomplete: diadem/$name is missing. Reinstall the pinned station release."
@@ -187,8 +188,9 @@ function Get-DrsLaunchScript([string] $Layout = 'review') {
 # DIAdem in this Windows session is used; diadem/review.vbs refuses it unless its Data Portal is empty. With no
 # DIAdem open, DIAdem.ToCommand starts one that stays hidden and holds only what DIAdem loads at startup, such as
 # its example data; the entry shows it and diadem/launch.vbs empties its Data Portal (DrsLaunchFresh) while it is
-# still the only DIAdem.
-function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem, [string] $Layout = 'review') {
+# still the only DIAdem. -Compare (E4) holds run B's Tdms, the Anchor text and both anchor instants, AnchorA and
+# AnchorB, which diadem/launch.vbs passes to DrsCompareOpen once run A's review is open.
+function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem, [string] $Layout = 'review', [hashtable] $Compare = $null) {
     $layoutName = if ($Layout -eq 'requirements') { 'requirements review' } else { 'review' }
     $openProcedure = if ($Layout -eq 'requirements') { 'DrsLaunchOpenRequirements' } else { 'DrsLaunchOpen' }
     $launch = Get-DrsLaunchScript $Layout
@@ -236,6 +238,12 @@ function Invoke-DrsLiveReview([string] $Tdms, [bool] $AllowOpenDIAdem, [string] 
             Set-DrsVariable $diadem 'DrsLaunchTdms' $Tdms
             Set-DrsVariable $diadem 'DrsLaunchFresh' $(if ($fresh) { '1' } else { '0' })
             Set-DrsVariable $diadem 'DrsLaunchResult' 'pending'
+            if ($null -ne $Compare) {
+                Set-DrsVariable $diadem 'DrsLaunchCompareTdms' $Compare.Tdms
+                Set-DrsVariable $diadem 'DrsLaunchCompareAnchor' $Compare.Anchor
+                Set-DrsVariable $diadem 'DrsLaunchAnchorA' ([double] $Compare.AnchorA)
+                Set-DrsVariable $diadem 'DrsLaunchAnchorB' ([double] $Compare.AnchorB)
+            }
             Invoke-DrsCommand $diadem ('ScriptStart("{0}", "{1}")' -f $launch, $openProcedure)
             $result = $null
             if ($diadem.VariantVarGet('DrsLaunchResult', [ref] $result) -ne 1) { $result = 'unreadable' }

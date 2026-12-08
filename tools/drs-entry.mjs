@@ -6,6 +6,11 @@
 //   {"action":"review","runFolder":<dir>,"stationRoot":<dir>}                     the station root, the supported
 //                                                                                 DIAdem, then the run converted
 //                                                                                 under the root (DRS-REQ-014)
+//   {"action":"compare","runFolder":<dir>,"compareRunFolder":<dir>,              as review for run A, then run B,
+//    "stationRoot":<dir>,"anchorMarker":<text>?,"anchorRunClose":<n>?}            then both anchors (E4, src/
+//                                                                                 compare.mjs): {"code":0,"tdms",
+//                                                                                 "compareTdms","anchor","anchorA",
+//                                                                                 "anchorB"}, the instants as text
 //   {"action":"requirements","snapshotPath":<file>,"stationRoot":<dir>}           the station root, supported
 //                                                                                 DIAdem, then the snapshot
 //                                                                                 converted under the root
@@ -71,8 +76,10 @@ async function checkDIAdem() {
   return detection.available ? null : failure(CODE.unsupported, detection.cause);
 }
 
-async function review({ runFolder, stationRoot }) {
-  const [{ stat }, { isAbsolute, resolve }, { checkStationRoot, convertRun }] = await Promise.all([
+// The checks of a review before anything is written or DIAdem is contacted: null when they pass, else the refusal.
+// `flag` names the run folder's parameter in the messages (-CompareRunFolder for E4's run B).
+async function checkReview({ runFolder, stationRoot }, flag = '-RunFolder') {
+  const [{ stat }, { isAbsolute, resolve }, { checkStationRoot }] = await Promise.all([
     import('node:fs/promises'), import('node:path'), import('../src/convert.mjs'),
   ]);
   // diadem/review.vbs opens frames only from a drive-letter capture folder, which convertRun records as the resolved
@@ -80,10 +87,10 @@ async function review({ runFolder, stationRoot }) {
   // DIAdem is started. C:/runs/run resolves to C:\runs\run and is accepted.
   if (typeof runFolder === 'string' && (/^[\\/]{2}/.test(runFolder)
     || (process.platform === 'win32' && isAbsolute(runFolder) && !/^[A-Za-z]:\\/.test(resolve(runFolder))))) {
-    return failure(CODE.arguments, `The run folder ${runFolder} is not on a local drive. Give -RunFolder as a drive-letter path on this laptop; nothing was written and DIAdem was not contacted.`);
+    return failure(CODE.arguments, `The run folder ${runFolder} is not on a local drive. Give ${flag} as a drive-letter path on this laptop; nothing was written and DIAdem was not contacted.`);
   }
   if (typeof runFolder !== 'string' || !isAbsolute(runFolder) || typeof stationRoot !== 'string' || !isAbsolute(stationRoot)) {
-    return failure(CODE.arguments, 'Give -RunFolder and -StationRoot as absolute paths. Nothing was written and DIAdem was not contacted.');
+    return failure(CODE.arguments, `Give ${flag} and -StationRoot as absolute paths. Nothing was written and DIAdem was not contacted.`);
   }
   if (!(await stat(runFolder).catch(() => null))?.isDirectory()) {
     return failure(CODE.arguments, `The run folder ${runFolder} is not a folder. Select a finished LBA run folder; nothing was written.`);
@@ -97,8 +104,12 @@ async function review({ runFolder, stationRoot }) {
   } catch (error) {
     return failure(CODE.stationRoot, `Station root refused: ${clause(error.message)}. Choose a station root outside every LBA run folder; nothing was written.`);
   }
-  const refusal = await checkDIAdem();
-  if (refusal !== null) return refusal;
+  return null;
+}
+
+// The run converted under the station root, after checkReview and checkDIAdem passed.
+async function convertReview({ runFolder, stationRoot }) {
+  const { convertRun } = await import('../src/convert.mjs');
   try {
     const { tdmsPath } = await convertRun({ runDir: runFolder, stationRoot });
     return { code: 0, tdms: tdmsPath };
@@ -107,6 +118,71 @@ async function review({ runFolder, stationRoot }) {
       return failure(CODE.session, `The station's copy of this run is in use, most likely by its DRS Review open in DIAdem: ${error.runFileInUse} could not be replaced. Use that review, or close DIAdem without saving and retry; the copy was left as it was and DIAdem was not contacted.`);
     }
     return failure(CODE.conversion, `The run was not converted: ${clause(error.message)}. Select a finished LBA run folder and check the station root; DIAdem was not contacted.`);
+  }
+}
+
+async function review(request) {
+  const refusal = (await checkReview(request)) ?? (await checkDIAdem());
+  return refusal ?? convertReview(request);
+}
+
+// E4: both runs checked, then the supported DIAdem, then both converted under one station root, then the anchor found
+// in each; a run without it is refused (code 4) before DIAdem is contacted. The instants go to PowerShell as text,
+// which it parses with the invariant culture.
+async function compare({ runFolder, compareRunFolder, stationRoot, anchorMarker, anchorRunClose }) {
+  const [{ lstat, realpath }, { basename, join, resolve }, { anchorSpec, compareRuns, CompareRefusal }] = await Promise.all([
+    import('node:fs/promises'), import('node:path'), import('../src/compare.mjs'),
+  ]);
+  let spec;
+  try {
+    spec = anchorSpec({ anchorMarker, anchorRunClose });
+  } catch (error) {
+    if (!(error instanceof CompareRefusal)) throw error;
+    return failure(CODE.arguments, `Choose one anchor: ${clause(error.message)}. Nothing was written and DIAdem was not contacted.`);
+  }
+  if (typeof compareRunFolder !== 'string' || typeof runFolder !== 'string') {
+    return failure(CODE.arguments, 'Give -CompareRunFolder as a second, different finished LBA run folder. Nothing was written and DIAdem was not contacted.');
+  }
+  const checked = (await checkReview({ runFolder, stationRoot }))
+    ?? (await checkReview({ runFolder: compareRunFolder, stationRoot }, '-CompareRunFolder'));
+  if (checked !== null) return checked;
+  const same = (x, y) => (process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y);
+  // Both folders exist now; their canonical paths see through junctions and symbolic links.
+  const canonical = (path) => realpath(path).catch(() => resolve(path));
+  if (same(await canonical(runFolder), await canonical(compareRunFolder))) {
+    return failure(CODE.arguments, '-CompareRunFolder is the same folder as -RunFolder, directly or through a junction or link. Give a second, different finished LBA run folder; nothing was written and DIAdem was not contacted.');
+  }
+  // convertRun writes each run to <stationRoot>\<its folder name>, so two runs of one name would share one station copy.
+  if (same(basename(resolve(runFolder)), basename(resolve(compareRunFolder)))) {
+    return failure(CODE.arguments, `Both run folders are named ${basename(resolve(runFolder))}, so they would share one station copy. Give -CompareRunFolder as a run with a different folder name; nothing was written and DIAdem was not contacted.`);
+  }
+  const copyOf = (run) => join(resolve(stationRoot), basename(resolve(run)));
+  // A link whose target is missing would be followed once run A's conversion creates that target.
+  for (const [name, run] of [['run A', runFolder], ['run B', compareRunFolder]]) {
+    const present = await lstat(copyOf(run)).then(() => true, () => false);
+    if (present && !(await realpath(copyOf(run)).then(() => true, () => false))) {
+      return failure(CODE.arguments, `The station copy of ${name} is a junction or link to a folder that does not exist. Remove that link or choose another station root; nothing was written and DIAdem was not contacted.`);
+    }
+  }
+  const stationCopy = (run) => canonical(copyOf(run));
+  if (same(await stationCopy(runFolder), await stationCopy(compareRunFolder))) {
+    return failure(CODE.arguments, 'The two runs would share one station copy through a junction or link under the station root. Remove that link or choose another station root; nothing was written and DIAdem was not contacted.');
+  }
+  const refusal = await checkDIAdem();
+  if (refusal !== null) return refusal;
+  const a = await convertReview({ runFolder, stationRoot });
+  if (a.code !== 0) return a;
+  const b = await convertReview({ runFolder: compareRunFolder, stationRoot });
+  if (b.code !== 0) return b;
+  try {
+    const result = await compareRuns({ tdmsA: a.tdms, tdmsB: b.tdms, spec });
+    return {
+      code: 0, tdms: a.tdms, compareTdms: b.tdms, anchor: result.label,
+      anchorA: String(result.anchorA), anchorB: String(result.anchorB),
+    };
+  } catch (error) {
+    if (!(error instanceof CompareRefusal)) throw error;
+    return failure(CODE.conversion, `The runs cannot be compared: ${clause(error.message)}. Choose an anchor both runs hold; DIAdem was not contacted.`);
   }
 }
 
@@ -188,6 +264,7 @@ async function main() {
   try {
     if (request?.action === 'detect') return (await checkDIAdem()) ?? { code: 0 };
     if (request?.action === 'review') return await review(request);
+    if (request?.action === 'compare') return await compare(request);
     if (request?.action === 'requirements') return await requirements(request);
     if (request?.action === 'check-traces') return await checkTracesAction(request);
     return failure(CODE.station, 'The station entry received an unknown request. Run a tools/open-*.ps1 entry rather than this file.');
