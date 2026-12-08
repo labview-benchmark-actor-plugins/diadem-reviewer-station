@@ -349,7 +349,7 @@ End Sub
 ' with the chart's X range and the cursor as a constant line, the frame picture, the caption's lines, the table's
 ' columns. Y axes scale automatically. Every text stays inside its area (DrsEvidenceAreaLines).
 Sub DrsEvidenceDrawView(fso, folder, review)
-  Dim page, j, area, kind, x1, x2, y1, y2, obj, k, axis, curve, shape, lines, n, columns, ratio, width
+  Dim page, j, area, kind, x1, x2, y1, y2, obj, k, axis, curve, shape, lines, n, columns, ratio, width, nameY, top
   Set page = Report.Sheets.Add(DrsEvidenceViewSheet)
   page.Dimensions.UseLocalSettings = True
   page.Dimensions.Orientation = ePageOrientationLandscape
@@ -366,8 +366,12 @@ Sub DrsEvidenceDrawView(fso, folder, review)
     y2 = 100 - area.TopMargin
     Set obj = area.DisplayObj
     width = x2 - x1 - 1
-    lines = DrsEvidenceAreaLines(Array("" & area.Name), width, y2 - 0.5, y1, ratio)
-    If UBound(lines) >= 0 Then Call DrsReportText(page, "Area " & j, lines(0), x1 + 0.5, y2 - 0.5, DrsEvidenceTextSize, Empty)
+    ' A text is drawn to the right of and above its position (eRelativePositionRightTop), so it covers [Y, Y + size]:
+    ' the name's top is 0.5 below the area's top, and the first row of the area's text is one row below the name.
+    nameY = y2 - 0.5 - DrsEvidenceTextSize
+    top = nameY - DrsReportLineStep * DrsEvidenceTextSize
+    If width > 0 And nameY >= y1 Then Call DrsReportText(page, "Area " & j, _
+      DrsReportCut("" & area.Name, width / (DrsEvidenceTextSize * ratio)), x1 + 0.5, nameY, DrsEvidenceTextSize, Empty)
     Select Case kind
       Case "CurveChart2D"
         Set axis = page.Objects.Add(eReportObject2DAxisSystem, "Chart " & j)
@@ -399,9 +403,9 @@ Sub DrsEvidenceDrawView(fso, folder, review)
           End With
         End If
       Case "TextBox"
-        lines = DrsEvidenceAreaLines(Split(Replace("" & obj.Text, vbCr, ""), vbLf), width, y2 - 2.5, y1, ratio)
+        lines = DrsEvidenceAreaLines(Split(Replace("" & obj.Text, vbCr, ""), vbLf), width, top, y1, ratio)
         For n = 0 To UBound(lines)
-          Call DrsReportText(page, "Text " & j & "_" & (n + 1), lines(n), x1 + 0.5, y2 - 2.5 - n * DrsReportLineStep * DrsEvidenceTextSize, _
+          Call DrsReportText(page, "Text " & j & "_" & (n + 1), lines(n), x1 + 0.5, top - n * DrsReportLineStep * DrsEvidenceTextSize, _
             DrsEvidenceTextSize, DrsReportFont)
         Next
       Case "ChannelTable"
@@ -410,9 +414,9 @@ Sub DrsEvidenceDrawView(fso, folder, review)
           If k > 1 Then columns = columns & ", "
           columns = columns & obj.Columns(k).ChannelName
         Next
-        lines = DrsEvidenceAreaLines(Array(columns), width, y2 - 2.5, y1, ratio)
+        lines = DrsEvidenceAreaLines(Array(columns), width, top, y1, ratio)
         For n = 0 To UBound(lines)
-          Call DrsReportText(page, "Columns " & j & "_" & (n + 1), lines(n), x1 + 0.5, y2 - 2.5 - n * DrsReportLineStep * DrsEvidenceTextSize, _
+          Call DrsReportText(page, "Columns " & j & "_" & (n + 1), lines(n), x1 + 0.5, top - n * DrsReportLineStep * DrsEvidenceTextSize, _
             DrsEvidenceTextSize, DrsReportFont)
         Next
     End Select
@@ -421,19 +425,20 @@ Sub DrsEvidenceDrawView(fso, folder, review)
   Call Report.Sheets.Remove(DrsEvidenceViewSheet)
 End Sub
 
-' The rows of text, top row at top, that fit an area width wide (percent of the page width) and above bottom (percent
-' of the page height), at DrsEvidenceTextSize: each line wraps as diadem/report.vbs wraps a page's lines (DrsReportWrap,
-' width / (size * ratio) em), in the rows left; a line that still does not fit is cut to one row with "..."
-' (DrsReportCut). A row is kept only when a whole text row is above bottom; when rows run out before the lines do, the
-' last row ends with "...".
+' The rows of text that fit an area width wide (percent of the page width), at DrsEvidenceTextSize, one row step apart
+' from Y = top down, where a row at Y covers [Y, Y + size] (text drawn right of and above its position): a row is kept
+' while its Y is at or above bottom, as diadem/report.vbs's DrsReportFit keeps a column's rows. Each line wraps as
+' report.vbs wraps a page's lines (DrsReportWrap, width / (size * ratio) em), in the rows left; a line that still does
+' not fit is cut to one row with "..." (DrsReportCut); when rows run out before the lines do, the last row ends with
+' "...".
 Function DrsEvidenceAreaLines(lines, width, top, bottom, ratio)
   Dim rows, ems, step, placed, i, parts, k, last
   placed = Array()
   DrsEvidenceAreaLines = placed
   If width <= 0 Then Exit Function
   step = DrsReportLineStep * DrsEvidenceTextSize
-  rows = Int((top - bottom - step) / step + 0.0001) + 1
-  If top - bottom < step Then rows = 0
+  rows = 0
+  If top >= bottom Then rows = Int((top - bottom) / step + 0.0001) + 1
   ems = width / (DrsEvidenceTextSize * ratio)
   For i = 0 To UBound(lines)
     If UBound(placed) + 1 >= rows Then

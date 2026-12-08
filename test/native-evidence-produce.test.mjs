@@ -191,23 +191,41 @@ test('evidence.vbs keeps every text of the drawn review inside its area: wrapped
   const caption = 'Trace from this frame to the next written frame at 12.345678 s: 3 I/O Trace calls, 2 DETT events, 1 marker';
   assert.ok(caption.length > 100);
   const columns = Array.from({ length: 20 }, (_, i) => `[4]/Channel_${i}`);
-  // Margins top, left, right, bottom in percent: the right 34 % for the caption, a one-row table, a one-row text box.
-  const areas = { 6: [50, 66, 0, 0], 7: [85, 66, 0, 10], 8: [80, 0, 70, 15] };
+  const longName = `Operator area ${'with a very long name '.repeat(6)}`.trim();
+  assert.ok(longName.length >= 120);
+  // Margins top, left, right, bottom in percent: the right 34 % for the caption, a one-row table, a one-row text box,
+  // a narrow area with a long name.
+  const areas = { 6: [50, 66, 0, 0], 7: [85, 66, 0, 10], 8: [80, 0, 70, 15], 9: [30, 0, 85, 40] };
   const run = runEvidence(t, scenario({ extra: [
     ['AREA', hex('Frame caption'), 'TextBox', ...areas[6], hex(`${caption}\r\nNearest packet: 3`)],
     ['AREA', hex('Long table'), 'ChannelTable', ...areas[7]], ...columns.map((name) => ['COLUMN', hex(name)]),
     ['AREA', hex('Short notes'), 'TextBox', ...areas[8], hex('first\r\nsecond\r\nthird')],
+    ['AREA', hex(longName), 'TextBox', ...areas[9], hex('note')],
   ] }));
   assert.equal(run.status, 'ok', run.message);
-  const texts = run.image('view.png').filter((row) => row[0] === 'T');
+  const texts = run.image('view.png').filter((row) => row[0] === 'T')
+    .map(([, name, text, size, x, y, ratio]) => ({ name, text, size: Number(size), x: Number(x), y: Number(y), ratio: Number(ratio) }));
   const geometry = { 1: [0, 0, 50, 60], 4: [40, 0, 50, 0], 5: [50, 0, 0, 0], 2: [0, 50, 0, 40], 3: [60, 50, 0, 0], ...areas };
-  for (const [, name, text, size, x, y, ratio] of texts) {
+  // DIAdem draws a text to the right of and above its position (eRelativePositionRightTop): it covers [Y, Y + size].
+  for (const { name, text, size, x, y, ratio } of texts) {
     const [top, left, right, bottom] = geometry[/ (\d+)/.exec(name)[1]];
     const ems = [...text].reduce((sum, c) => sum + (c.charCodeAt(0) >= 0x1100 ? 1.2 : 0.6), 0);
-    assert.ok(Number(x) >= left && Number(x) + ems * Number(size) * Number(ratio) <= 100 - right - 0.5 + 1e-9, `${name} is wider than its area`);
-    assert.ok(Number(y) <= 100 - top && Number(y) - 1.4 * Number(size) >= bottom - 1e-9, `${name} is below its area`);
+    assert.ok(x >= left && x + ems * size * ratio <= 100 - right - 0.5 + 1e-9, `${name} is wider than its area`);
+    assert.ok(y >= bottom - 1e-9 && y + size <= 100 - top + 1e-9, `${name} is outside its area's height`);
   }
-  const shown = (prefix) => texts.filter((row) => row[1].startsWith(prefix)).map((row) => row[2]);
+  const names = new Map(texts.filter((item) => item.name.startsWith('Area ')).map((item) => [item.name.slice(5), item]));
+  for (const { name, size, y } of texts.filter((item) => /^(Text|Columns) /.test(item.name))) {
+    const label = names.get(/ (\d+)/.exec(name)[1]);
+    assert.ok(label && y + size <= label.y + 1e-9, `${name} overlaps its area's name`);
+  }
+  // An area at the very top of the sheet: its name ends at or below the page's top.
+  assert.equal(geometry[1][0], 0);
+  assert.ok(names.get('1').y + names.get('1').size <= 100 + 1e-9, 'the top area\'s name passes the page top');
+  // A long name in a narrow area is one row, cut with "...".
+  const cut = texts.filter((item) => item.name === 'Area 9');
+  assert.equal(cut.length, 1);
+  assert.ok(cut[0].text.endsWith('...') && longName.startsWith(cut[0].text.slice(0, -3)), cut[0].text);
+  const shown = (prefix) => texts.filter((row) => row.name.startsWith(prefix)).map((row) => row.text);
   const lines = shown('Text 6_');
   assert.ok(lines.length > 2 && lines.slice(1, -1).every((line) => line.startsWith('    ')), lines.join('|'));
   assert.equal(lines.slice(0, -1).map((line) => line.trim()).join(' '), caption);
