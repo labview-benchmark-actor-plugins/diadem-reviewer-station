@@ -113,7 +113,10 @@ later, as CI runs.
   changing it, and refuses one that breaks these rules.
 - Station markers are written under an exclusive lock, `markers.station.json.lock` in the same folder, which holds
   the writer's pid, the time it was taken and a token. A writer that finds it waits about 2 s, then is refused with
-  `busy`. The lock is removed when the write ends, also on failure, but a writer that was killed leaves it behind,
+  `busy`. A lock path DRS cannot inspect (`EPERM` on it alone, as while another writer makes or removes its lock)
+  is waited for the same way, with nothing opened, and refused `busy` at the deadline; any other error in that check
+  is refused with `root-in-run` at once (#109). The lock is removed when the write ends, also on failure, but a
+  writer that was killed leaves it behind,
   and no writer ever removes another's lock. If the lock's body cannot be written or closed, the lock is removed only
   when it is provably the file this writer created: the same file identity as its handle and a non-empty start of
   its own body (which holds its token); otherwise, an empty lock included, it is left and must be cleared by hand.
@@ -142,7 +145,9 @@ later, as CI runs.
   `not-converted` or `failed`), the marker id and a message; only `ok` exits 0. `refused` and `failed` saved nothing;
   `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`: the message says so, and the change
   is kept for the run's next conversion, which merges the sidecar. `--result` is checked before any
-  edit, and again before the result is written, and the step writes nothing and exits with the reason on stderr and
+  edit, again before the result is written, and once more after it is staged, immediately before the rename, which
+  then publishes nothing and removes the staged file (71); the staged file and the writability probe beside
+  `--result` are checked as files too (#109). The step writes nothing and exits with the reason on stderr and
   as its exit code (`RESULT_EXIT`, which the review names, as DIAdem runs the step without a console) when it is
   missing (64), in the run folder (65), in any other LBA run (66: a `captures\run-*` folder, or a folder at or above it
   holding an LBA run file such as `capture.json`, found as for the station root) or in the station root (67), each as

@@ -399,7 +399,7 @@ Sub DrsReportCheckPathBoundary(fso, path, files)
   Err.Clear
   If IsEmpty(cause) And code = 3 Then cause = "it, or the report's file in it, is in an LBA-owned folder or in the target of a " & _
     "NITraces inbox link"
-  If IsEmpty(cause) And code = 4 Then cause = "DRS could not list or look inside a folder on that path to verify that it is not " & _
+  If IsEmpty(cause) And code = 4 Then cause = "DRS could not list, look inside or resolve a folder on that path to verify that it is not " & _
     "LBA-owned; choose a station root whose folders DRS can list and open"
   If IsEmpty(cause) And code <> 0 Then cause = "DRS could not check the report path (exit code " & code & ")"
   If Not IsEmpty(cause) Then Call DrsReportRefuse("report-target", "DRS will not write the report under " & path & ": " & _
