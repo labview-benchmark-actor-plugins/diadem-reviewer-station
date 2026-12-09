@@ -982,3 +982,78 @@ test('DRS-REQ-027 conversion refuses a .det over --dett-max-mib without reading 
   assert.ok(within.reads > 0, 'a .det within the limit is read');
   assert.notEqual(within.error?.code, 'limit-input');
 });
+
+test('DRS-REQ-027 conversion checks the station root after the inputs, right before run.tdms is replaced', async () => {
+  const s = await convertedRun('root-after-inputs');
+  const previous = await readFile(s.tdmsPath);
+  const stationRunDir = dirname(s.tdmsPath);
+  const capture = resolve(s.run.runDir, 'capture.json');
+  let staged = false;
+  let fired = false;
+  const { stat: realStat } = fsp;
+  // Once the staging file is open, the station's run folder gains an LBA run marker while the inputs are hashed again.
+  fsp.stat = function (path, ...rest) {
+    if (staged && !fired && resolve(String(path)) === capture) {
+      fired = true;
+      fsSync.writeFileSync(join(stationRunDir, 'capture.json'), '{}\n');
+    }
+    return realStat.call(this, path, ...rest);
+  };
+  syncBuiltinESMExports();
+  const stagedOpen = {
+    rename,
+    open: async (...args) => {
+      const handle = await open(...args);
+      staged = true;
+      return handle;
+    },
+  };
+  try {
+    await assert.rejects(convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot, fs: stagedOpen }), (error) => {
+      assert.equal(error.code, 'root-in-run', String(error));
+      return true;
+    });
+  } finally {
+    fsp.stat = realStat;
+    syncBuiltinESMExports();
+  }
+  assert.ok(fired, 'the run marker appeared while the inputs were hashed again');
+  assert.ok((await readFile(s.tdmsPath)).equals(previous), 'run.tdms is not replaced in a folder that became an LBA run');
+  assert.deepEqual((await readdir(stationRunDir)).sort(), ['capture.json', 'run.tdms']);
+});
+
+test('DRS-REQ-027 drafts station markers from the sidecar bytes it checks, not from a later read', async () => {
+  const s = await convertedRun('sidecar-snapshot');
+  const sidecarPath = join(dirname(s.tdmsPath), 'markers.station.json');
+  const markers = makeMarkers([{ instantMs: 1000, label: 'A' }, { instantMs: 3000, label: 'B' }]);
+  const sidecarText = (kept) => `${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers: kept })}\n`;
+  await writeFile(sidecarPath, sidecarText(markers));
+  await convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot });
+  // Once the command has read the sidecar, it is reordered to [B, A], and restored when the trace check starts: the
+  // final check then finds the bytes first read.
+  let reordered = false;
+  const { readFile: realReadFile } = fsp;
+  fsp.readFile = async function (path, ...rest) {
+    const value = await realReadFile.call(this, path, ...rest);
+    if (!reordered && resolve(String(path)) === resolve(sidecarPath)) {
+      reordered = true;
+      fsSync.writeFileSync(sidecarPath, sidecarText([...markers].reverse()));
+    }
+    return value;
+  };
+  syncBuiltinESMExports();
+  let outcome;
+  try {
+    outcome = await duringTraceCheck(s.run.runDir, () => fsSync.writeFileSync(sidecarPath, sidecarText(markers)),
+      () => draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot }));
+  } finally {
+    fsp.readFile = realReadFile;
+    syncBuiltinESMExports();
+  }
+  const { result, fired } = outcome;
+  assert.ok(reordered && fired, 'the sidecar was reordered after the command read it, and restored');
+  assert.equal(result.code, 0, result.message);
+  const located = result.drafts.filter((draft) => draft.kind === 'marker')
+    .map((draft) => [draft.locator, draft.evidence[0].relative_time_s]);
+  assert.deepEqual(located, [['station-marker:0', 1], ['station-marker:1', 3]]);
+});

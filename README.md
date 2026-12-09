@@ -395,10 +395,10 @@ detect/contact DIAdem. Missing, stale or inconsistent artifacts are refused:
 the TDMS root `drs_schema`, `lba_run` and `t0_unix_ms` must agree with the
 run, and its `source_digest` must equal a fresh, read-only digest of the run's
 converter inputs, so a capture sample or trace file changed, added or removed
-after conversion refuses until the run is converted again. The inputs,
-`run.tdms` and `markers.station.json` are checked again before drafts are
-returned, so a reconversion or marker edit while the command drafts refuses
-too.
+after conversion refuses until the run is converted again. `run.tdms` and
+`markers.station.json` are read once and drafted from those bytes; they and the
+inputs are checked again before drafts are returned, so a reconversion or
+marker edit while the command drafts refuses too.
 
 On success it prints one ASCII JSON line, `{"code":0,"drafts":[...]}`; each
 draft is validated against

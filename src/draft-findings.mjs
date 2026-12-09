@@ -3,8 +3,8 @@ import { lstat, readFile, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import draftSchema from './drs-findings-draft.schema.json' with { type: 'json' };
 import {
-  RUN_DIRECTORY, RUN_FILE, RUN_SCHEMA, STATION_MARKER_KIND, checkStationRoot, onDiskName, readCapture,
-  readStationMarkers, runSourceDigest,
+  RUN_DIRECTORY, RUN_FILE, RUN_SCHEMA, STATION_MARKER_KIND, checkStationRoot, onDiskName, parseStationMarkers,
+  readCapture, runSourceDigest,
 } from './convert.mjs';
 import { assertSupportedSchema, validateSchema } from './json-schema.mjs';
 import { parseUtcOffset } from './text-exports.mjs';
@@ -346,7 +346,8 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
     const tdmsBytes = await readStationFile(tdmsPath);
     if (tdmsBytes === null) throw new Error('run.tdms missing');
     const tdmsDigest = digestOf(tdmsBytes);
-    const sidecarDigest = digestOf(await readStationFile(sidecarPath));
+    const sidecarBytes = await readStationFile(sidecarPath);
+    const sidecarDigest = digestOf(sidecarBytes);
     const tdms = readTdms(tdmsBytes);
     if (tdms.properties.drs_schema !== RUN_SCHEMA || tdms.properties.lba_run !== runId
       || typeof tdms.properties.source_digest !== 'string' || tdms.properties.source_digest !== sourceDigest) {
@@ -356,7 +357,8 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
     if (tdms.properties.t0_unix_ms !== capture.startMs) throw new Error('TDMS root metadata differs');
     const t0Ns = unixMsToNs(capture.startMs);
     const steps = stepMarkerIndex(capture, t0Ns);
-    const sidecarMarkers = await readStationMarkers(stationRunDir);
+    // From the bytes hashed above, as run.tdms is, so the locators address the markers that the final check covers.
+    const sidecarMarkers = sidecarBytes === null ? null : parseStationMarkers(sidecarBytes.toString('utf8'), sidecarPath);
     const rows = markerRows(tdms);
     if (sidecarMarkers === null) {
       if (rows.some((row) => row.kind === STATION_MARKER_KIND)) throw new Error('station marker sidecar missing');

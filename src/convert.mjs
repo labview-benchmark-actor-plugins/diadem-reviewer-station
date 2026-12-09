@@ -685,7 +685,11 @@ function checkStationMarker(m, where) {
 export async function readStationMarkers(stationRunDir) {
   const path = join(stationRunDir, STATION_MARKERS_FILE);
   const textValue = await readText(path);
-  if (textValue === null) return null;
+  return textValue === null ? null : parseStationMarkers(textValue, path);
+}
+
+/** The station markers of a `markers.station.json` text read from `path`, refused as readStationMarkers refuses them. */
+export function parseStationMarkers(textValue, path) {
   const sidecar = parseJson(textValue, path);
   if (sidecar === null || typeof sidecar !== 'object' || sidecar.schema !== STATION_MARKERS_SCHEMA) {
     refuse('unknown-schema', `${path} has schema ${JSON.stringify(sidecar?.schema)}; the converter knows ${STATION_MARKERS_SCHEMA}`);
@@ -1144,11 +1148,11 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
     } finally {
       await handle.close();
     }
-    // The write is a wait too: check the station root and the run's inputs again right before the rename, and after
-    // each retry's wait.
+    // The write is a wait too: check the run's inputs and then the station root again right before the rename, and
+    // after each retry's wait. The root is checked last, so nothing that is awaited lies between it and the rename.
     await renameReplacing(staging, tdmsPath, fs.rename, async () => {
-      await checkStationRoot(stationRoot, runDir);
       await checkSource();
+      await checkStationRoot(stationRoot, runDir);
     });
   } catch (error) {
     // EEXIST from the exclusive create means the file is someone else's. Otherwise remove the staging file only if

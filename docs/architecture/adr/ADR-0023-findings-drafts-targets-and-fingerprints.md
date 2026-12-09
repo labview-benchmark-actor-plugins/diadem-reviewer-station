@@ -56,18 +56,22 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    differ it refuses with code `source-changed`: the previous `run.tdms` is
    left byte for byte and the staging file is removed. A published digest
    therefore equals the inputs' digest both before the first read and at the
-   last check before the rename. The converter does not exclude writers: a
-   change made after that last check, while the rename completes, is
-   published under the earlier digest and refused by the command as stale,
-   and an input changed and restored between two checks (A, then B while it
-   is read, then A again) is not detected. Convert a run only once LBA has
-   finished writing it; nothing stronger is promised without excluding
-   writers.
+   last check before the rename. The station-root safety guard runs after
+   that last digest, so it is the last check before each rename attempt and
+   no input is read between it and the rename. The converter does not
+   exclude writers: a change made after the last digest, while the rename
+   completes, is published under the earlier digest and refused by the
+   command as stale, and an input changed and restored between two checks
+   (A, then B while it is read, then A again) is not detected. Convert a run
+   only once LBA has finished writing it; nothing stronger is promised
+   without excluding writers.
 
    The command takes the source digest before reading anything and again
    after the trace check. It reads `run.tdms` and `markers.station.json` once,
-   and before returning drafts checks that both still have the bytes it read
-   (or that the sidecar is still absent). An input, `run.tdms` or sidecar that
+   drafts from those bytes (a sidecar reordered and restored meanwhile cannot
+   shift a `station-marker:<index>` locator), and before returning drafts
+   checks that both still have the bytes it read (or that the sidecar is
+   still absent). An input, `run.tdms` or sidecar that
    changed after or during either step, as by a reconversion or a station
    marker edit while drafting, refuses with code 4 rather than mixing stale
    TDMS data with current trace-check findings.
