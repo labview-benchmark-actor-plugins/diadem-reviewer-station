@@ -501,7 +501,7 @@ function shortPath(path) {
   return child.status === 0 && child.stdout.trim() ? child.stdout.trim() : path;
 }
 
-test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-REQ-014, long and short names and redirected inboxes (#108)', {
+test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-REQ-014, long and short names and redirected inboxes (#108), and a folder that cannot be listed leaves it unverified (#109)', {
   skip: process.platform !== 'win32',
 }, async (t) => {
   const parent = await realpath(await mkdtemp(join(tmpdir(), 'drs-review-report-inbox-')));
@@ -612,6 +612,25 @@ test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-RE
   assert.match(literalResult.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
   assert.deepEqual(await readdir(join(literalTarget, 'station', runName)), [],
     'a %USERNAME% path is passed literally to the inbox-link check; no report folder is created');
+
+  // A folder on the path that DRS cannot list leaves the path unverified, which is not the same as LBA-owned (#109).
+  const locked = join(parent, 'locked');
+  const inLocked = await stationRun(join(locked, 'station'));
+  const user = spawnSync('whoami', { encoding: 'utf8' }).stdout.trim();
+  const acl = (...args) => assert.equal(spawnSync('icacls', [locked, ...args], { encoding: 'utf8' }).status, 0, `icacls ${args.join(' ')}`);
+  acl('/deny', `${user}:(RD)`);
+  let lockedResult;
+  try {
+    lockedResult = runScript([...load, ['REVIEW', hex(inLocked)], ['X', 'cursor']], { ...process.env, USERPROFILE: account })[0];
+  } finally {
+    acl('/remove:d', user);
+  }
+  assert.equal(lockedResult.status, 'error');
+  assert.match(lockedResult.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
+  assert.ok(lockedResult.value.includes('DRS could not list a folder on that path to verify that it is not LBA-owned; '
+    + 'choose a station root whose folders can be listed (DRS-REQ-014)'), lockedResult.value);
+  assert.ok(!lockedResult.value.includes('LBA-owned folder or the target'), lockedResult.value);
+  assert.deepEqual(await readdir(join(locked, 'station', runName)), [], 'an unverified path gets no reports folder');
 });
 
 test('P7: a clip has at most 200 pages, and one of more is refused before any page is made', {

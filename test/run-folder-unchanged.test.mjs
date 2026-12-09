@@ -12,7 +12,7 @@ import { basename, dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, injectedDettSource, isNitracesName, lbaZone, realpathOfExisting,
+  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, enclosingLbaRun, injectedDettSource, isNitracesName, lbaZone, realpathOfExisting,
 } from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -659,6 +659,69 @@ test('T-014.5: one station-root check observes each folder once, and a folder it
     await withFsSpies({ readdir: deny }, () => refusedRoot(stationRoot, run, `${unlistable} (`, label));
     await withFsSpies({ readdir: deny }, () => refusedRoot(stationRoot, run, 'in any letter case: EACCES)', label));
   }
+});
+
+test('T-014.5: lbaZone and enclosingLbaRun take the path only, so no observation carries over from another decision (#109)', async (t) => {
+  const base = tempTree(t, 'fresh-pass');
+  const folder = join(base, 'later-run');
+  const path = join(folder, 'station', 'reports');
+  mkdirSync(folder, { recursive: true });
+  const pass = new Map();
+  assert.equal(await lbaZone(path, pass), null);
+  assert.equal(await enclosingLbaRun(path, pass), null);
+  // The folder becomes an LBA run folder: a cache kept from the first decision would still say it holds no marker.
+  writeFileSync(join(folder, 'capture.json'), '{}');
+  for (const [name, check] of [['lbaZone', lbaZone], ['enclosingLbaRun', enclosingLbaRun]]) {
+    const found = await check(path, pass);
+    assert.equal(found?.dir, folder, `${name} observes afresh: ${JSON.stringify(found)}`);
+    assert.equal(found?.marker, 'capture.json', name);
+  }
+  assert.equal(pass.size, 0, 'a second argument is ignored');
+});
+
+// Preloaded into tools/check-report-target.mjs: listing the folder DRS_TEST_UNLISTABLE fails with EACCES.
+const DENY_LISTING = `data:text/javascript,${encodeURIComponent(`
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { relative } from 'node:path';
+const { readdir } = fsPromises;
+fsPromises.readdir = async (path, ...rest) => {
+  if (relative(String(path), process.env.DRS_TEST_UNLISTABLE) === '') throw Object.assign(new Error('listing denied'), { code: 'EACCES' });
+  return readdir(path, ...rest);
+};
+syncBuiltinESMExports();
+`)}`;
+
+test('T-014.3: a report target under a folder that cannot be listed is refused as unverified (exit 4), one in an LBA run as LBA-owned (exit 3) (#109)', async (t) => {
+  const base = tempTree(t, 'report-unlisted');
+  const unlistable = join(base, 'ordinary');
+  const reports = join(unlistable, 'station', 'run', 'reports');
+  mkdirSync(reports, { recursive: true });
+  const marked = join(base, 'marked');
+  const inMarked = join(marked, 'ordinary', 'station', 'run', 'reports');
+  mkdirSync(inMarked, { recursive: true });
+  writeFileSync(join(marked, 'capture.json'), '{}');
+  const deny = (dir) => (path) => {
+    if (relative(dir, path) === '') throw Object.assign(new Error(`listing ${path} denied`), { code: 'EACCES' });
+  };
+
+  const unverified = await withFsSpies({ readdir: deny(unlistable) }, () => lbaZone(reports));
+  assert.equal(unverified?.unlisted, 'EACCES', JSON.stringify(unverified));
+  assert.ok(unverified.reason.includes('cannot be listed'), unverified.reason);
+  // A definite finding is preferred to one only an unlisted folder gives, wherever that folder is.
+  const owned = await withFsSpies({ readdir: deny(join(marked, 'ordinary')) }, () => lbaZone(inMarked));
+  assert.equal(owned?.marker, 'capture.json', JSON.stringify(owned));
+  assert.equal(owned.unlisted, undefined);
+
+  const hex = (path) => Array.from({ length: path.length }, (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join('');
+  const tool = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'check-report-target.mjs');
+  const check = (path, unlisted) => spawnSync(process.execPath, ['--import', DENY_LISTING, tool, hex(path)],
+    { encoding: 'utf8', env: { ...process.env, DRS_TEST_UNLISTABLE: unlisted } });
+  const refused = check(reports, unlistable);
+  assert.equal(refused.status, 4, `an unlisted folder leaves the path unverified: ${refused.stderr}`);
+  assert.match(refused.stderr, /cannot be listed .*EACCES/);
+  assert.equal(check(inMarked, join(marked, 'ordinary')).status, 3, 'inside an LBA run, however an ancestor lists');
+  assert.equal(check(reports, join(base, 'elsewhere')).status, 0, 'the same path is accepted when every folder lists');
 });
 
 test('T-014.5: a two-hop dangling NITraces junction is refused before creating its target (#108)', async (t) => {

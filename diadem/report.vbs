@@ -390,6 +390,8 @@ Sub DrsReportCheckPathBoundary(fso, path)
   On Error GoTo 0
   Err.Clear
   If IsEmpty(cause) And code = 3 Then cause = "it traverses an LBA-owned folder or the target of a NITraces inbox link"
+  If IsEmpty(cause) And code = 4 Then cause = "DRS could not list a folder on that path to verify that it is not LBA-owned; " & _
+    "choose a station root whose folders can be listed"
   If IsEmpty(cause) And code <> 0 Then cause = "DRS could not check the report path (exit code " & code & ")"
   If Not IsEmpty(cause) Then Call DrsReportRefuse("report-target", "DRS will not write the report under " & path & ": " & _
     cause & " (DRS-REQ-014). Nothing was saved.")

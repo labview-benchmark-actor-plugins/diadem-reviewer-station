@@ -308,17 +308,31 @@ async function redirectedInbox(dir, entry) {
   }
 }
 
-function insideRedirectedInboxes(path, inboxes) {
-  for (const inbox of inboxes) {
-    const redirected = insideRedirectedInbox(path, inbox);
-    if (redirected !== null) return redirected;
+/**
+ * The first finding that shows LBA owns the path, else the first that only a folder that cannot be listed gave
+ * (`unlisted`, so a refusal can say DRS could not verify the path rather than that LBA owns it), else null.
+ */
+function definiteFirst(findings) {
+  let unlisted = null;
+  for (const finding of findings) {
+    if (finding !== null && !finding.unlisted) return finding;
+    unlisted ??= finding;
   }
-  return null;
+  return unlisted;
+}
+
+function insideRedirectedInboxes(path, inboxes) {
+  return definiteFirst(inboxes.map((inbox) => insideRedirectedInbox(path, inbox)));
 }
 
 function insideRedirectedInbox(path, inbox) {
   if (inbox.unlisted) {
-    return { dir: dirname(inbox.entry), marker: null, reason: `it cannot be listed to find a ${NITRACES_DIR} link in any letter case: ${inbox.unlisted}` };
+    return {
+      dir: dirname(inbox.entry),
+      marker: null,
+      reason: `it cannot be listed to find a ${NITRACES_DIR} link in any letter case: ${inbox.unlisted}`,
+      unlisted: inbox.unlisted,
+    };
   }
   if (inbox.unreadable) return { dir: dirname(inbox.entry), marker: null, reason: `its ${NITRACES_DIR} link cannot be resolved: ${inbox.unreadable}` };
   if (isWithin(path, inbox.target)) return { dir: inbox.target, marker: null, reason: `the target of the trace inbox link ${inbox.entry}` };
@@ -331,22 +345,37 @@ function insideRedirectedInbox(path, inbox) {
  * holding only `NITraces` under another name, such as the profile that holds the inbox, is not a run. A `NITraces`
  * entry that is a link or junction excludes its canonical target too: in every folder at or above `path`, and, on
  * Windows, the capture account's inbox `%USERPROFILE%\NITraces` wherever it leads (LBA ADR-0102). `reason` says why.
- * Fails closed on an unreadable folder or inbox link, and on a folder that cannot be listed for `NITraces` (#109).
- * `pass` observes each folder once within one decision (newPass).
+ * Fails closed on an unreadable folder or inbox link, and on a folder that cannot be listed for `NITraces` (#109); a
+ * finding that only such a folder gives is marked `unlisted` (its error code), and a definite finding is preferred.
+ * Each call is one decision of its own (newPass): it takes the path only.
  */
-export async function enclosingLbaRun(path, pass = newPass()) {
+export async function enclosingLbaRun(path) {
+  return enclosingLbaRunIn(path, newPass());
+}
+
+/** enclosingLbaRun within the decision `pass`, which observes each folder once. */
+async function enclosingLbaRunIn(path, pass) {
+  let unlisted = null;
   for (let dir = path; ; dir = dirname(dir)) {
     if (isNitracesDir(dir)) return { dir, marker: null, reason: "a run's traces or the trace inbox" };
     const marker = await lbaRunMarker(dir, pass);
     if (marker?.unlisted) {
-      return { dir, marker: null, reason: `a run-<uuid> folder that cannot be listed to find ${NITRACES_DIR} in any letter case: ${marker.unlisted}` };
+      unlisted ??= {
+        dir,
+        marker: null,
+        reason: `a run-<uuid> folder that cannot be listed to find ${NITRACES_DIR} in any letter case: ${marker.unlisted}`,
+        unlisted: marker.unlisted,
+      };
+    } else if (marker !== null) {
+      return { dir, marker, reason: `it holds ${marker}` };
     }
-    if (marker !== null) return { dir, marker, reason: `it holds ${marker}` };
     const redirected = insideRedirectedInboxes(path, await redirectedInboxes(dir, pass));
-    if (redirected !== null) return redirected;
+    if (redirected !== null && !redirected.unlisted) return redirected;
+    unlisted ??= redirected;
     if (dirname(dir) === dir) break;
   }
-  return process.platform === 'win32' ? insideRedirectedInboxes(path, await redirectedInboxes(homedir(), pass)) : null;
+  const home = process.platform === 'win32' ? insideRedirectedInboxes(path, await redirectedInboxes(homedir(), pass)) : null;
+  return definiteFirst([home, unlisted]);
 }
 
 /** `path`, its real path and every prefix visited while resolving it and its ancestors (LBA ADR-0102). */
@@ -365,9 +394,16 @@ export async function canonicalCandidates(path) {
  * checked by enclosingLbaRun and against the target of every `NITraces` link or junction found on ANY candidate's
  * ancestry (and, on Windows, `%USERPROFILE%\NITraces`), so a link found on the given path still guards the real one.
  * A candidate inside a `captures/run-*` folder (ADR-0002) is LBA's too, even when that folder holds no capture marker.
- * One decision observes each folder once (`pass`, newPass), however many candidates share it.
+ * A finding that only a folder that cannot be listed gives is marked `unlisted` (enclosingLbaRun); a definite one is
+ * preferred. Null means DRS may write there; any other result has a `reason`. Each call is one decision of its own
+ * (newPass), observing each folder once however many candidates share it: it takes the path only.
  */
-export async function lbaZone(path, pass = newPass()) {
+export async function lbaZone(path) {
+  return lbaZoneIn(path, newPass());
+}
+
+/** lbaZone within the decision `pass`, so several paths of one decision observe each folder once. */
+async function lbaZoneIn(path, pass) {
   const candidates = await canonicalCandidates(path);
   const inboxes = [];
   for (const candidate of candidates) {
@@ -377,17 +413,18 @@ export async function lbaZone(path, pass = newPass()) {
     }
   }
   if (process.platform === 'win32') inboxes.push(...(await redirectedInboxes(homedir(), pass)));
+  let unlisted = null;
   for (const candidate of candidates) {
-    const run = await enclosingLbaRun(candidate, pass);
-    if (run !== null) return run;
-    const redirected = insideRedirectedInboxes(candidate, inboxes);
-    if (redirected !== null) return redirected;
+    for (const found of [await enclosingLbaRunIn(candidate, pass), insideRedirectedInboxes(candidate, inboxes)]) {
+      if (found !== null && !found.unlisted) return found;
+      unlisted ??= found;
+    }
   }
   for (const candidate of candidates) {
     const dir = capturesRunAbove(candidate);
     if (dir !== null) return { dir, marker: null, reason: `a captures${'\\'}run-* folder, where LBA keeps its runs (ADR-0002)` };
   }
-  return null;
+  return unlisted;
 }
 
 /** What enclosingLbaRun found, for a message: the folder, what it is, and why. */
@@ -433,7 +470,7 @@ export async function checkStationRoot(stationRoot, runDir) {
   // One decision: each folder is observed once for both paths, and each call (a recheck too) observes afresh (#109).
   const pass = newPass();
   for (const path of zonePaths) {
-    const run = await lbaZone(path, pass);
+    const run = await lbaZoneIn(path, pass);
     if (run !== null) {
       refuse('root-in-run', `the station root ${stationRoot} puts the run inside ${describeLbaRun(run)}; the converter never writes inside a run (DRS-REQ-014)`);
     }
