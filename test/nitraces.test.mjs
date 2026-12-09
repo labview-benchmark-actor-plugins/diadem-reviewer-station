@@ -4,12 +4,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { convertRun, ConvertRefusal, injectedDettSource, TRACE_KINDS } from '../src/convert.mjs';
+import { convertRun, ConvertRefusal, injectedDettSource, realpathOfExisting, TRACE_KINDS } from '../src/convert.mjs';
+import { findAnchor } from '../src/compare.mjs';
 import { dettTextExport, ioTraceCsvExport, ioTraceXmlExport, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { ioTraceExportSource, joinDettText, parseDettText, parseIoTraceCsv, parseIoTraceXml, readTextExport } from '../src/text-exports.mjs';
+import { checkTraces as inspectCheck } from '../src/trace-check.mjs';
+import { treeDigest } from './helpers/open-review.mjs';
 import { readTdms } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -45,16 +48,578 @@ const convert = ({ run, station }, extra = {}) =>
 const read = (result) => readTdms(readFileSync(result.tdmsPath));
 const values = (tdms, group, channel) => tdms.groups.get(group).channels.get(channel).values;
 
+test('a symlinked component is resolved before .. and inbox targets are refused before station-root creation on Windows', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = nextDir();
+  const run = await writeSyntheticRun(parent);
+  const actual = join(parent, 'actual');
+  const store = join(actual, 'store');
+  await mkdir(join(actual, 'child'), { recursive: true });
+  await mkdir(store);
+  await symlink(join(actual, 'child'), join(parent, 'bridge'), 'junction');
+  assert.equal(await realpathOfExisting(`${parent}\\bridge\\..\\store`), store);
+  const inbox = join(parent, 'NITraces');
+  try {
+    await symlink('bridge\\..\\store', inbox, 'dir');
+  } catch (error) {
+    if (error.code !== 'EPERM' && error.code !== 'EACCES') throw error;
+    t.diagnostic('relative directory symlinks are unavailable; the inbox is represented by a junction');
+    await symlink(store, inbox, 'junction');
+  }
+
+  const station = join(store, 'station');
+  await refusal(convert({ run, station }), 'root-in-run');
+  assert.deepEqual(await readdir(store), [], 'refusal precedes station-root and target creation');
+});
+
+test('a station root is refused when a symlink target traverses NITraces before resolving outside it', async (t) => {
+  const parent = nextDir();
+  const run = await writeSyntheticRun(parent);
+  const inbox = join(parent, 'historical', 'NITraces');
+  const outside = join(parent, 'outside');
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  await mkdir(inbox, { recursive: true });
+  await mkdir(outside);
+  await symlink(outside, join(inbox, 'outbound'), kind);
+  await symlink(join(inbox, 'outbound'), join(parent, 'alias'), kind);
+
+  await refusal(convert({ run, station: join(parent, 'alias', 'station') }), 'root-in-run');
+  assert.deepEqual(await readdir(outside), [], 'refusal precedes station-root creation');
+});
+
+async function checkTraces(options) {
+  const before = await treeDigest(options.runDir);
+  try {
+    return await inspectCheck(options);
+  } finally {
+    assert.equal(await treeDigest(options.runDir), before, 'trace checking leaves the run unchanged');
+  }
+}
+
+async function setCaptureOffsets(runDir, start, stop = start) {
+  const path = join(runDir, 'capture.json');
+  const capture = JSON.parse(readFileSync(path, 'utf8'));
+  capture.meta = { ...capture.meta, utcOffsetMinutes: start, stopUtcOffsetMinutes: stop };
+  await writeFile(path, `${JSON.stringify(capture, null, 2)}\n`);
+}
+
 test('T-009.1: two files of one trace kind are refused, naming them', async () => {
-  for (const kind of TRACE_KINDS) {
+  for (const kind of TRACE_KINDS.filter((item) => item !== '.xml')) {
     const s = await syntheticRun({ nitraceFiles: { [`a${kind}`]: 'x', [`B${kind.toUpperCase()}`]: 'y' } });
     await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'two-traces', new RegExp(`two \\${kind} files: .*a\\${kind}.*B\\${kind.toUpperCase()}|two \\${kind} files: .*B\\${kind.toUpperCase()}.*a\\${kind}`));
   }
 });
 
-test('T-009.1: a .txt without its .det is refused, naming it', async () => {
+test('T-029.1: text-only DETT and ordered split XML use capture offsets and preserve duplicate calls', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+  await setCaptureOffsets(s.run.runDir, 60);
+  const [first, second, third] = s.run.visaCalls;
+  const parts = [
+    ioTraceXmlExport([first], { offsetMinutes: 60 }),
+    ioTraceXmlExport([second, second], { offsetMinutes: 60 }),
+    ioTraceXmlExport([third], { offsetMinutes: 60 }),
+  ];
+  await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), parts[2]);
+  await writeFile(join(s.nitraces, 'niiotrace.000001.xml'), parts[1]);
+  await writeFile(join(s.nitraces, 'niiotrace.xml'), parts[0]);
+
+  const largestPart = Math.max(...parts.map((part) => Buffer.byteLength(part)));
+  await assert.rejects(
+    ioTraceExportSource({ maxBytes: largestPart })({
+      nitracesDir: s.nitraces,
+      nitraceFiles: ['niiotrace.xml', 'niiotrace.000001.xml', 'niiotrace.000002.xml'],
+    }),
+    (error) => error.code === 'limit-input',
+  );
+
+  const tdms = read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station }));
+  const dett = tdms.groups.get('DettEvents');
+  const calls = values(tdms, 'VisaCalls', 'Call');
+  assert.equal(values(tdms, 'DettEvents', 'Index').length, s.run.dettTrace.events.length);
+  assert.ok(values(tdms, 'DettEvents', 'Time_s').every((time, index) => Math.abs(time - s.run.expected.DettEvents[index]) < 0.000001));
+  assert.deepEqual(values(tdms, 'DettEvents', 'EventType'), Array(s.run.dettTrace.events.length).fill(-1));
+  assert.deepEqual(values(tdms, 'DettEvents', 'EvtSubType'), Array(s.run.dettTrace.events.length).fill(-1));
+  assert.deepEqual(values(tdms, 'DettEvents', 'CallChainID'), Array(s.run.dettTrace.events.length).fill(-1n));
+  assert.equal(dett.properties.source_format, 'text-only');
+  assert.equal(dett.properties.overflow_status, 'unknown');
+  for (const field of ['isOverflowed', 'startIndex', 'messageCount']) assert.equal(Object.hasOwn(dett.properties, field), false);
+  assert.deepEqual(values(tdms, 'DettEvents', 'ThreadID'), s.run.dettTrace.events.map((event) => BigInt(event.threadID)));
+  assert.ok(values(tdms, 'DettEvents', 'VI').every((value) => value.startsWith('Invented VI')));
+  assert.match(tdms.properties.absent_inputs, /dett-det/, 'missing binary input remains honest');
+  assert.throws(() => findAnchor(tdms, { kind: 'run-close', n: 1 }, 'run A'),
+    (error) => error.code === 'anchor-absent' && /text-only.*choose a capture or station marker/.test(error.message));
+  assert.equal(calls.length, 4);
+  assert.equal(calls[1], calls[2], 'the duplicate at a split boundary is retained');
+  assert.ok(values(tdms, 'VisaCalls', 'Time_s').every((time, index) => Math.abs(time - [ -0.1, 0.4, 0.4, 1.5 ][index]) < 0.000001), JSON.stringify(values(tdms, 'VisaCalls', 'Time_s')));
+
+  const checked = await checkTraces({ runDir: s.run.runDir });
+  assert.equal(checked.verdict, 'pass');
+  assert.deepEqual(checked.inputs, { dettDet: false, dettTxt: true, ioTraceCapture: false, ioTraceExport: true });
+  assert.deepEqual(checked.utcOffset, { minutes: 60, source: 'capture' });
+  assert.deepEqual([checked.dett.events, checked.ioTrace.calls], [s.run.dettTrace.events.length, 4]);
+  const mismatchedCheck = await checkTraces({ runDir: s.run.runDir, expectUtcOffset: 120 });
+  assert.equal(mismatchedCheck.findings[0].reason, 'utc-offset-mismatch');
+  await refusal(
+    convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 120 }),
+    'utc-offset-mismatch',
+    /does not agree with capture\.json meta\.utcOffsetMinutes/,
+  );
+});
+
+test('T-029: ten split parts remain ordered across local midnight', async () => {
+  const calls = Array.from({ length: 11 }, (_, i) => -100_000 + i * 100_000);
+  const s = await syntheticRun({
+    startMs: Date.UTC(2031, 2, 14, 23, 59, 59, 900),
+    dett: false,
+    visa: { offsetsUs: calls },
+    iotrace: false,
+  });
+  await setCaptureOffsets(s.run.runDir, 0);
+  await mkdir(s.nitraces, { recursive: true });
+  await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([s.run.visaCalls[0]], { offsetMinutes: 0 }));
+  for (let i = 1; i < s.run.visaCalls.length; i += 1) {
+    const part = String(i).padStart(6, '0');
+    await writeFile(join(s.nitraces, `niiotrace.${part}.xml`), ioTraceXmlExport([s.run.visaCalls[i]], { offsetMinutes: 0 }));
+  }
+
+  const tdms = read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station }));
+  const times = values(tdms, 'VisaCalls', 'Time_s');
+  assert.equal(times.length, 11);
+  assert.ok(times.every((time, index) => Math.abs(time - (-0.1 + index * 0.1)) < 0.000001), JSON.stringify(times));
+  assert.equal((await checkTraces({ runDir: s.run.runDir })).verdict, 'pass');
+});
+
+test('T-029: the default aggregate XML limit refuses one byte over 256 MiB before reading', async () => {
+  const partBytes = 128 * 1024 * 1024;
+  let statCalls = 0;
+  let openCalls = 0;
+  const fs = {
+    stat: async () => ({ size: partBytes + (statCalls++ === 0 ? 0 : 1) }),
+    open: async () => {
+      openCalls += 1;
+      throw new Error('an over-limit set must be refused before opening a file');
+    },
+  };
+  await assert.rejects(
+    ioTraceExportSource({ fs })({
+      nitracesDir: 'NITraces',
+      nitraceFiles: ['niiotrace.xml', 'niiotrace.000001.xml'],
+    }),
+    (error) => {
+      assert.equal(error.code, 'limit-input');
+      assert.match(error.message, /combined NI I\/O Trace XML exports are 268435457 bytes; the converter reads at most 268435456 bytes/);
+      return true;
+    },
+  );
+  assert.equal(statCalls, 2);
+  assert.equal(openCalls, 0);
+});
+
+test('T-029: a valid large XML member does not exceed JavaScript argument limits', async () => {
+  const count = 130_000;
+  const call = '<call type="VISA" description="invented" process="1" thread="1"><status code="0" name="ok"/><input time="12:00:00"/><output time="12:00:00"/></call>';
+  const s = await syntheticRun({ dett: false, iotrace: false, nitraceFiles: {
+    'invented.xml': `<iotracelog>${call.repeat(count)}</iotracelog>`,
+    'invented.000001.xml': `<iotracelog>${call}</iotracelog>`,
+  } });
+  const source = await ioTraceExportSource()({
+    nitracesDir: s.nitraces, nitraceFiles: ['invented.000001.xml', 'invented.xml'],
+  });
+  assert.equal(source.calls.length, count + 1);
+});
+
+test('T-029.2: incomplete split XML and capture-time-zone transitions are refused', async () => {
+  for (const [files, message] of [
+    [{ 'niiotrace.000001.xml': 'not parsed' }, /one base NI I\/O Trace XML file/],
+    [{ 'niiotrace.xml': 'not parsed', 'niiotrace.000002.xml': 'not parsed' }, /missing part 000001/],
+  ]) {
+    const s = await syntheticRun({ dett: false, iotrace: false, nitraceFiles: files });
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'split-traces', message);
+    const checked = await checkTraces({ runDir: s.run.runDir });
+    assert.deepEqual(checked.findings.map(({ reason }) => reason), ['split-traces']);
+  }
+
+  const validXml = ioTraceXmlExport([], { offsetMinutes: 60 });
+  for (const [files, code] of [
+    [{ 'niiotrace.xml': validXml, 'other.xml': validXml, 'niiotrace.000001.xml': validXml }, 'split-traces'],
+    [{ 'niiotrace.xml': validXml, 'niiotrace.000001.xml': '<iotracelog>' }, 'bad-export'],
+  ]) {
+    const s = await syntheticRun({ dett: false, iotrace: false, nitraceFiles: files });
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), code);
+    const checked = await checkTraces({ runDir: s.run.runDir });
+    assert.deepEqual(checked.findings.map(({ reason }) => reason), [code]);
+  }
+
+  const s = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+  await setCaptureOffsets(s.run.runDir, 60, 120);
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'utc-offset-changes', /capture UTC offset changes from \+01:00 at start to \+02:00 at stop/);
+  const checked = await checkTraces({ runDir: s.run.runDir });
+  assert.deepEqual(checked.findings.map(({ reason }) => reason), ['utc-offset-changes']);
+
+  await setCaptureOffsets(s.run.runDir, -600, 840);
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'utc-offset-changes');
+  assert.equal((await checkTraces({ runDir: s.run.runDir })).findings[0].reason, 'utc-offset-changes');
+  await setCaptureOffsets(s.run.runDir, -600);
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 840 }), 'utc-offset-mismatch');
+  assert.equal((await checkTraces({ runDir: s.run.runDir, expectUtcOffset: 840 })).findings[0].reason, 'utc-offset-mismatch');
+});
+
+// #106: NI I/O Trace XML times may have a comma before their fraction, as a writer in a decimal-comma regional format
+// gives them. Synthetic exports only; in ioTraceXmlExport's text of the synthetic calls (one parameter each), call k
+// has its input at line 5 + 8k and its output at line 9 + 8k.
+const xmlCallsAt = (...times) => `<iotracelog>${times.map(([start, end]) => '<call type="VISA" description="invented" process="0x1" thread="0x2">' +
+  `<status code="0x0" name="ok"/><input time="${start}"/><output time="${end}"/></call>`).join('')}</iotracelog>`;
+/** The XML text with its n-th time's decimal separator replaced by `separators[n]`. */
+const withSeparators = (text, separators) => {
+  let n = 0;
+  return text.replace(/time="(\d\d:\d\d:\d\d)[.,](\d+)"/g, (_, hms, fraction) => `time="${hms}${separators[n++]}${fraction}"`);
+};
+const failedReasons = (checked) => checked.findings.filter(({ level }) => level === 'fail').map(({ reason }) => reason);
+
+test('T-029.4: a decimal-comma NI I/O Trace XML converts and checks exactly as its period form (#106)', async () => {
+  const period = await syntheticRun({ dett: false, iotrace: { format: 'xml', offsetMinutes: 60 } });
+  const comma = await syntheticRun({ dett: false, iotrace: { format: 'xml', offsetMinutes: 60, decimalSeparator: ',' } });
+  const commaText = readFileSync(join(comma.nitraces, 'invented-capture.xml'), 'utf8');
+  assert.equal([...commaText.matchAll(/ time="\d\d:\d\d:\d\d,\d{4}"/g)].length, 2 * comma.run.visaCalls.length);
+  assert.doesNotMatch(commaText, / time="[^"]*\./);
+  for (const s of [period, comma]) await setCaptureOffsets(s.run.runDir, 60);
+
+  const [periodTdms, commaTdms] = [read(await convertRun({ runDir: period.run.runDir, stationRoot: period.station })), read(await convertRun({ runDir: comma.run.runDir, stationRoot: comma.station }))];
+  const periodCalls = periodTdms.groups.get('VisaCalls');
+  assert.deepEqual(commaTdms.groups.get('VisaCalls').properties, periodCalls.properties);
+  for (const [name, channel] of periodCalls.channels) assert.deepEqual(values(commaTdms, 'VisaCalls', name), channel.values, name);
+  assert.deepEqual(values(commaTdms, 'VisaCalls', 'Time_s'), comma.run.expected.VisaCalls);
+  const [periodCheck, commaCheck] = [await checkTraces({ runDir: period.run.runDir }), await checkTraces({ runDir: comma.run.runDir })];
+  assert.equal(commaCheck.verdict, 'pass');
+  assert.deepEqual(commaCheck, periodCheck, 'the checker reads the comma form as the converter does');
+
+  // Each fraction of 1 to 9 digits gives the period form's nanoseconds; whole seconds have no separator to mix.
+  for (let digits = 1; digits <= 9; digits += 1) {
+    const fraction = '987654321'.slice(0, digits);
+    const parse = (separator) => parseIoTraceXml(xmlCallsAt([`23:59:58${separator}${fraction}`, `00:00:01${separator}${fraction}`], ['23:59:59', `23:59:59${separator}${fraction}`]), 'invented-capture.xml');
+    const strip = (calls) => calls.map(({ time, endTime, ...call }) => call);
+    const [periodParsed, commaParsed] = [parse('.'), parse(',')];
+    assert.deepEqual(strip(commaParsed), strip(periodParsed), `${digits} digits`);
+    assert.equal(commaParsed[0].timeOfDayNs, 86_398_000_000_000n + BigInt(fraction.padEnd(9, '0')));
+    assert.deepEqual([commaParsed[0].time, commaParsed[1].endTime], [`23:59:58,${fraction}`, `23:59:59,${fraction}`]);
+  }
+});
+
+test('T-029.4: a decimal-comma split XML set keeps its order and repeated boundary calls; DETT text and CSV times stay period-only (#106)', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+  await setCaptureOffsets(s.run.runDir, 60);
+  const [first, second, third] = s.run.visaCalls;
+  const comma = { offsetMinutes: 60, decimalSeparator: ',' };
+  await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), ioTraceXmlExport([third], comma));
+  await writeFile(join(s.nitraces, 'niiotrace.000001.xml'), ioTraceXmlExport([second, third], comma));
+  await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([first, second], comma));
+
+  const tdms = read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station }));
+  const calls = values(tdms, 'VisaCalls', 'Call');
+  assert.deepEqual(calls, [first, second, second, third, third].map((c) => c.call), 'each repeated boundary call is retained');
+  const times = values(tdms, 'VisaCalls', 'Time_s');
+  assert.ok(times.every((time, index) => Math.abs(time - [-0.1, 0.4, 0.4, 1.5, 1.5][index]) < 0.000001), JSON.stringify(times));
+  const checked = await checkTraces({ runDir: s.run.runDir });
+  assert.equal(checked.verdict, 'pass');
+  assert.deepEqual([checked.inputs.ioTraceExport, checked.ioTrace.calls], [true, 5]);
+
+  // Only the XML reads a comma: a DETT text row with one is still not an absolute time of day.
+  const txt = join(s.nitraces, 'invented-trace.txt');
+  const rows = readFileSync(txt, 'utf8').split('\r\n');
+  rows[1] = rows[1].replace(/^(1\t\d\d:\d\d:\d\d)\./, '$1,');
+  assert.match(rows[1], /^1\t\d\d:\d\d:\d\d,\d{7}\t/);
+  await writeFile(txt, rows.join('\r\n'));
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'relative-time', /invented-trace\.txt row 1 \(line 2\) has the time "\d\d:\d\d:\d\d,\d{7}", not an absolute time of day/);
+  assert.deepEqual(failedReasons(await checkTraces({ runDir: s.run.runDir })), ['relative-time']);
+  const paired = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+  await writeFile(join(paired.nitraces, 'invented-trace.txt'), dettTextExport(paired.run.dettTrace, { offsetMinutes: 60, rows: (fields) => fields.map((f, i) => (i === 2 ? [f[0], f[1].replace('.', ','), ...f.slice(2)] : f)) }));
+  await refusal(convert(paired), 'relative-time', /invented-trace\.txt row 2 \(line 3\) has the time "\d\d:\d\d:\d\d,\d{7}"/);
+
+  // The CSV is split on commas, as before: a comma in its start time is refused, not read as a fraction.
+  const csv = await syntheticRun({ dett: false, iotrace: { format: 'csv', offsetMinutes: 60 } });
+  const csvPath = join(csv.nitraces, 'invented-capture.csv');
+  await writeFile(csvPath, readFileSync(csvPath, 'utf8').replace(/(Start Time: \d\d:\d\d:\d\d)\./, '$1,'));
+  await refusal(convertRun({ runDir: csv.run.runDir, stationRoot: csv.station, utcOffset: 60 }), 'bad-export', /invented-capture\.csv line 1: call 0 has more than 5 fields/);
+});
+
+test('T-029.4: NI I/O Trace XML times that mix decimal separators are refused, in one file or across a split set (#106)', async () => {
+  const s = await syntheticRun({ dett: false, iotrace: false });
+  await setCaptureOffsets(s.run.runDir, 60);
+  await mkdir(s.nitraces, { recursive: true });
+  const [first, second, third] = s.run.visaCalls;
+  const period = ioTraceXmlExport(s.run.visaCalls, { offsetMinutes: 60 });
+  const time = '"\\d\\d:\\d\\d:\\d\\d[.,]\\d{4}"';
+  const inFile = [
+    ['..,...', `line 13: call 1 has the time ${time} with a comma before its fraction, but call 0 at line 5 has ${time} with a period`],
+    ['.,....', `line 9: call 0 has the time ${time} with a comma before its fraction, but call 0 at line 5 has ${time} with a period`],
+    [',,,,.,', `line 21: call 2 has the time ${time} with a period before its fraction, but call 0 at line 5 has ${time} with a comma`],
+  ];
+  for (const [separators, message] of inFile) {
+    await writeFile(join(s.nitraces, 'invented-capture.xml'), withSeparators(period, separators));
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'bad-export',
+      new RegExp(`invented-capture\\.xml ${message}; one NI I/O Trace XML export uses one decimal separator \\(ADR-0014\\)`));
+    assert.deepEqual(failedReasons(await checkTraces({ runDir: s.run.runDir })), ['bad-export']);
+  }
+  await rm(join(s.nitraces, 'invented-capture.xml'));
+
+  const family = [
+    [[',', '.', ','], `niiotrace\\.000001\\.xml line 5: call 0 has the time ${time} with a period before its fraction, but niiotrace\\.xml call 0 at line 5 has ${time} with a comma`],
+    [['.', '.', ','], `niiotrace\\.000002\\.xml line 5: call 0 has the time ${time} with a comma before its fraction, but niiotrace\\.xml call 0 at line 5 has ${time} with a period`],
+  ];
+  for (const [separators, message] of family) {
+    await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([first], { offsetMinutes: 60, decimalSeparator: separators[0] }));
+    await writeFile(join(s.nitraces, 'niiotrace.000001.xml'), ioTraceXmlExport([second], { offsetMinutes: 60, decimalSeparator: separators[1] }));
+    await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), ioTraceXmlExport([third], { offsetMinutes: 60, decimalSeparator: separators[2] }));
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'split-traces',
+      new RegExp(`${message}; the files of one NI I/O Trace XML split set come from one writer and use one decimal separator \\(ADR-0014\\)`));
+    assert.deepEqual(failedReasons(await checkTraces({ runDir: s.run.runDir })), ['split-traces']);
+  }
+
+  // Each file is checked on its own before it is compared with the set: a numbered part that mixes separators within
+  // itself, after a clean period base, is that part's bad export, whether its first fractional time agrees with the
+  // base or not. The check's result names no file (DRS-REQ-024), so the refusal its default source raised is observed
+  // to see which file the check refused, and its result is asserted to give the bad-export finding unnamed.
+  const internallyMixed = [
+    ['.,', `line 9: call 0 has the time ${time} with a comma before its fraction, but call 0 at line 5 has ${time} with a period`],
+    [',.', `line 9: call 0 has the time ${time} with a period before its fraction, but call 0 at line 5 has ${time} with a comma`],
+  ];
+  await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([first], { offsetMinutes: 60 }));
+  await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), ioTraceXmlExport([third], { offsetMinutes: 60 }));
+  for (const [separators, message] of internallyMixed) {
+    await writeFile(join(s.nitraces, 'niiotrace.000001.xml'), withSeparators(ioTraceXmlExport([second], { offsetMinutes: 60 }), separators));
+    const expected = new RegExp(`^niiotrace\\.000001\\.xml ${message}; one NI I/O Trace XML export uses one decimal separator \\(ADR-0014\\)$`);
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'bad-export', expected);
+    const source = ioTraceExportSource();
+    const seen = [];
+    const visa = (context) => source(context).catch((error) => { seen.push(error); throw error; });
+    const checked = await checkTraces({ runDir: s.run.runDir, visa });
+    assert.deepEqual(seen.map(({ code, message: text }) => [code, expected.test(text)]), [['bad-export', true]], seen.map(String).join('\n'));
+    assert.deepEqual(checked.findings.filter(({ level }) => level === 'fail').map(({ id, reason, message: text }) => [id, reason, text]),
+      [['iotrace-export', 'bad-export', 'The NI I/O Trace export is not in a format the converter reads, so conversion refuses the run.']], separators);
+    assert.doesNotMatch(JSON.stringify(checked), /niiotrace/);
+  }
+
+  // A file or part whose times are all whole seconds has no separator, so it mixes with neither.
+  await writeFile(join(s.nitraces, 'niiotrace.xml'), ioTraceXmlExport([first], { offsetMinutes: 60 }).replace(/(time="\d\d:\d\d:\d\d)\.\d{4}"/g, '$1"'));
+  await writeFile(join(s.nitraces, 'niiotrace.000002.xml'), ioTraceXmlExport([third], { offsetMinutes: 60, decimalSeparator: ',' }));
+  await writeFile(join(s.nitraces, 'niiotrace.000001.xml'), ioTraceXmlExport([second], { offsetMinutes: 60, decimalSeparator: ',' }));
+  assert.equal(values(read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station })), 'VisaCalls', 'Call').length, 3);
+  assert.equal((await checkTraces({ runDir: s.run.runDir })).verdict, 'pass');
+});
+
+test('T-029.4: malformed decimal-comma NI I/O Trace XML times are refused (#106)', () => {
+  const malformed = [
+    '12:00:00,', '12:00:00.', '12:00:00.1,2', '12:00:00,1.2', '12:00:00,1,2', '12:00:00,,1', '12:00:00.,1', '12:00:00,.1',
+    '12:00:00,1234567890', '12:00:00.1234567890', '12,00,00,1', '12:00,00', '24:00:00,0', '12:00:00;1', '12:00:00 ,1',
+    '12:00:00, 1', '12:00:00,-1', '12:00:00,1 ', ',12:00:00', '12:00:00\u066b1',
+  ];
+  for (const time of malformed) {
+    for (const call of [[time, '12:00:01,0'], ['12:00:00,0', time]]) {
+      assert.throws(() => parseIoTraceXml(xmlCallsAt(['12:00:00,5', '12:00:00,6'], call), 'invented-capture.xml'), (error) => {
+        assert.ok(error instanceof ConvertRefusal, String(error));
+        assert.equal(error.code, 'bad-export', error.message);
+        assert.match(error.message, /^invented-capture\.xml line 1: call 1 has a time that is not a time of day hh:mm:ss\.ffff or hh:mm:ss,ffff \(ADR-0014\)$/);
+        return true;
+      }, `${call.join(' to ')}`);
+    }
+  }
+  assert.equal(parseIoTraceXml(xmlCallsAt(['12:00:00,123456789', '12:00:00,1']), 'invented-capture.xml')[0].timeOfDayNs, 43_200_123_456_789n);
+});
+
+test('T-029: capture UTC offset metadata is bounded and complete', async () => {
+  for (const [start, stop, field] of [
+    ['60', 60, 'utcOffsetMinutes'],
+    [60.5, 60, 'utcOffsetMinutes'],
+    [841, 841, 'utcOffsetMinutes'],
+    [60, -721, 'stopUtcOffsetMinutes'],
+    [undefined, 60, null],
+  ]) {
+    const s = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+    await setCaptureOffsets(s.run.runDir, start, stop);
+    const message = field === null ? /both meta\.utcOffsetMinutes/
+      : new RegExp(`capture\\.json meta\\.${field} must be an integer number of minutes east of UTC, from -720 to 840`);
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'bad-input', message);
+    await assert.rejects(checkTraces({ runDir: s.run.runDir }), (error) => error.code === 'bad-input');
+  }
+
+  const startOnly = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+  await setCaptureOffsets(startOnly.run.runDir, 60);
+  const capturePath = join(startOnly.run.runDir, 'capture.json');
+  const capture = JSON.parse(readFileSync(capturePath, 'utf8'));
+  delete capture.meta.stopUtcOffsetMinutes;
+  await writeFile(capturePath, `${JSON.stringify(capture, null, 2)}\n`);
+  await refusal(convertRun({ runDir: startOnly.run.runDir, stationRoot: startOnly.station }), 'bad-input', /both meta\.utcOffsetMinutes and meta\.stopUtcOffsetMinutes/);
+});
+
+test('T-029: explicit and capture offsets must agree even without text exports', async () => {
+  for (const binaryOnly of [false, true]) {
+    const options = { dett: binaryOnly ? {} : false, iotrace: false };
+    const s = await syntheticRun(options);
+    const sources = binaryOnly ? { dett: injectedDettSource(s.run.dettTrace) } : {};
+    await setCaptureOffsets(s.run.runDir, 60);
+    await refusal(
+      convertRun({ runDir: s.run.runDir, stationRoot: s.station, ...sources, utcOffset: 120 }),
+      'utc-offset-mismatch', /--utc-offset \+02:00 does not agree with capture\.json meta\.utcOffsetMinutes \+01:00/,
+    );
+    const checked = await checkTraces({ runDir: s.run.runDir, ...sources, expectUtcOffset: 120 });
+    assert.equal(checked.verdict, 'fail');
+    assert.deepEqual(checked.findings.filter(({ level }) => level === 'fail').map(({ reason }) => reason), ['utc-offset-mismatch']);
+
+    for (const utcOffset of [undefined, 60]) {
+      const tdms = read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station, ...sources, utcOffset }));
+      assert.equal(tdms.properties.utc_offset_minutes, 60);
+      assert.equal(tdms.properties.utc_offset_source, utcOffset === undefined ? 'capture' : 'operator');
+    }
+    assert.notEqual((await checkTraces({ runDir: s.run.runDir, ...sources, expectUtcOffset: 60 })).verdict, 'fail');
+
+    await setCaptureOffsets(s.run.runDir, 60, 120);
+    await convertRun({ runDir: s.run.runDir, stationRoot: s.station, ...sources, utcOffset: 60 });
+    assert.notEqual((await checkTraces({ runDir: s.run.runDir, ...sources, expectUtcOffset: 60 })).verdict, 'fail',
+      'offset transitions only prevent local-time dating');
+
+    const legacy = await syntheticRun(options);
+    const legacySources = binaryOnly ? { dett: injectedDettSource(legacy.run.dettTrace) } : {};
+    for (const utcOffset of [undefined, 120]) {
+      const tdms = read(await convertRun({ runDir: legacy.run.runDir, stationRoot: legacy.station, ...legacySources, utcOffset }));
+      assert.equal(tdms.properties.utc_offset_source, utcOffset === undefined ? 'none' : 'operator');
+      assert.notEqual((await checkTraces({ runDir: legacy.run.runDir, ...legacySources, expectUtcOffset: utcOffset })).verdict, 'fail');
+    }
+  }
+});
+
+test('T-029.3: text-only DETT needs a capture or explicit UTC offset', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+  const recovery = /capture that recorded both meta\.utcOffsetMinutes \(start\) and meta\.stopUtcOffsetMinutes \(stop\) in capture\.json as integer minutes east of UTC.*--utc-offset/;
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'no-utc-offset', recovery);
+  const checked = await checkTraces({ runDir: s.run.runDir });
+  assert.deepEqual(checked.findings.map(({ reason }) => reason), ['no-utc-offset']);
+  assert.match(checked.findings[0].fix, recovery);
+  const expectedOnly = await checkTraces({ runDir: s.run.runDir, expectUtcOffset: 60 });
+  assert.equal(expectedOnly.findings[0].reason, 'no-utc-offset', 'expected offset must not mask a converter refusal');
+  const converted = read(await convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset: 60 }));
+  assert.equal(values(converted, 'DettEvents', 'Index').length, s.run.dettTrace.events.length);
+});
+
+test('T-029: text-only DETT reports the first bad row and enforces row and dating limits', async () => {
+  for (const [rows, pattern] of [
+    [(rows) => rows.map((row, i) => (i === 0 ? [8, ...row.slice(1)] : i === 1 ? ['malformed'] : row)), /row 0 is numbered 8/],
+    [(rows) => rows.map((row, i) => (i === 0 ? ['malformed'] : [8, ...row.slice(1)])), /row 0 \(line 1\) has 1 tab-separated fields/],
+  ]) {
+    const s = await syntheticRun({ dettText: { offsetMinutes: 60, rows }, iotrace: false });
+    await setCaptureOffsets(s.run.runDir, 60);
+    await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'bad-export', pattern);
+  }
+  const limited = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+  await setCaptureOffsets(limited.run.runDir, 60);
+  const dettLimits = { dettMaxRecords: 2 };
+  await refusal(convertRun({ runDir: limited.run.runDir, stationRoot: limited.station, dettLimits }), 'limit-records');
+  assert.equal((await checkTraces({ runDir: limited.run.runDir, dettLimits })).findings[0].id, 'dett-txt');
+  const span = await syntheticRun({
+    dett: { offsetsUs: [0, 6 * 3_600_000_000, 12 * 3_600_000_000 + 1] },
+    dettText: { offsetMinutes: 60 }, iotrace: false,
+  });
+  await setCaptureOffsets(span.run.runDir, 60);
+  await refusal(convertRun({ runDir: span.run.runDir, stationRoot: span.station }), 'time-span');
+  const checked = await checkTraces({ runDir: span.run.runDir });
+  assert.deepEqual([checked.findings[0].id, checked.findings[0].reason], ['dett-txt', 'time-span']);
+});
+
+test('T-029: text-only midnight-origin ambiguity is refused despite numeric UTC offsets', async () => {
+  for (const [captureOffset, utcOffset] of [[0, undefined], [undefined, 0], [0, 0]]) {
+    const s = await syntheticRun({
+      startMs: Date.UTC(2031, 2, 14, 0, 0, 1),
+      dett: { offsetsUs: [0, 1_000_000, 2_000_000] },
+      dettText: { rows: (rows) => rows.map((row, i) => [
+        row[0], timeOfDayText(BigInt(i) * 1_000_000_000n, 0, 7), ...row.slice(2),
+      ]) },
+      iotrace: false,
+    });
+    if (captureOffset !== undefined) await setCaptureOffsets(s.run.runDir, captureOffset);
+    await refusal(
+      convertRun({ runDir: s.run.runDir, stationRoot: s.station, utcOffset }),
+      'dett-text-relative-ambiguous', /text-only.*relative time.*UTC offset/s,
+    );
+    for (const expectUtcOffset of [undefined, 0]) {
+      const checked = await checkTraces({ runDir: s.run.runDir, expectUtcOffset });
+      assert.equal(checked.verdict, 'fail');
+      assert.deepEqual(checked.findings.map(({ id, reason }) => [id, reason]),
+        [['dett-txt', 'dett-text-relative-ambiguous']]);
+      assert.deepEqual([checked.dett.firstS, checked.dett.lastS], [null, null], 'ambiguous rows stay undated');
+    }
+  }
+});
+
+test('T-029: midnight ambiguity uses the pair tolerance without changing paired dating', async () => {
+  for (const firstNs of [1000n, 1001n, 86_400_000_000_000n - 1000n]) {
+    const s = await syntheticRun({
+      startMs: Date.UTC(2031, 2, 14, 0, 0, 1),
+      dett: { offsetsUs: [0, 1_000_000, 2_000_000] },
+      dettText: { rows: (rows) => rows.map((row, i) => [
+        row[0], timeOfDayText(firstNs + BigInt(i) * 1_000_000_000n, 0, 9), ...row.slice(2),
+      ]) },
+    });
+    await setCaptureOffsets(s.run.runDir, 0);
+    const conversion = convertRun({ runDir: s.run.runDir, stationRoot: s.station });
+    if (firstNs === 1001n) {
+      await conversion;
+      assert.equal((await checkTraces({ runDir: s.run.runDir })).verdict, 'pass');
+    } else {
+      await refusal(conversion, 'dett-text-relative-ambiguous');
+      assert.equal((await checkTraces({ runDir: s.run.runDir })).findings[0].reason, 'dett-text-relative-ambiguous');
+    }
+  }
+  const pair = await syntheticRun({
+    startMs: Date.UTC(2031, 2, 14, 0, 0, 1),
+    dett: { offsetsUs: [-1_000_000, 0, 1_000_000] },
+    dettText: { offsetMinutes: 0 },
+  });
+  await setCaptureOffsets(pair.run.runDir, 0);
+  const dett = injectedDettSource(pair.run.dettTrace);
+  const converted = read(await convertRun({ runDir: pair.run.runDir, stationRoot: pair.station, dett }));
+  assert.deepEqual(values(converted, 'DettEvents', 'Time_s'), [-1, 0, 1]);
+  assert.equal((await checkTraces({ runDir: pair.run.runDir, dett })).verdict, 'pass');
+});
+
+test('T-029: text-only DETT row numbers must match their zero-based positions', async () => {
+  const s = await syntheticRun({
+    dettText: {
+      offsetMinutes: 60,
+      rows: (rows) => rows.map((row, i) => (i === 1 ? [8, ...row.slice(1)] : row)),
+    },
+    iotrace: false,
+  });
+  await setCaptureOffsets(s.run.runDir, 60);
+  await refusal(
+    convertRun({ runDir: s.run.runDir, stationRoot: s.station }),
+    'bad-export',
+    /row 1 is numbered 8; a text-only DETT export must number each row with its position/,
+  );
+  const checked = await checkTraces({ runDir: s.run.runDir });
+  assert.deepEqual(checked.findings.map(({ reason }) => reason), ['bad-export']);
+});
+
+test('T-029: capture offset metadata must agree with the DETT pair', async () => {
+  const s = await syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false });
+  await setCaptureOffsets(s.run.runDir, 120);
+  const dett = injectedDettSource(s.run.dettTrace);
+  await refusal(
+    convertRun({ runDir: s.run.runDir, stationRoot: s.station, dett }),
+    'utc-offset-mismatch',
+    /capture\.json meta\.utcOffsetMinutes \+02:00 does not agree with the DETT pair, which gives \+01:00/,
+  );
+  const checked = await checkTraces({ runDir: s.run.runDir, dett });
+  assert.equal(checked.findings[0].reason, 'utc-offset-mismatch');
+  assert.match(checked.findings[0].message, /DETT pair gives the UTC offset \+01:00, not the capture offset \+02:00/);
+  const alsoExpected = await checkTraces({ runDir: s.run.runDir, dett, expectUtcOffset: 60 });
+  assert.match(alsoExpected.findings[0].message, /capture offset \+02:00/);
+});
+
+test('T-029: a text-only DETT export without a capture offset is refused', async () => {
   const s = await syntheticRun({ nitraceFiles: { 'invented-trace.txt': '0\t09:26:52.5005000\tInvented VI 0.vi\tInvented Event 25\t7001\t0\t\r\n' } });
-  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'txt-without-det', /invented-trace\.txt without its \.det/);
+  await refusal(convertRun({ runDir: s.run.runDir, stationRoot: s.station }), 'no-utc-offset', /invented-trace\.txt holds local times of day.*capture UTC offset/);
+  const empty = await syntheticRun({ dett: false, iotrace: false, nitraceFiles: { 'empty.txt': '' } });
+  await refusal(convertRun({ runDir: empty.run.runDir, stationRoot: empty.station }), 'no-utc-offset', /empty\.txt holds local times of day.*capture UTC offset/);
 });
 
 test('T-009.2: a pair is refused, naming the first bad row, for a missing, renumbered, extra or 2 µs late row', async () => {

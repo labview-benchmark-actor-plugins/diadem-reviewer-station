@@ -103,8 +103,9 @@ function Assert-Drs64BitHost {
 }
 
 # Runs tools/drs-entry.mjs with one JSON request and returns its result; a refusal becomes the entry's failure. With
-# -Raw it returns the result's JSON line as Node.js wrote it.
-function Invoke-DrsNode([hashtable] $Request, [switch] $Raw) {
+# -Raw it returns the result's JSON line as Node.js wrote it. -FailureLine replaces the Node.js step's own error
+# detail, which can hold install paths, with a fixed line when Node.js gives no result.
+function Invoke-DrsNode([hashtable] $Request, [switch] $Raw, [string] $FailureLine) {
     $node = Get-Command -Name node -CommandType Application -ErrorAction SilentlyContinue |
         Where-Object { $_.Extension -eq '.exe' -or $_.Extension -eq '' } | Select-Object -First 1
     if ($null -eq $node) { Stop-DrsEntry $DrsExit.Station 'Node.js is not on PATH. Install Node.js 24 or later and retry.' }
@@ -122,8 +123,15 @@ function Invoke-DrsNode([hashtable] $Request, [switch] $Raw) {
     try {
         $errors = $process.StandardError.ReadToEndAsync()
         $bytes = $utf8.GetBytes((ConvertTo-Json -InputObject $Request -Compress))
-        $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-        $process.StandardInput.Close()
+        try {
+            $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+            $process.StandardInput.Close()
+        } catch {
+            # Node.js that exits without reading the request (no tools/drs-entry.mjs) ends the pipe; with -FailureLine
+            # that is the same failure as no result, and the fixed line below reports it.
+            if (-not $FailureLine) { throw }
+            try { $process.StandardInput.Dispose() } catch { }
+        }
         $output = $process.StandardOutput.ReadToEnd()
         $process.WaitForExit()
         $exitCode = $process.ExitCode
@@ -132,6 +140,7 @@ function Invoke-DrsNode([hashtable] $Request, [switch] $Raw) {
     $result = $null
     try { $result = $output | ConvertFrom-Json } catch { }
     if ($null -eq $result -or $null -eq $result.PSObject.Properties['code'] -or [int] $result.code -ne $exitCode) {
+        if ($FailureLine) { Stop-DrsEntry $DrsExit.Station $FailureLine }
         $detail = Format-DrsLine $stderr
         if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) }
         if (-not $detail) { $detail = "exit code $exitCode" }

@@ -18,6 +18,7 @@ git-hooks/** text=auto eol=lf
 .wiki-generator.json text eol=lf
 *.py text=auto eol=lf
 # End of the repo-standards-review consumer-kit rules.
+tools/** text=auto eol=lf
 # The vendored DETT reader keeps the tag's exact bytes (vendor/lba-dett/VENDORED.md).
 vendor/lba-dett/*.mjs -text
 # The vendored requirements schema keeps the ecosystem's exact bytes (vendor/ecosystem-requirements/VENDORED.md).

@@ -1,15 +1,18 @@
 // The trace check (DRS-REQ-024, ADR-0014): before LBA opens a run in DIAdem, it checks the run's DETT and NI I/O
 // Trace files and their timing against the capture, with the rules conversion applies. It calls inspectTraces
-// (src/convert.mjs) as convertRun does when tools/open-review.ps1 converts a run, with no --utc-offset, so a check with
-// no fail finding means that conversion will not refuse the run for a trace reason.
+// (src/convert.mjs) as convertRun does, using the LBA capture-time UTC offset but no --utc-offset, so a check with
+// no fail finding means conversion will not refuse the traces for a trace reason. An expected offset checks the
+// evidence; it does not supply missing dating metadata.
 //
 // It only reads the run folder, and writes nothing anywhere. It has no station root and never contacts DIAdem. The
 // result holds aggregates only: counts, seconds from the capture start, UTC offsets and codes, never a path, a file
 // name, a file's content or an event's text. The messages are the check's own, written from each refusal's code.
 
-import { readFile, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { ConvertRefusal, RUN_DIRECTORY, inspectTraces, readCapture, traceKindOf, traceUniformLimit } from './convert.mjs';
+import { dettOptions } from './dett.mjs';
 import { refuse } from './refusal.mjs';
 import { unixMsToNs } from './tdms-writer.mjs';
 import { checkUtcOffset, formatUtcOffset } from './text-exports.mjs';
@@ -33,11 +36,31 @@ const REFUSED = 'so conversion refuses the run';
  * The finding for the first trace refusal of inspectTraces, at `stage`, in the check's own words: { id, message, fix }
  * for its code. `inputs` and `pairOffset` tailor a few of them.
  */
-function refusalFinding(stage, error, { inputs, pairOffset }) {
+function refusalFinding(stage, error, { pairOffset, captureUtcOffset }) {
   const reason = typeof error.code === 'string' ? error.code : null;
-  const words = {
+  if (stage === 'utc-offset' && reason === 'utc-offset-mismatch' && pairOffset !== null
+    && error.message.includes('the DETT pair')) {
+    return {
+      id: 'utc-offset',
+      level: 'fail',
+      reason,
+      message: `The DETT pair gives the UTC offset ${formatUtcOffset(pairOffset)}, not the capture offset ${formatUtcOffset(captureUtcOffset)}, so the .txt was exported in another time zone or setting.`,
+      fix: 'On the capture\'s host, with its time zone unchanged, use File » Export (Ctrl+E) in DETT to write the .txt again into the same NITraces folder, with an absolute time of day.',
+    };
+  }
+  const words = refusalWords(reason, pairOffset)[stage];
+  const [message, fix] = words[reason] ?? words.default;
+  return { id: stage, level: 'fail', reason, message: `${message}, ${REFUSED}.`, fix };
+}
+
+/**
+ * The check's own words, [message, fix], for a refusal at each stage of inspectTraces, by the refusal's code; `default`
+ * words any other code. `reason` and `pairOffset` tailor a few of them.
+ */
+function refusalWords(reason, pairOffset) {
+  return {
     nitraces: {
-      'two-traces': ['NITraces holds two files of one trace kind', 'Keep one file of each kind (.det, .txt, .nitrace, .xml, .csv) in NITraces and move the others out of the run folder.'],
+      'two-traces': ['NITraces holds two files of one trace kind', 'Keep one file of each kind (.det, .txt, .nitrace, .csv) and one valid NI I/O Trace XML split set in NITraces.'],
       default: [`NITraces could not be read (${reason})`, 'Make NITraces a readable folder in the run folder that holds only this run\'s trace files.'],
     },
     'dett-det': {
@@ -46,13 +69,15 @@ function refusalFinding(stage, error, { inputs, pairOffset }) {
       default: [`The DETT .det file is not a trace the converter reads (${reason})`, DETT_SAVE_FIX],
     },
     'dett-txt': {
-      'txt-without-det': ['NITraces holds a DETT .txt export without its .det trace', 'In DETT, use File » Save (Ctrl+S) to save the trace as a .det into the same NITraces folder, or remove the .txt.'],
+      'no-utc-offset': ['The DETT text export holds local times of day and the run has no capture UTC offset', 'Use a capture that recorded both meta.utcOffsetMinutes (start) and meta.stopUtcOffsetMinutes (stop) in capture.json as integer minutes east of UTC, or convert with --utc-offset.'],
+      'dett-text-relative-ambiguous': ['The text-only DETT export starts within 1 µs of midnight and could use relative time, which a UTC offset cannot disambiguate', 'Supply the matching .det and absolute-time .txt pair, or record and export again with an unambiguous absolute start time.'],
       'relative-time': ['The DETT .txt export has relative times, not absolute times of day', DETT_ABSOLUTE_FIX],
       'dett-pair': ['The DETT .txt export does not match its .det event by event', 'In DETT, open the trace saved as the .det and use File » Export (Ctrl+E) to write its .txt again into the same NITraces folder, with the default columns and an absolute time of day.'],
       'utc-offset-changes': ['The UTC offset of the DETT .txt export changes between events, as across a change of daylight saving time', 'Record DETT again on a stretch with one UTC offset, then save its .det and .txt into NITraces.'],
       'time-span': ['The DETT trace spans more than 12 hours, so the dates of its times of day are ambiguous', 'Record DETT again for less than 12 hours around the capture, then save its .det and .txt into NITraces.'],
       'bad-export': ['The DETT .txt export is not in the format the converter reads', 'In DETT, use File » Export (Ctrl+E) to write the .txt again into the same NITraces folder, tab-separated with the default columns and an absolute time of day.'],
       'limit-input': ['The DETT .txt export is larger than the converter reads', 'Record a shorter DETT trace around the capture, then save its .det and .txt into NITraces.'],
+      'limit-records': ['The DETT .txt export has more records than the converter reads', 'Record a shorter DETT trace around the capture, then export its .txt into NITraces.'],
       default: [`The DETT .txt export could not be joined to its .det (${reason})`, 'In DETT, use File » Export (Ctrl+E) to write the .txt again from the trace saved as the .det, into the same NITraces folder, with an absolute time of day.'],
     },
     'utc-offset': {
@@ -61,25 +86,95 @@ function refusalFinding(stage, error, { inputs, pairOffset }) {
         `The DETT pair gives the UTC offset ${formatUtcOffset(pairOffset ?? 0)} or ${formatUtcOffset((pairOffset ?? 0) - 1440)}, a whole day apart, and the review entry cannot tell which`,
         'Convert this run with bin/drs-convert.mjs and --utc-offset to give its offset, and open the converted run.tdms; LBA\'s review entry cannot open it.',
       ],
+      'utc-offset-changes': ['The capture UTC offset changes between capture start and stop', 'Record the capture and traces on a stretch with one UTC offset; LBA 3.1.0 records both offsets in capture.json.'],
+      'utc-offset-mismatch': ['The supplied UTC offset does not agree with the LBA capture metadata', 'Use the capture-time offset recorded in capture.json, or correct the capture metadata before conversion.'],
       default: [`The run's UTC offset could not be derived (${reason})`, DETT_ABSOLUTE_FIX],
     },
     'iotrace-export': {
       'no-utc-offset': [
-        'The NI I/O Trace export holds local times of day, and the run has no DETT pair to give their UTC offset',
-        inputs.dettDet ? DETT_EXPORT_FIX : 'Save the DETT .det and its .txt export from the same session into NITraces, or remove the NI I/O Trace export.',
+        'The NI I/O Trace export holds local times of day, and the run has no UTC offset',
+        'Use a capture that recorded both meta.utcOffsetMinutes (start) and meta.stopUtcOffsetMinutes (stop) in capture.json as integer minutes east of UTC, or convert with --utc-offset.',
       ],
+      'split-traces': ['The NI I/O Trace XML split set is incomplete or inconsistent', 'Keep one base XML file and its contiguous numbered parts together in NITraces, or export one unsplit XML file.'],
       'bad-export': ['The NI I/O Trace export is not in a format the converter reads', 'In NI I/O Trace, open the .nitrace with File » Open and use File » Export, Comma Delimited, to write a .csv into NITraces in place of the refused export.'],
       'time-span': ['The NI I/O Trace export spans more than 12 hours or steps back in time, so its calls cannot be dated', 'Record NI I/O Trace again for less than 12 hours around the capture, and export it into NITraces.'],
       'limit-input': ['The NI I/O Trace export is larger than the converter reads', 'Record NI I/O Trace for a shorter time around the capture, and export it into NITraces.'],
       default: [`The NI I/O Trace export could not be read (${reason})`, 'In NI I/O Trace, open the .nitrace with File » Open and use File » Export, Comma Delimited, to write a .csv into NITraces in place of the refused export.'],
     },
-  }[stage];
-  const [message, fix] = words[reason] ?? words.default;
-  return { id: stage, level: 'fail', reason, message: `${message}, ${REFUSED}.`, fix };
+  };
 }
+
+/**
+ * The closed set of trace-check rule IDs, each with the reason codes the check words itself: at a refusal stage, the
+ * codes of its own words (any other code there gets the stage's default words); for every other rule, the one reason
+ * it gives, null for none. DRS-REQ-027's draft bodies take their fixed text from these keys.
+ */
+export const TRACE_CHECK_RULES = Object.freeze(Object.fromEntries([
+  ...Object.entries(refusalWords(null, null))
+    .map(([stage, words]) => [stage, Object.freeze(Object.keys(words).filter((code) => code !== 'default'))]),
+  ['utc-offset-expected', Object.freeze(['utc-offset-mismatch'])],
+  ['trace-span-limit', Object.freeze(['uniform-limit'])],
+  ...[
+    'dett-no-events', 'dett-no-overlap', 'dett-before-start', 'dett-after-stop',
+    'iotrace-no-calls', 'iotrace-no-overlap', 'iotrace-before-start', 'iotrace-after-stop', 'iotrace-history-depth',
+    'capture-span', 'dett-txt-missing', 'iotrace-export-missing', 'no-traces',
+  ].map((id) => [id, Object.freeze([null])]),
+]));
+
+/** The rule IDs of refusals at a stage of inspectTraces, whose reason is the refusal's code, open beyond their words. */
+export const TRACE_REFUSAL_STAGES = Object.freeze(Object.keys(refusalWords(null, null)));
 
 const seconds = (epochUs, t0Ns) => Number(epochUs * 1000n - t0Ns) / 1e9;
 const rounded = (value) => Number(value.toFixed(3));
+const LABVIEW_EPOCH_NS = 2_082_844_800n * 1_000_000_000n;
+const DETT_TIMESTAMP = /^(\d{1,29})(?:\.(\d{1,28}))?$/;
+const floorUs = (ns) => (ns - (((ns % 1000n) + 1000n) % 1000n)) / 1000n;
+
+/**
+ * A stamp's exact Unix ns: a dated export's `epochNs`, or a .det event's decimal `timeStamp` when it is a whole
+ * number of ns. Null when the source keeps no exact instant or it disagrees with the stamp's `epochUs`.
+ */
+function exactNs(item) {
+  let ns = null;
+  if (typeof item?.epochNs === 'bigint') {
+    ns = item.epochNs;
+  } else if (typeof item?.timeStamp === 'string') {
+    const match = DETT_TIMESTAMP.exec(item.timeStamp);
+    const fraction = match?.[2] ?? '';
+    if (match !== null && /^0*$/.test(fraction.slice(9))) {
+      ns = BigInt(match[1]) * 1_000_000_000n + BigInt(fraction.slice(0, 9).padEnd(9, '0')) - LABVIEW_EPOCH_NS;
+    }
+  }
+  return ns !== null && typeof item.epochUs === 'bigint' && floorUs(ns) === item.epochUs ? ns : null;
+}
+
+/**
+ * The exact first and last Unix ns of the stamps that timing() measures, each decided on its own from the stamps in
+ * its microsecond (the one timing() reports): an inexact stamp may lie anywhere in its microsecond, so an endpoint
+ * whose microsecond holds one is null, whatever the stamps elsewhere are. Null when no stamp has an `epochUs`.
+ */
+function exactExtent(items) {
+  if (!Array.isArray(items)) return null;
+  let firstUs = null;
+  let lastUs = null;
+  for (const item of items) {
+    if (typeof item?.epochUs !== 'bigint') continue;
+    if (firstUs === null || item.epochUs < firstUs) firstUs = item.epochUs;
+    if (lastUs === null || item.epochUs > lastUs) lastUs = item.epochUs;
+  }
+  if (firstUs === null) return null;
+  const endpoint = (us, later) => {
+    let found = null;
+    for (const item of items) {
+      if (item?.epochUs !== us) continue;
+      const ns = exactNs(item);
+      if (ns === null) return null;
+      if (found === null || (later ? ns > found : ns < found)) found = ns;
+    }
+    return found;
+  };
+  return { firstNs: endpoint(firstUs, false), lastNs: endpoint(lastUs, true) };
+}
 
 /** { count, firstS, lastS } of the stamps' `epochUs` in seconds after T0: null for what is unknown. */
 function timing(items, t0Ns) {
@@ -134,8 +229,19 @@ async function readCaptureOf(runPath) {
   const info = await stat(file).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
   if (info === null) refuse('bad-run-folder', 'the run folder has no capture.json');
   if (!info.isFile()) refuse('bad-input', 'the run\'s capture.json is not a file');
+  // Read through one handle opened with O_NONBLOCK on POSIX and checked again: a named pipe put in place of the checked
+  // file is refused, not waited on. Node.js on Windows has no such flag (it is 0 there), so there the check on the
+  // opened handle is all that refuses what is not a file.
+  const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  let text;
   try {
-    return readCapture(await readFile(file, 'utf8'));
+    if (!(await handle.stat()).isFile()) refuse('bad-input', 'the run\'s capture.json is not a file');
+    text = await handle.readFile('utf8');
+  } finally {
+    await handle.close();
+  }
+  try {
+    return readCapture(text);
   } catch (error) {
     if (error instanceof ConvertRefusal) refuse(error.code, `the run's capture.json was refused (${error.code})`);
     throw error;
@@ -149,12 +255,26 @@ async function readCaptureOf(runPath) {
  *
  * @param {object} options
  * @param {string} options.runDir the LBA run folder, named run-<uuid>
- * @param {number} [options.expectUtcOffset] the UTC offset the DETT pair must give, in minutes east of UTC
+ * @param {number} [options.expectUtcOffset] expected UTC offset, in minutes east of UTC
  * @param {Function} [options.dett] the DETT source, as convertRun's
- * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
+ * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source and a text-only
+ *   DETT export's record limit; checked and copied (dettOptions) before anything is read, also when `dett` is given,
+ *   so an invalid limit is refused with a RangeError and opens nothing. The check takes no source digest and has no
+ *   opaque-reader guard: those are convertRun's (ADR-0023 decision 1).
  * @param {Function} [options.visa] the NI I/O Trace source, as convertRun's
  */
-export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = {}, visa }) {
+export async function checkTraces(options) {
+  return (await traceCheckDetails(options)).check;
+}
+
+/**
+ * checkTraces' result as `check`, with `instants`: for `dett` and `ioTrace`, { firstNs, lastNs } as exact Unix ns of
+ * the stamps behind firstS and lastS, each null when the trace source does not keep that end exactly (DRS-REQ-027
+ * matches a step marker only at an exact instant), or null for a trace without stamps. The instants are not part of
+ * drs-trace-check@1.
+ */
+export async function traceCheckDetails({ runDir, expectUtcOffset, dett, dettLimits = {}, visa }) {
+  const dettOpts = dettOptions(dettLimits);
   if (expectUtcOffset !== undefined) checkUtcOffset(expectUtcOffset, 'expectUtcOffset');
   const runPath = resolve(runDir);
   if (!RUN_DIRECTORY.test(basename(runPath))) refuse('bad-run-folder', 'the folder is not an LBA run folder (run-<uuid>)');
@@ -168,7 +288,10 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
   let traces = null;
   let refusal = null;
   try {
-    traces = await inspectTraces({ runPath, t0Ns, dett, dettLimits, ...(visa ? { visa } : {}), progress });
+    traces = await inspectTraces({
+      runPath, t0Ns, dett, dettLimits: dettOpts, ...(visa ? { visa } : {}),
+      captureUtcOffset: capture.meta.utcOffsetMinutes, stopUtcOffset: capture.meta.stopUtcOffsetMinutes, progress,
+    });
   } catch (error) {
     if (typeof error?.code !== 'string') throw error;
     refusal = { stage: progress.stage, error };
@@ -177,20 +300,34 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
   const files = progress.nitraceFiles ?? [];
   const has = (...kinds) => files.some((name) => kinds.includes(traceKindOf(name)));
   const inputs = {
-    dettDet: 'dettSource' in progress ? progress.dettSource !== null : has('.det'),
+    dettDet: 'dettSource' in progress
+      ? progress.dettSource !== null && progress.dettSource.trace?.sourceFormat !== 'text-only'
+      : has('.det'),
     dettTxt: has('.txt'),
     ioTraceCapture: has('.nitrace'),
     ioTraceExport: 'visaSource' in progress ? progress.visaSource !== null : has('.xml', '.csv'),
   };
   const pairOffset = typeof progress.pairOffset === 'number' ? progress.pairOffset : null;
-  const utcOffset = pairOffset !== null ? { minutes: pairOffset, source: 'dett-pair' }
-    : expectUtcOffset !== undefined ? { minutes: expectUtcOffset, source: 'expected' }
-      : { minutes: null, source: 'none' };
+  const utcOffset = typeof capture.meta.utcOffsetMinutes === 'number'
+    ? { minutes: capture.meta.utcOffsetMinutes, source: 'capture' }
+    : pairOffset !== null ? { minutes: pairOffset, source: 'dett-pair' }
+      : expectUtcOffset !== undefined ? { minutes: expectUtcOffset, source: 'expected' }
+        : { minutes: null, source: 'none' };
 
   const findings = [];
-  if (refusal !== null) findings.push(refusalFinding(refusal.stage, refusal.error, { inputs, pairOffset }));
+  if (refusal !== null) findings.push(refusalFinding(refusal.stage, refusal.error, {
+    pairOffset, captureUtcOffset: capture.meta.utcOffsetMinutes,
+  }));
   const relativeExport = refusal?.error.code === 'dett-text-relative-ambiguous';
-  if (pairOffset !== null && expectUtcOffset !== undefined && !relativeExport && (((pairOffset - expectUtcOffset) % 1440) + 1440) % 1440 !== 0) {
+  if (capture.meta.utcOffsetMinutes !== undefined && expectUtcOffset !== undefined
+    && capture.meta.utcOffsetMinutes !== expectUtcOffset) {
+    findings.push({
+      id: 'utc-offset-expected', level: 'fail', reason: 'utc-offset-mismatch',
+      message: `The capture UTC offset ${formatUtcOffset(capture.meta.utcOffsetMinutes)} differs from the expected ${formatUtcOffset(expectUtcOffset)}.`,
+      fix: 'Check the expected offset against the capture-time metadata, not the review machine\'s current time zone.',
+    });
+  } else if (pairOffset !== null && expectUtcOffset !== undefined && !relativeExport
+    && ((((pairOffset - expectUtcOffset) % 1440) + 1440) % 1440 !== 0)) {
     findings.push({
       id: 'utc-offset-expected', level: 'fail', reason: 'utc-offset-mismatch',
       message: `The DETT pair gives the UTC offset ${formatUtcOffset(pairOffset)}, not the expected ${formatUtcOffset(expectUtcOffset)}, so the .txt was exported in another time zone or setting.`,
@@ -241,8 +378,9 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
       fix: IOTRACE_EXPORT_FIX,
     });
   }
-  // No traces only when NITraces is absent or was listed without a trace file, and never beside a fail.
-  if (progress.nitraceFiles !== undefined && !Object.values(inputs).some(Boolean) && !findings.some((f) => f.level === 'fail')) {
+  // LBA records the capture origin in both fields; missing or conflicting evidence keeps the warning.
+  const linuxCapture = capture.capture.plane === 'LINUX' && capture.meta.plane === 'LINUX';
+  if (!linuxCapture && progress.nitraceFiles !== undefined && !Object.values(inputs).some(Boolean) && !findings.some((f) => f.level === 'fail')) {
     findings.push({
       id: 'no-traces', level: 'warn', reason: null,
       message: 'The run has no DETT or NI I/O Trace files, so the review has no trace channels.',
@@ -251,7 +389,7 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
   }
 
   const verdict = FINDING_LEVELS.find((level) => findings.some((f) => f.level === level)) ?? 'pass';
-  return {
+  const check = {
     schema: TRACE_CHECK_SCHEMA,
     verdict,
     inputs,
@@ -261,4 +399,9 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
     ioTrace: { calls: visaTiming.count, firstS: visaTiming.firstS, lastS: visaTiming.lastS },
     findings,
   };
+  const instants = {
+    dett: dettTrace ? exactExtent(dettTrace.events) : null,
+    ioTrace: traces?.visaSource ? exactExtent(traces.visaSource.calls) : null,
+  };
+  return { check, instants };
 }

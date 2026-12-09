@@ -62,11 +62,13 @@ The layout, `diadem-reviewer-station/run@1`:
 - `Markers`: ADR-0008.
 - `Uniform`: the resampled curves and the event-rate trains of ADR-0010. They
   are waveform channels and have no `Time_s` or `Time` channel.
-- Root properties: `drs_schema`, `lba_run` (the run folder's name),
-  `lba_run_dir` (its path on the laptop, for the pictures of ADR-0007), `t0_utc`,
-  `t0_unix_ms`, `utc_offset_minutes`, `utc_offset_source`, `reference_clock`
-  (`DETT`), `frame_clock` (`capture.json` `meta.frameClock`), `absent_inputs`,
-  and the counts of ADR-0009.
+- Root properties: `drs_schema`, `lba_run` (the run folder's name, as its
+  parent lists it), `lba_run_dir` (its path on the laptop, for the pictures of
+  ADR-0007), `source_digest` (the converter inputs' fingerprint of ADR-0023,
+  decision 1), `t0_utc`, `t0_unix_ms`, `utc_offset_minutes`,
+  `utc_offset_source`, `reference_clock` (`DETT`), `frame_clock`
+  (`capture.json` `meta.frameClock`), `absent_inputs`, and the counts of
+  ADR-0009.
 
 The converter leaves out:
 - the image TDMS. It holds one frame per second at most, skips frames while

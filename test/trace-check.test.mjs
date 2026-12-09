@@ -8,8 +8,11 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, injectedVisaSource, TRACE_KINDS } from '../src/convert.mjs';
-import { dettTextExport, syntheticVisaCalls, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
-import { checkTraces, TRACE_CHECK_SCHEMA, TRACE_CHECK_TOLERANCE_S } from '../src/trace-check.mjs';
+import { dettTextExport, ioTraceXmlExport, syntheticVisaCalls, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
+import {
+  checkTraces, traceCheckDetails, TRACE_CHECK_RULES, TRACE_CHECK_SCHEMA, TRACE_CHECK_TOLERANCE_S, TRACE_REFUSAL_STAGES,
+} from '../src/trace-check.mjs';
+import { readTdms } from '../src/tdms-reader.mjs';
 import { treeDigest } from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -50,6 +53,11 @@ function assertAggregatesOnly(check, s) {
     assert.match(finding.message, /^[A-Z].*\.$/, 'one sentence of message');
     assert.match(finding.fix, /^[A-Z][^]*\.$/, 'one sentence of fix');
     assert.equal(finding.fix.match(/\. [A-Z]/g), null, 'the fix is a single sentence');
+    // DRS-REQ-027 keys a draft's fixed text by these: a reason outside them is one a refusal stage words by default.
+    assert.ok(Object.hasOwn(TRACE_CHECK_RULES, finding.id), `${finding.id} is a rule of TRACE_CHECK_RULES`);
+    assert.ok(TRACE_CHECK_RULES[finding.id].includes(finding.reason)
+      || (TRACE_REFUSAL_STAGES.includes(finding.id) && finding.message.includes(`(${finding.reason})`)),
+    `${finding.id} gives a reason of TRACE_CHECK_RULES, not ${finding.reason}`);
   }
 }
 
@@ -80,11 +88,12 @@ async function refusedCode(promise) {
 
 // Each trace refusal of convertRun, on the fixtures of T-008 and T-009: [name, run, options, code, finding id].
 const REFUSALS = [
-  ...TRACE_KINDS.map((kind) => [`two ${kind} files`, () => syntheticRun({ nitraceFiles: { [`a${kind}`]: 'x', [`B${kind.toUpperCase()}`]: 'y' } }), () => ({}), 'two-traces', 'nitraces']),
+  ...TRACE_KINDS.filter((kind) => kind !== '.xml').map((kind) => [`two ${kind} files`, () => syntheticRun({ nitraceFiles: { [`a${kind}`]: 'x', [`B${kind.toUpperCase()}`]: 'y' } }), () => ({}), 'two-traces', 'nitraces']),
+  ['two independent XML files', () => syntheticRun({ iotrace: false, nitraceFiles: { 'first.xml': 'x', 'second.xml': 'y' } }), () => ({}), 'split-traces', 'iotrace-export'],
   ['NITraces that is not a folder', () => syntheticRun({}, ({ nitraces }) => writeFile(nitraces, 'not a folder')), () => ({}), 'ENOTDIR', 'nitraces'],
   ['a .det that is not a trace', () => syntheticRun({ detBytes: Buffer.from([0x00, 0x01]) }), () => ({}), undefined, 'dett-det'],
   ['a .det over the input limit', () => syntheticRun({ detBytes: Buffer.alloc(100) }), () => ({ dettLimits: { dettMaxMib: 10 / MIB } }), 'limit-input', 'dett-det'],
-  ['a .txt without its .det', () => syntheticRun({ nitraceFiles: { 'invented-trace.txt': '0\t09:26:52.5005000\tInvented VI 0.vi\tInvented Event 25\t7001\t0\t\r\n' } }), () => ({}), 'txt-without-det', 'dett-txt'],
+  ['a text-only .txt without an offset', () => syntheticRun({ nitraceFiles: { 'invented-trace.txt': '0\t09:26:52.5005000\tInvented VI 0.vi\tInvented Event 25\t7001\t0\t\r\n' } }), () => ({}), 'no-utc-offset', 'dett-txt'],
   ['a renumbered row', () => syntheticRun({ dettText: { offsetMinutes: 60 } }, ({ run, nitraces }) => writeFile(join(nitraces, 'invented-trace.txt'), dettTextExport(run.dettTrace, { offsetMinutes: 60, rows: (rows) => rows.map((f, i) => (i === 2 ? ['5', ...f.slice(1)] : f)) }))), (s) => pairWith(s.run.dettTrace), 'dett-pair', 'dett-txt'],
   ['a row 2 µs late', () => syntheticRun({ dettText: { offsetMinutes: 60 } }, ({ run, nitraces }) => writeFile(join(nitraces, 'invented-trace.txt'), dettTextExport(run.dettTrace, { offsetMinutes: 60, rows: (rows) => rows.map((f, i) => (i === 5 ? [f[0], timeOfDayText(run.dettTrace.events[i].epochUs * 1000n + 2000n, 60, 7), ...f.slice(2)] : f)) }))), (s) => pairWith(s.run.dettTrace), 'dett-pair', 'dett-txt'],
   ['a time that is not a time of day', () => syntheticRun({ dettText: { offsetMinutes: 60 } }, ({ run, nitraces }) => writeFile(join(nitraces, 'invented-trace.txt'), dettTextExport(run.dettTrace, { offsetMinutes: 60, rows: (rows) => rows.map((f, i) => (i === 1 ? [f[0], '25:00:00', ...f.slice(2)] : f)) }))), (s) => pairWith(s.run.dettTrace), 'relative-time', 'dett-txt'],
@@ -98,6 +107,15 @@ const REFUSALS = [
   }), (s) => pairWith(s.run.dettTrace), 'dett-text-relative-ambiguous', 'utc-offset'],
   ...['xml', 'csv'].map((format) => [`an I/O Trace ${format} with no UTC offset`, () => syntheticRun({ dett: false, iotrace: { format, offsetMinutes: -300 } }), () => ({}), 'no-utc-offset', 'iotrace-export']),
   ['an I/O Trace XML that is not XML', () => syntheticRun({ dett: false, nitraceFiles: { 'invented-capture.xml': 'not xml' } }), () => ({}), 'bad-export', 'iotrace-export'],
+  ['an I/O Trace XML that mixes decimal separators', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false }, ({ run, nitraces }) => writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(run.visaCalls, { offsetMinutes: 60, decimalSeparator: ',' }).replace(/(<output time="\d\d:\d\d:\d\d),/, '$1.'))), (s) => pairWith(s.run.dettTrace), 'bad-export', 'iotrace-export'],
+  ['an I/O Trace XML split set that mixes decimal separators', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false }, async ({ run, nitraces }) => {
+    await writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(run.visaCalls.slice(0, 2), { offsetMinutes: 60, decimalSeparator: ',' }));
+    await writeFile(join(nitraces, 'invented-capture.000001.xml'), ioTraceXmlExport(run.visaCalls.slice(1), { offsetMinutes: 60 }));
+  }), (s) => pairWith(s.run.dettTrace), 'split-traces', 'iotrace-export'],
+  ['an I/O Trace XML split part that mixes decimal separators after a period base', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false }, async ({ run, nitraces }) => {
+    await writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(run.visaCalls.slice(0, 2), { offsetMinutes: 60 }));
+    await writeFile(join(nitraces, 'invented-capture.000001.xml'), ioTraceXmlExport(run.visaCalls.slice(1), { offsetMinutes: 60 }).replace(/(<output time="\d\d:\d\d:\d\d)\./, '$1,'));
+  }), (s) => pairWith(s.run.dettTrace), 'bad-export', 'iotrace-export'],
   ['I/O Trace calls over 12 hours', () => syntheticRun({ dettText: { offsetMinutes: 0 }, visa: { offsetsUs: [-HOUR_US, 5 * HOUR_US, 11 * HOUR_US + 1_000_000] }, iotrace: { format: 'xml', offsetMinutes: 0 } }), (s) => pairWith(s.run.dettTrace), 'time-span', 'iotrace-export'],
   ['traces too long for the Uniform group', () => syntheticRun({ dett: { offsetsUs: [-5 * HOUR_US, 1, 5 * HOUR_US] } }), (s) => pairWith(s.run.dettTrace), 'uniform-limit', 'trace-span-limit'],
 ];
@@ -118,6 +136,11 @@ test('T-024.1: each trace refusal of convertRun is a fail finding with its reaso
 // [name, run, options, warnings]: runs convertRun accepts with trace timing within the tolerance.
 const ACCEPTED = [
   ['a DETT pair and an I/O Trace XML', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: { format: 'xml', offsetMinutes: 60 } }), (s) => pairWith(s.run.dettTrace), []],
+  ['a DETT pair and a decimal-comma I/O Trace XML', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: { format: 'xml', offsetMinutes: 60, decimalSeparator: ',' } }), (s) => pairWith(s.run.dettTrace), []],
+  ['a DETT pair and a decimal-comma I/O Trace XML split set', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: false }, async ({ run, nitraces }) => {
+    await writeFile(join(nitraces, 'invented-capture.xml'), ioTraceXmlExport(run.visaCalls.slice(0, 2), { offsetMinutes: 60, decimalSeparator: ',' }));
+    await writeFile(join(nitraces, 'invented-capture.000001.xml'), ioTraceXmlExport(run.visaCalls.slice(1), { offsetMinutes: 60, decimalSeparator: ',' }));
+  }), (s) => pairWith(s.run.dettTrace), []],
   ['a DETT pair and an I/O Trace CSV at -05:00', () => syntheticRun({ dettText: { offsetMinutes: -300 }, iotrace: { format: 'csv', offsetMinutes: -300 } }), (s) => pairWith(s.run.dettTrace), []],
   ['a DETT pair at +12:00', () => syntheticRun({ dettText: { offsetMinutes: 720 } }), (s) => pairWith(s.run.dettTrace), []],
   ['a DETT pair, its .nitrace and the XML', () => syntheticRun({ dettText: { offsetMinutes: 60 }, iotrace: { format: 'xml', offsetMinutes: 60 }, nitraceFiles: { 'invented-capture.nitrace': 'x' } }), (s) => pairWith(s.run.dettTrace), []],
@@ -125,6 +148,8 @@ const ACCEPTED = [
   ['a .nitrace without an export', () => syntheticRun({ dett: false, nitraceFiles: { 'invented-capture.nitrace': 'x' } }), () => ({}), ['iotrace-export-missing']],
   ['no traces', () => syntheticRun({ dett: false }), () => ({}), ['no-traces']],
   ['an empty NITraces folder', () => syntheticRun({ dett: false }, ({ nitraces }) => mkdir(nitraces)), () => ({}), ['no-traces']],
+  ['a Linux run without traces', () => syntheticRun({ plane: 'LINUX', dett: false }), () => ({}), []],
+  ['an empty Linux NITraces folder', () => syntheticRun({ plane: 'LINUX', dett: false }, ({ nitraces }) => mkdir(nitraces)), () => ({}), []],
 ];
 
 test('T-024.2: each run convertRun accepts with sane trace timing passes, or warns with the expected findings', { concurrency: 4 }, async (t) => {
@@ -135,6 +160,68 @@ test('T-024.2: each run convertRun accepts with sane trace timing passes, or war
     assert.deepEqual(ids(result), warnings.map((id) => `${id}:warn`));
     assert.equal(result.verdict, warnings.length > 0 ? 'warn' : 'pass');
   })));
+});
+
+test('T-028.1: Windows, missing, unknown or conflicting capture origins still warn without traces', async (t) => {
+  for (const [plane, metaPlane] of [
+    ['WIN', 'WIN'], [undefined, undefined], ['LINUX', undefined], [undefined, 'LINUX'],
+    ['LINUX', 'WIN'], ['WIN', 'LINUX'], ['unknown', 'unknown'],
+  ]) {
+    await t.test(`${plane}/${metaPlane}`, async () => {
+      const s = await syntheticRun({ dett: false }, async ({ run }) => {
+        const path = join(run.runDir, 'capture.json');
+        const capture = JSON.parse(await readFile(path, 'utf8'));
+        capture.plane = plane;
+        capture.meta.plane = metaPlane;
+        capture.meta.os = 'Linux';
+        await writeFile(path, JSON.stringify(capture));
+      });
+      assert.deepEqual(ids(await check(s)), ['no-traces:warn']);
+    });
+  }
+});
+
+test('T-028.2: a Linux run converts identically with foreign absolute metadata paths', async () => {
+  const s = await syntheticRun({ plane: 'LINUX', dett: false }, async ({ run }) => {
+    const path = join(run.runDir, 'capture.json');
+    const capture = JSON.parse(await readFile(path, 'utf8'));
+    Object.assign(capture.meta, { utcOffsetMinutes: -300, stopUtcOffsetMinutes: -300 });
+    await writeFile(path, JSON.stringify(capture));
+  });
+  const { tdmsPath } = await convertRun({ runDir: s.run.runDir, stationRoot: s.station });
+  const original = await readFile(tdmsPath);
+  const path = join(s.run.runDir, 'capture.json');
+  const capture = JSON.parse(await readFile(path, 'utf8'));
+  capture.outputDir = '/home/invented-operator/foreign-captures';
+  Object.assign(capture.meta, {
+    labviewPath: '/opt/invented-labview/LabVIEW',
+    captureRoot: 'Z:\\invented-operator\\foreign-captures',
+  });
+  await writeFile(path, JSON.stringify(capture));
+  const before = await treeDigest(s.run.runDir);
+  await convertRun({ runDir: s.run.runDir, stationRoot: s.station });
+  // Only source_digest, the fingerprint of the input bytes (ADR-0023), may differ: capture.json's bytes changed.
+  const converted = await readFile(tdmsPath);
+  const digestOf = (bytes) => readTdms(bytes).properties.source_digest;
+  assert.notEqual(digestOf(converted), digestOf(original));
+  const withoutDigest = (bytes) => {
+    const text = bytes.toString('latin1');
+    assert.equal(text.split(digestOf(bytes)).length, 2);
+    return Buffer.from(text.replace(digestOf(bytes), '0'.repeat(64)), 'latin1');
+  };
+  assert.deepEqual(withoutDigest(converted), withoutDigest(original));
+  assert.equal(await treeDigest(s.run.runDir), before);
+  const result = await check(s);
+  assert.deepEqual(result.findings, []);
+  assert.equal(result.verdict, 'pass');
+  assert.deepEqual(result.utcOffset, { minutes: -300, source: 'capture' });
+});
+
+test('T-028.3: Linux trace files retain their normal warnings and refusals', async () => {
+  const missingExport = await syntheticRun({ plane: 'LINUX', dett: false, nitraceFiles: { 'invented-capture.nitrace': 'x' } });
+  assert.deepEqual(ids(await check(missingExport)), ['iotrace-export-missing:warn']);
+  const malformed = await syntheticRun({ plane: 'LINUX', dett: false, nitraceFiles: { 'invented-capture.xml': 'not XML' } });
+  assert.deepEqual(ids(await check(malformed)), ['iotrace-export:fail']);
 });
 
 test('T-024.2: the result gives the inputs, the UTC offset, the capture span and each trace\'s count and extent', async () => {
@@ -202,6 +289,32 @@ test('T-024.4: a trace with no events or calls, or none within the capture, fail
   const late = await check(s, { dett: dett([-3_250_000, 1]) });
   assert.match(late.findings[0].message, /starts 3\.25 s before the capture start, more than the 2 s tolerance/);
   assert.deepEqual(late.dett, { events: 2, firstS: -3.25, lastS: 0.000001 });
+});
+
+test('T-027: each end of a trace keeps its exact instant when only a stamp elsewhere is not whole nanoseconds', async () => {
+  const s = await syntheticRun({ dett: false });
+  const t0Ns = s.run.t0Us * 1000n;
+  // A .det time stamp: decimal seconds since 1904; `extra` digits beyond the ninth make it inexact.
+  const stamp = (offsetNs, extra = '') => {
+    const ns = t0Ns + offsetNs;
+    const labviewNs = ns + 2_082_844_800n * 1_000_000_000n;
+    const timeStamp = `${labviewNs / 1_000_000_000n}.${(labviewNs % 1_000_000_000n).toString().padStart(9, '0')}${extra}`;
+    return { timeStamp, epochUs: ns / 1000n };
+  };
+  const instants = async (stamps) => (await traceCheckDetails({
+    runDir: s.run.runDir,
+    ...pairWith({
+      isOverflowed: false, startIndex: 0, messageCount: stamps.length,
+      events: stamps.map((item, index) => ({ index, eventType: 25, evtSubType: 0, threadID: 1, callChainID: 1, ...item })),
+    }),
+  })).instants.dett;
+  const [at2, at4] = [t0Ns + 2_000_000_000n, t0Ns + 4_000_000_000n];
+  // +3.0000000001 s lies between the ends, so neither end is in doubt.
+  assert.deepEqual(await instants([stamp(2_000_000_000n), stamp(3_000_000_000n, '1'), stamp(4_000_000_000n)]), { firstNs: at2, lastNs: at4 });
+  // An inexact stamp in an end's own microsecond may be that end, so that end alone is unknown.
+  assert.deepEqual(await instants([stamp(2_000_000_000n), stamp(2_000_000_000n, '1'), stamp(4_000_000_000n)]), { firstNs: null, lastNs: at4 });
+  assert.deepEqual(await instants([stamp(2_000_000_000n), stamp(4_000_000_000n), stamp(4_000_000_000n, '1')]), { firstNs: at2, lastNs: null });
+  assert.deepEqual(await instants([stamp(2_000_000_000n, '1')]), { firstNs: null, lastNs: null });
 });
 
 test('T-024.4: an export of exactly 1000 calls that starts after the tolerance warns that earlier calls were dropped', async () => {

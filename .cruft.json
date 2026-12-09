@@ -9,7 +9,7 @@
       "github_runs_on": "ubuntu-latest",
       "default_branches": "main,develop",
       "gitlab_stage": "test",
-      "script_dirs": "",
+      "script_dirs": "tools",
       "lf_paths": "*.py",
       "exempt_paths": "",
       "rsr_tag": "v0.15.0",

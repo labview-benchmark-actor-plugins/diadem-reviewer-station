@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { StubDriver } from '../src/agent-stub.mjs';
-import { RUN_FILE } from '../src/convert.mjs';
-import { placeholderPng } from '../src/synthetic-run.mjs';
+import { convertRun, RUN_FILE } from '../src/convert.mjs';
+import { placeholderPng, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { readTdms } from '../src/tdms-reader.mjs';
 import { agentFixture, treeDigest } from './helpers/agent-fixture.mjs';
 
@@ -43,8 +43,9 @@ function token(value) {
   return `D${high >>> 31 ? '-' : '+'}${mantissa >> 26n}_${mantissa & 0x3ffffffn}_${exponent}`;
 }
 
-function runScript(lines) {
+function runScript(lines, env = process.env) {
   const child = spawnSync('cscript.exe', ['//nologo', SCRIPT], {
+    env,
     input: `${lines.map((line) => line.join('\t')).join('\r\n')}\r\n`, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
   });
   assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
@@ -128,6 +129,41 @@ function traceOf(column, row) {
 }
 
 const near = (text, value, where) => assert.ok(Math.abs(Number.parseFloat(text) - value) < 0.0006, `${where}: ${text} is not ${value}`);
+
+test('T-029: text-only DETT stays visible in the review caption and report', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'drs-review-text-only-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const run = await writeSyntheticRun(parent, { dettText: { offsetMinutes: 60 } });
+  const stationRoot = join(parent, 'station');
+  const converted = await convertRun({ runDir: run.runDir, stationRoot, utcOffset: 60 });
+  const file = readTdms(await readFile(converted.tdmsPath));
+  const lines = [];
+  for (const [name, value] of Object.entries(file.properties)) {
+    if (typeof value === 'string' || typeof value === 'number') lines.push(['P', hex(name), token(value)]);
+  }
+  for (const group of ['Frames', 'DettEvents', 'VisaCalls', 'Markers', 'Resources', 'Gpu']) {
+    for (const [name, channel] of file.groups.get(group).channels) {
+      if (channel.type !== 'timestamp') lines.push(['C', group, name, ...channel.values.map(token)]);
+    }
+  }
+  lines.push(['G', 'DettEvents', 'source_format', token('text-only')],
+    ['REVIEW', hex(converted.tdmsPath)], ['X', 'set', token(0.1)], ['X', 'cursor']);
+  const before = await treeDigest(run.runDir);
+  const result = runScript(lines).at(-1);
+  assert.equal(result.status, 'ok', result.value);
+  const text = (await readPages(result.value.split('|')[0])).flatMap(pageLines).join('\n');
+  assert.doesNotMatch(text, /DETT not in this run/);
+  assert.match(text, /DETT events in this window:/);
+  assert.match(text, /Invented VI/);
+  assert.deepEqual(await treeDigest(run.runDir), before);
+  const driver = new StubDriver();
+  await driver.open({}, { runDir: run.runDir, stationRoot, stationRunDir: converted.stationRunDir });
+  // Dense text-only rows must count toward the same report limit in the stub.
+  driver.file.groups.get('DettEvents').channels.get('VI').values.fill('x\n'.repeat(80));
+  assert.throws(() => driver.checkPageLines(1, 1, 0.1, []), (error) => error.code === 'report-too-dense');
+});
 
 // What one page holds, against the stub's state at the page's instant and the page's own frame row.
 function checkPage(page, { title, number, count, frameRow, x, state, column, runDir, nanCurve, expectTrace, where }) {
@@ -457,6 +493,187 @@ test('T-023 E5, P7: a report never replaces a file, nor writes outside the stati
   assert.deepEqual(await readdir(join(otherRun, runName)), []);
   assert.deepEqual(await treeDigest(lbaRun), lbaBefore);
   assert.deepEqual(await treeDigest(run.runDir), before, 'the LBA run folder is never written');
+});
+
+// The 8.3 short form of an existing path, or the path itself when the volume keeps no short names.
+function shortPath(path) {
+  const child = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${path}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true });
+  return child.status === 0 && child.stdout.trim() ? child.stdout.trim() : path;
+}
+
+test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-REQ-014, long and short names and redirected inboxes (#108), and a folder that cannot be listed leaves it unverified (#109)', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'drs-review-report-inbox-')));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const file = readTdms(await readFile(join(args.stationRoot, basename(run.runDir), RUN_FILE)));
+  const runName = basename(run.runDir);
+  const lbaRun = join(parent, 'lba', runName);
+  await mkdir(lbaRun, { recursive: true });
+  const load = [];
+  for (const [name, value] of Object.entries(file.properties)) {
+    if (typeof value === 'string' || typeof value === 'number') load.push(['P', hex(name), token(name === 'lba_run_dir' ? lbaRun : value)]);
+  }
+  for (const group of ['Frames', 'DettEvents', 'VisaCalls', 'Markers']) {
+    for (const [name, channel] of file.groups.get(group).channels) {
+      if (channel.type !== 'timestamp') load.push(['C', group, name, ...channel.values.map(token)]);
+    }
+  }
+  // A station folder for the run under `root`, made, so every folder above the reports folder exists.
+  const stationRun = async (root) => {
+    await mkdir(join(root, runName), { recursive: true });
+    return join(root, runName, RUN_FILE);
+  };
+
+  const profile = join(parent, 'Users', 'operator');
+  await mkdir(join(profile, 'NITraces'), { recursive: true });
+  const beside = await stationRun(join(profile, 'Documents', 'drs-station'));
+  const inInbox = await stationRun(join(profile, 'NITraces', 'station'));
+  // Built at run time so that this file holds no run folder name with a UUID (DRS-REQ-016).
+  const tracesOnly = join(parent, 'elsewhere', ['run', '00000000-0000-4000-8000-0000000000e1'].join('-'));
+  await mkdir(join(tracesOnly, 'NITraces'), { recursive: true });
+  const inTracesOnly = await stationRun(join(tracesOnly, 'station'));
+  const shortTracesOnly = shortPath(tracesOnly);
+  const redirected = join(parent, 'Users', 'redirected');
+  await mkdir(join(redirected, 'trace-store'), { recursive: true });
+  await symlink(join(redirected, 'trace-store'), join(redirected, 'NITraces'), 'junction');
+  const inRedirected = await stationRun(join(redirected, 'trace-store', 'station'));
+  const account = join(parent, 'Users', 'account');
+  await mkdir(join(parent, 'D', 'trace-store'), { recursive: true });
+  await mkdir(account, { recursive: true });
+  await symlink(join(parent, 'D', 'trace-store'), join(account, 'NITraces'), 'junction');
+  const inAccountTarget = await stationRun(join(parent, 'D', 'trace-store', 'station'));
+  const chainedRoot = join(parent, 'Users', 'chained');
+  const chainedStationRun = join(chainedRoot, 'station', runName);
+  await mkdir(chainedStationRun, { recursive: true });
+  const chainedReports = join(chainedStationRun, 'reports');
+  const alias = join(chainedRoot, 'alias');
+  await symlink(chainedReports, alias, 'junction');
+  await symlink(alias, join(chainedRoot, 'NITraces'), 'junction');
+  const literalTarget = join(parent, '%USERNAME%', 'trace-store');
+  await mkdir(literalTarget, { recursive: true });
+  const literalAccount = join(parent, 'Users', 'literal-target');
+  await mkdir(literalAccount, { recursive: true });
+  await symlink(literalTarget, join(literalAccount, 'NITraces'), 'junction');
+  const inLiteralTarget = await stationRun(join(literalTarget, 'station'));
+  await mkdir(join(parent, 'expanded', 'trace-store'), { recursive: true });
+
+  const places = [
+    [beside, null],
+    [inInbox, `${join(profile, 'NITraces')}: it is a NITraces folder, a run's traces or the trace inbox`],
+    [inTracesOnly, `${tracesOnly}: it holds NITraces, so it is an LBA run folder`],
+    [inRedirected, 'the target of a NITraces inbox link'],
+    [inAccountTarget, 'the target of a NITraces inbox link'],
+  ];
+  if (shortTracesOnly !== tracesOnly) {
+    places.push([join(shortTracesOnly, 'station', runName, RUN_FILE), `${shortTracesOnly}: it holds NITraces, so it is an LBA run folder`]);
+  } else {
+    t.diagnostic('8.3 short names are disabled on this volume; the short-name case is not run');
+  }
+  const lines = [...load];
+  for (const [place] of places) lines.push(['REVIEW', hex(place)], ['X', 'cursor']);
+  const results = runScript(lines, { ...process.env, USERPROFILE: account });
+  for (const [i, [place, reason]] of places.entries()) {
+    if (reason === null) {
+      assert.equal(results[i].status, 'ok', `${place}: ${results[i].value}`);
+      assert.equal((await readdir(join(place, '..', 'reports'))).length, 1, 'the report is saved beside the inbox');
+    } else {
+      assert.equal(results[i].status, 'error', place);
+      assert.match(results[i].value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /, place);
+      assert.ok(results[i].value.includes(reason), `${reason}: ${results[i].value}`);
+      assert.deepEqual(await readdir(join(place, '..')), [], `${place}: no reports folder`);
+    }
+  }
+  assert.deepEqual(await readdir(join(profile, 'NITraces')), ['station']);
+  assert.deepEqual(await readdir(join(redirected, 'trace-store')), ['station']);
+
+  const chainedResult = runScript([...load, ['REVIEW', hex(join(chainedStationRun, RUN_FILE))], ['X', 'cursor']],
+    { ...process.env, USERPROFILE: account })[0];
+  assert.equal(chainedResult.status, 'error');
+  assert.match(chainedResult.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
+  assert.ok(chainedResult.value.includes('the target of a NITraces inbox link'), chainedResult.value);
+  assert.deepEqual(await readdir(chainedStationRun), [], 'a dangling inbox-link chain is refused before reports is created');
+
+  const nodeBin = join(parent, 'node-bin');
+  const nodeCalls = join(parent, 'node-calls.txt');
+  await mkdir(nodeBin);
+  await writeFile(join(nodeBin, 'node.cmd'),
+    `@echo off\r\n>>"${nodeCalls}" echo call\r\n"${process.execPath}" %*\r\nexit /b %errorlevel%\r\n`);
+  const counted = runScript([...load, ['REVIEW', hex(inAccountTarget)], ['X', 'cursor']],
+    { ...process.env, PATH: `${nodeBin}${delimiter}${process.env.PATH}`, USERPROFILE: account });
+  assert.equal(counted[0].status, 'error');
+  assert.equal((await readFile(nodeCalls, 'utf8')).trim().split(/\r?\n/).length, 1,
+    'one Node process checks all report-path boundaries per validation');
+
+  const literalResult = runScript([...load, ['REVIEW', hex(inLiteralTarget)], ['X', 'cursor']],
+    { ...process.env, USERPROFILE: literalAccount, USERNAME: 'expanded' })[0];
+  assert.equal(literalResult.status, 'error');
+  assert.match(literalResult.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
+  assert.deepEqual(await readdir(join(literalTarget, 'station', runName)), [],
+    'a %USERNAME% path is passed literally to the inbox-link check; no report folder is created');
+
+  // A folder on the path that DRS cannot list leaves the path unverified, which is not the same as LBA-owned (#109).
+  const locked = join(parent, 'locked');
+  const inLocked = await stationRun(join(locked, 'station'));
+  const user = spawnSync('whoami', { encoding: 'utf8' }).stdout.trim();
+  const acl = (...args) => assert.equal(spawnSync('icacls', [locked, ...args], { encoding: 'utf8' }).status, 0, `icacls ${args.join(' ')}`);
+  acl('/deny', `${user}:(RD)`);
+  let lockedResult;
+  try {
+    lockedResult = runScript([...load, ['REVIEW', hex(inLocked)], ['X', 'cursor']], { ...process.env, USERPROFILE: account })[0];
+  } finally {
+    acl('/remove:d', user);
+  }
+  assert.equal(lockedResult.status, 'error');
+  assert.match(lockedResult.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
+  assert.ok(lockedResult.value.includes('DRS could not list, look inside or resolve a folder on that path to verify that it is not '
+    + 'LBA-owned; choose a station root whose folders DRS can list and open (DRS-REQ-014)'), lockedResult.value);
+  assert.ok(!lockedResult.value.includes('LBA-owned folder or the target'), lockedResult.value);
+  assert.deepEqual(await readdir(join(locked, 'station', runName)), [], 'an unverified path gets no reports folder');
+});
+
+test('T-023 E5, P7: a dangling NITraces link that leads to the report PDF is refused before any page is exported, and nothing is written there (#109)', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'drs-review-report-file-')));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const file = readTdms(await readFile(join(args.stationRoot, basename(run.runDir), RUN_FILE)));
+  const runName = basename(run.runDir);
+  const lbaRun = join(parent, 'lba', runName);
+  await mkdir(lbaRun, { recursive: true });
+  const load = [];
+  for (const [name, value] of Object.entries(file.properties)) {
+    if (typeof value === 'string' || typeof value === 'number') load.push(['P', hex(name), token(name === 'lba_run_dir' ? lbaRun : value)]);
+  }
+  for (const group of ['Frames', 'DettEvents', 'VisaCalls', 'Markers']) {
+    for (const [name, channel] of file.groups.get(group).channels) {
+      if (channel.type !== 'timestamp') load.push(['C', group, name, ...channel.values.map(token)]);
+    }
+  }
+  const pdf = 'cursor-at-+0.300000s.pdf';
+  const stationRun = async (profile) => {
+    await mkdir(join(profile, 'Documents', 'station', runName), { recursive: true });
+    return join(profile, 'Documents', 'station', runName);
+  };
+  // The inbox link leads to the report's file, not to its folder, and its target does not exist yet.
+  const profile = join(parent, 'Users', 'operator');
+  const linked = await stationRun(profile);
+  await symlink(join(linked, 'reports', pdf), join(profile, 'NITraces'), 'junction');
+  const plain = await stationRun(join(parent, 'Users', 'plain'));
+  const account = join(parent, 'Users', 'account');
+  await mkdir(account, { recursive: true });
+  const lines = [...load];
+  for (const place of [linked, plain]) lines.push(['REVIEW', hex(join(place, RUN_FILE))], ['X', 'set', token(0.3)], ['X', 'cursor']);
+  // Each X line gives a result: the set, then the report.
+  const [, refused, , control] = runScript(lines, { ...process.env, USERPROFILE: account });
+  assert.equal(refused.status, 'error', refused.value);
+  assert.match(refused.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
+  assert.ok(refused.value.includes('the target of a NITraces inbox link'), refused.value);
+  assert.deepEqual(await readdir(join(linked, 'reports')), [], 'no PDF and no partial file at or beside the inbox target');
+  assert.equal(control.status, 'ok', control.value);
+  assert.deepEqual(await readdir(join(plain, 'reports')), [pdf], 'without the link, the same report is saved');
 });
 
 test('P7: a clip has at most 200 pages, and one of more is refused before any page is made', {

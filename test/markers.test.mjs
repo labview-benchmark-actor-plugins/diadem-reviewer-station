@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { open, rename, writeFile as writeFileAsync } from 'node:fs/promises';
+import fsPromises, { open, rename, writeFile as writeFileAsync } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -21,6 +22,7 @@ import {
   UNREADABLE_LABEL,
 } from '../src/convert.mjs';
 import { syntheticDettTrace, writeSyntheticRun } from '../src/synthetic-run.mjs';
+import { eachCase, withDeletePending } from './helpers/delete-pending.mjs';
 import { readTdms, tdmsTimeToUnixNs } from './helpers/tdms-read.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -473,6 +475,47 @@ test('T-014.1: a station run folder swapped for a link into the run during the s
   assert.deepEqual(listing(run.runDir), before);
 });
 
+test('T-014.1: a station run folder swapped for a link into the run while the sidecar rename waits to retry is refused before the retry (#109)', async (t) => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  mkdirSync(stationRunDir, { recursive: true });
+  const before = listing(run.runDir);
+  let linked = null;
+  const renames = [];
+  // The first rename is refused as Windows refuses one onto a file another rename is replacing (EBUSY), and the folder
+  // is swapped while the writer waits to retry: only a check right before the retry can refuse it.
+  const fs = {
+    open,
+    async rename(from, to) {
+      renames.push(to);
+      if (renames.length > 1) return rename(from, to);
+      linked = swapIntoRun(stationRunDir, run.runDir);
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, rename '${from}' -> '${to}'`), { code: 'EBUSY', syscall: 'rename' });
+    },
+  };
+  const outcome = addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'retried', createdAt: CREATED_AT, fs });
+  if (!(await outcome.then(() => linked, () => linked))) {
+    t.skip('junctions cannot be made here');
+    return;
+  }
+  await assertRootInRun(outcome);
+  assert.equal(renames.length, 1, 'the rename is not retried through the link');
+  assert.deepEqual(listing(run.runDir), before);
+
+  // Control: refused once with EBUSY and nothing swapped, the retry saves the marker.
+  const control = await runWithUserEvents();
+  let refusedOnce = false;
+  const retrying = {
+    open,
+    async rename(from, to) {
+      if (refusedOnce) return rename(from, to);
+      refusedOnce = true;
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY', syscall: 'rename' });
+    },
+  };
+  await addStationMarker({ runDir: control.run.runDir, stationRoot: control.station, instantMs: 1, label: 'retried', createdAt: CREATED_AT, fs: retrying });
+  assert.deepEqual((await readStationMarkers(control.stationRunDir)).map((marker) => marker.label), ['retried']);
+});
+
 test('T-014.1: a station run folder swapped for a link into the run just before the staging open is refused, and no staging file is left in the run', async (t) => {
   const { run, station, stationRunDir } = await runWithUserEvents();
   mkdirSync(stationRunDir, { recursive: true });
@@ -532,6 +575,394 @@ test('T-010.3: writers in separate node processes take the lock in turn: every m
   assert.ok(written.length > 0);
   assert.deepEqual([...kept].sort(), [...written].sort(), 'every marker written survives, once');
   assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], 'no lock or staging file is left');
+});
+
+/** Runs `body` while each fs/promises call named in `spies` (as the converter imports it) first calls its spy with the path, which may throw. */
+async function withFsSpies(spies, body) {
+  const originals = Object.fromEntries(Object.keys(spies).map((name) => [name, fsPromises[name]]));
+  for (const [name, spy] of Object.entries(spies)) {
+    fsPromises[name] = async (path, ...rest) => {
+      spy(String(path));
+      return originals[name](path, ...rest);
+    };
+  }
+  syncBuiltinESMExports();
+  try {
+    return await body();
+  } finally {
+    Object.assign(fsPromises, originals);
+    syncBuiltinESMExports();
+  }
+}
+
+const denied = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code, path });
+
+/** addStationMarker with `fs.open` reporting each path opened to `onOpen`, under an lstat spy; resolves to its outcome. */
+async function markerUnderLstat({ run, station }, lstatSpy, onOpen, lockTimeoutMs = 2000, spies = {}) {
+  const fs = {
+    async open(path, flags) {
+      onOpen(String(path));
+      return open(path, flags);
+    },
+    rename,
+  };
+  return withFsSpies({ ...spies, lstat: lstatSpy }, () => addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'new', createdAt: CREATED_AT, lockTimeoutMs, fs }))
+    .then(() => null, (error) => error);
+}
+
+test('T-010.3: EPERM on the lock path alone, as when another writer\'s lock is created or removed, is waited out, and the lock is made only after a clean check (#109)', async () => {
+  const setup = await runWithUserEvents();
+  const { run, station, stationRunDir } = setup;
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'kept', createdAt: CREATED_AT });
+  const lockPath = join(stationRunDir, `${STATION_MARKERS_FILE}.lock`);
+  let refusals = 0;
+  let lastDenied = false;
+  const opened = [];
+  const openedWhileDenied = [];
+  const outcome = await markerUnderLstat(setup, (path) => {
+    if (path !== lockPath) return;
+    lastDenied = refusals < 3;
+    if (lastDenied) {
+      refusals += 1;
+      throw denied('EPERM', path);
+    }
+  }, (path) => {
+    if (path === lockPath && lastDenied) openedWhileDenied.push(path);
+    opened.push(path);
+  });
+  assert.equal(outcome, null, `the writer proceeds once the lock path can be inspected, got ${outcome}`);
+  assert.equal(refusals, 3, 'the lock path was denied three times, so it was checked again after each');
+  assert.deepEqual(openedWhileDenied, [], 'the lock is never opened while its path could not be inspected');
+  assert.ok(opened.includes(lockPath), 'the lock was taken');
+  assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label), ['kept', 'new']);
+  assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], 'no lock or staging file is left');
+});
+
+test('T-010.3: EPERM on the lock path that never clears is refused busy at the deadline, naming the lock; no lock or sidecar is made (#109)', async () => {
+  const setup = await runWithUserEvents();
+  const { stationRunDir } = setup;
+  const lockPath = join(stationRunDir, `${STATION_MARKERS_FILE}.lock`);
+  let refusals = 0;
+  const opened = [];
+  const outcome = await markerUnderLstat(setup, (path) => {
+    if (path !== lockPath) return;
+    refusals += 1;
+    throw denied('EPERM', path);
+  }, (path) => opened.push(path), 300);
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'busy', `expected busy, got ${outcome}`);
+  assert.ok(outcome.message.includes(lockPath) && /could not inspect .*\(EPERM\).*another writer may be holding or releasing it/.test(outcome.message), outcome.message);
+  assert.ok(!/by hand/.test(outcome.message), 'no stale-lock hint while no holder was read');
+  assert.ok(refusals >= 2, `the lock path was checked again while waiting (${refusals})`);
+  assert.deepEqual(opened, [], 'nothing is opened, the lock included, while its path cannot be inspected');
+  assert.deepEqual(existsSync(stationRunDir) ? readdirSync(stationRunDir) : [], [], 'no lock or sidecar is made');
+});
+
+test('T-010.3: EPERM on the sidecar or the station run folder, EACCES on the lock path, and EPERM on a lock already held are refused root-in-run (#109)', async () => {
+  const setup = await runWithUserEvents();
+  const { run, station, stationRunDir } = setup;
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'kept', createdAt: CREATED_AT });
+  const sidecarPath = join(stationRunDir, STATION_MARKERS_FILE);
+  const lockPath = `${sidecarPath}.lock`;
+  const before = readFileSync(sidecarPath);
+  for (const [label, at, code] of [['the sidecar', sidecarPath, 'EPERM'], ['the station run folder', stationRunDir, 'EPERM'], ['the lock path', lockPath, 'EACCES']]) {
+    const opened = [];
+    const outcome = await markerUnderLstat(setup, (path) => {
+      if (path === at) throw denied(code, path);
+    }, (path) => opened.push(path));
+    assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', `${code} on ${label}: expected root-in-run, got ${outcome}`);
+    assert.ok(!opened.includes(lockPath), `${code} on ${label}: the lock is not taken`);
+    assert.deepEqual(readFileSync(sidecarPath), before, `${code} on ${label}: the sidecar stays`);
+    assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], `${code} on ${label}: no lock or staging file is made`);
+  }
+  const opened = [];
+  const outcome = await markerUnderLstat(setup, (path) => {
+    if (path === lockPath && opened.includes(lockPath)) throw denied('EPERM', path);
+  }, (path) => opened.push(path));
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', `EPERM on a lock already held: expected root-in-run, got ${outcome}`);
+  assert.deepEqual(readFileSync(sidecarPath), before, 'EPERM on a lock already held: the sidecar stays');
+  assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], 'EPERM on a lock already held: our lock is released');
+});
+
+test('T-010.3: EPERM on the lock path with another uncertainty in the same check, reported after it or before it, is refused root-in-run at once, without a wait (#109)', async () => {
+  const setup = await runWithUserEvents();
+  const { run, station, stationRunDir } = setup;
+  await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'kept', createdAt: CREATED_AT });
+  const sidecarPath = join(stationRunDir, STATION_MARKERS_FILE);
+  const lockPath = `${sidecarPath}.lock`;
+  const inside = join(lockPath, 'capture.json');
+  const before = readFileSync(sidecarPath);
+  const cases = [
+    // The lock's EPERM is the first error of the check; an EIO looking inside the lock comes after it.
+    ['EPERM first, then EIO', { lstat: { [lockPath]: 'EPERM', [inside]: 'EIO' } }],
+    // An EIO on the lock path comes first; the lock's EPERM, on listing it, after it.
+    ['EIO first, then EPERM', { lstat: { [lockPath]: 'EIO' }, readdir: { [lockPath]: 'EPERM' } }],
+  ];
+  for (const [label, rules] of cases) {
+    const calls = [];
+    const failed = [];
+    const spy = (op) => (path) => {
+      if (path === lockPath) calls.push(op);
+      const code = rules[op]?.[path];
+      if (code === undefined) return;
+      failed.push(`${op} ${code}`);
+      throw denied(code, path);
+    };
+    const opened = [];
+    const outcome = await markerUnderLstat(setup, spy('lstat'), (path) => opened.push(path), 2000, { readdir: spy('readdir') });
+    assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', `${label}: expected root-in-run, got ${outcome}`);
+    assert.deepEqual(failed, label.startsWith('EPERM') ? ['lstat EPERM', 'lstat EIO'] : ['lstat EIO', 'readdir EPERM'], `${label}: both errors came in one check, in that order`);
+    assert.equal(calls.filter((op) => op === 'lstat').length, 1, `${label}: one check, so no wait and no second check`);
+    assert.ok(/EIO/.test(outcome.message), `${label}: the refusal names the other uncertainty: ${outcome.message}`);
+    assert.deepEqual(opened, [], `${label}: nothing is opened`);
+    assert.deepEqual(readFileSync(sidecarPath), before, `${label}: the sidecar stays`);
+    assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], `${label}: no lock or staging file is made`);
+  }
+});
+
+/**
+ * addStationMarker of 'new', on the run of `setup` that holds 'kept', while the real path of the lock path is
+ * delete-pending for its first `lockPendingFor` checks (withDeletePending: a file is there, deleted while realpath holds
+ * it open), and of each other path that `pending(path, held)` accepts; `held` is whether this writer holds the lock.
+ * Each check makes one lstat of the lock path, as its decision observes each path once. `extra(call, path, lockPending)`
+ * runs first for each call and may throw. `fs.open` records each path opened, and each opened while the lock was
+ * delete-pending at the last check.
+ */
+async function markerWhileDeletePending({ run, station, stationRunDir }, { lockPendingFor = Infinity, pending = () => false, extra = () => {}, lockTimeoutMs = 2000 } = {}) {
+  const sidecarPath = join(stationRunDir, STATION_MARKERS_FILE);
+  const lockPath = `${sidecarPath}.lock`;
+  const state = { lockChecks: 0, opened: [], openedWhilePending: [], renamed: [] };
+  let lockPending = false;
+  const held = () => state.opened.includes(lockPath);
+  const fs = {
+    async open(path, flags) {
+      state.opened.push(String(path));
+      if (lockPending) state.openedWhilePending.push(String(path));
+      return open(path, flags);
+    },
+    async rename(from, to) {
+      state.renamed.push(String(to));
+      return rename(from, to);
+    },
+  };
+  const { outcome, inspected } = await withDeletePending({
+    spy: (call, path) => {
+      if (call === 'lstat' && path === lockPath && !held()) {
+        state.lockChecks += 1;
+        lockPending = state.lockChecks <= lockPendingFor;
+      }
+      extra(call, path, lockPending);
+    },
+    lstatAs: (path) => (path === lockPath && lockPending && !held() ? sidecarPath : undefined),
+    pending: (path) => (path === lockPath && lockPending && !held()) || pending(path, held()),
+  }, () => addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'new', createdAt: CREATED_AT, lockTimeoutMs, fs }));
+  return { ...state, outcome: outcome instanceof Error ? outcome : null, inspected, lockPath, sidecarPath };
+}
+
+/** runWithUserEvents with the station marker 'kept' added, and the sidecar's bytes. */
+async function keptMarker() {
+  const setup = await runWithUserEvents();
+  await addStationMarker({ runDir: setup.run.runDir, stationRoot: setup.station, instantMs: 1, label: 'kept', createdAt: CREATED_AT });
+  return { ...setup, before: readFileSync(join(setup.stationRunDir, STATION_MARKERS_FILE)) };
+}
+
+test('T-010.3 (a): a lock path whose real path Windows gives in $Extend\\$Deleted (DELETE-PENDING), as for another writer\'s lock deleted while open, is waited out with nothing opened, and the lock is made only after a clean check (#109)', async () => {
+  const setup = await keptMarker();
+  const r = await markerWhileDeletePending(setup, { lockPendingFor: 3 });
+  assert.equal(r.outcome, null, `the writer proceeds once the lock is gone, got ${r.outcome}`);
+  assert.equal(r.lockChecks, 4, 'three checks saw the lock delete-pending; the lock was taken after the fourth, clean one');
+  assert.deepEqual(r.openedWhilePending, [], 'nothing is opened, created or written while the lock is delete-pending');
+  assert.equal(r.opened[0], r.lockPath, 'the lock is the first file opened');
+  assert.deepEqual(r.inspected, [], 'nothing under $Extend is inspected');
+  assert.deepEqual((await readStationMarkers(setup.stationRunDir)).map((m) => m.label), ['kept', 'new']);
+  assert.deepEqual(readdirSync(setup.stationRunDir), [STATION_MARKERS_FILE], 'no lock or staging file is left');
+});
+
+test('T-010.3 (b): a lock path that stays delete-pending is refused busy at the deadline, naming the lock; nothing is created, opened or removed, and the sidecar stays (#109)', async () => {
+  const setup = await keptMarker();
+  const r = await markerWhileDeletePending(setup, { lockTimeoutMs: 300 });
+  assert.ok(r.outcome instanceof ConvertRefusal && r.outcome.code === 'busy', `expected busy, got ${r.outcome}`);
+  assert.ok(r.outcome.message.includes(r.lockPath) && /could not inspect .*\(DELETE-PENDING\).*another writer may be holding or releasing it/.test(r.outcome.message), r.outcome.message);
+  assert.ok(!/by hand/.test(r.outcome.message), 'no stale-lock hint while no holder was read');
+  assert.ok(r.lockChecks >= 4, `the lock path was checked again while waiting (${r.lockChecks})`);
+  assert.deepEqual(r.opened, [], 'nothing is opened, the lock included');
+  assert.deepEqual(r.inspected, [], 'nothing under $Extend is inspected');
+  assert.deepEqual(readFileSync(r.sidecarPath), setup.before, 'the sidecar stays');
+  assert.deepEqual(readdirSync(setup.stationRunDir), [STATION_MARKERS_FILE], 'no lock or staging file is made, and nothing is removed');
+});
+
+test('T-010.3 (c): DELETE-PENDING and EPERM on the lock path in the same check are both lock-only: the writer waits, and takes the lock after a clean check (#109)', async () => {
+  const setup = await keptMarker();
+  let both = 0;
+  const r = await markerWhileDeletePending(setup, {
+    lockPendingFor: 3,
+    extra: (call, path, lockPending) => {
+      if (call !== 'readdir' || !lockPending || path !== join(setup.stationRunDir, `${STATION_MARKERS_FILE}.lock`)) return;
+      both += 1;
+      throw denied('EPERM', path);
+    },
+  });
+  assert.equal(r.outcome, null, `the writer proceeds once the lock is gone, got ${r.outcome}`);
+  assert.equal(both, 3, 'each delete-pending check also gave EPERM listing the lock');
+  assert.equal(r.lockChecks, 4, 'it waited, then took the lock after a clean check');
+  assert.deepEqual(r.openedWhilePending, [], 'nothing is opened while the lock is delete-pending');
+  assert.deepEqual((await readStationMarkers(setup.stationRunDir)).map((m) => m.label), ['kept', 'new']);
+});
+
+test('T-010.3 (d): DELETE-PENDING on the lock path with another uncertainty in the same check (EIO on an ancestor, EPERM on the sidecar) is refused root-in-run at once (#109)', async () => {
+  const setup = await keptMarker();
+  const sidecarPath = join(setup.stationRunDir, STATION_MARKERS_FILE);
+  const ancestorMarker = join(setup.stationRunDir, 'capture.json');
+  await eachCase([
+    // The ancestor fails only in checks that include the sidecar and the lock, so not in the check made before them.
+    ['EIO on an ancestor', 'EIO', (() => {
+      let lockCheck = false;
+      return (call, path) => {
+        if (call === 'lstat' && path === sidecarPath) lockCheck = true;
+        if (lockCheck && call === 'lstat' && path === ancestorMarker) throw denied('EIO', path);
+      };
+    })()],
+    ['EPERM on the sidecar', 'EPERM', (call, path) => {
+      if (call === 'lstat' && path === sidecarPath) throw denied('EPERM', path);
+    }],
+  ], async (label, code, fail) => {
+    const r = await markerWhileDeletePending(setup, { extra: fail });
+    assert.ok(r.outcome instanceof ConvertRefusal && r.outcome.code === 'root-in-run', `${label}: expected root-in-run, got ${r.outcome}`);
+    assert.ok(r.outcome.message.includes(code), `${label}: the refusal names it: ${r.outcome.message}`);
+    assert.equal(r.lockChecks, 1, `${label}: one check, so no wait`);
+    assert.deepEqual(r.opened, [], `${label}: nothing is opened`);
+    assert.deepEqual(r.inspected, [], `${label}: nothing under $Extend is inspected`);
+    assert.deepEqual(readFileSync(sidecarPath), setup.before, `${label}: the sidecar stays`);
+    assert.deepEqual(readdirSync(setup.stationRunDir), [STATION_MARKERS_FILE], `${label}: no lock or staging file is made`);
+  });
+});
+
+test('T-010.3 (e): DELETE-PENDING on the sidecar, its staging file or a lock this writer holds is unverified, refused root-in-run, and the sidecar stays (#109)', async () => {
+  const setup = await keptMarker();
+  const sidecarPath = join(setup.stationRunDir, STATION_MARKERS_FILE);
+  await eachCase([
+    ['the sidecar', (path) => path === sidecarPath],
+    ['its staging file', (path) => path.startsWith(`${sidecarPath}.`) && path.endsWith('.tmp')],
+    ['the lock once held', (path, held) => held && path === `${sidecarPath}.lock`],
+  ], async (label, pending) => {
+    const r = await markerWhileDeletePending(setup, { lockPendingFor: 0, pending });
+    assert.ok(r.outcome instanceof ConvertRefusal && r.outcome.code === 'root-in-run', `${label}: expected root-in-run, got ${r.outcome}`);
+    assert.ok(r.outcome.message.includes('DELETE-PENDING'), `${label}: ${r.outcome.message}`);
+    assert.deepEqual(r.renamed, [], `${label}: nothing is published`);
+    assert.deepEqual(r.inspected, [], `${label}: nothing under $Extend is inspected`);
+    assert.deepEqual(readFileSync(sidecarPath), setup.before, `${label}: the sidecar stays`);
+    assert.deepEqual(readdirSync(setup.stationRunDir), [STATION_MARKERS_FILE], `${label}: no lock or staging file is left`);
+  });
+});
+
+/** addStationMarker of 'new' while `spy(op, path)` runs first for each lstat and realpath, and may throw; its outcome and the paths opened. */
+async function markerUnderSpy({ run, station }, spy, lockTimeoutMs = 2000) {
+  const opened = [];
+  const fs = {
+    async open(path, flags) {
+      opened.push(String(path));
+      return open(path, flags);
+    },
+    rename,
+  };
+  const outcome = await withFsSpies({ lstat: (path) => spy('lstat', path), realpath: (path) => spy('realpath', path) },
+    () => addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'new', createdAt: CREATED_AT, lockTimeoutMs, fs }))
+    .then(() => null, (error) => error);
+  return { outcome, opened };
+}
+
+test('T-010.3: EBADF from realpath of the lock, and EPERM from lstat of <lock>\\resources.jsonl, while another writer\'s lock is removed, are waited out; the lock is made only after a clean check (#116)', async () => {
+  await eachCase([
+    ['EBADF from realpath of the lock', 'realpath', (lockPath) => lockPath, 'EBADF'],
+    ['EPERM from lstat of <lock>\\resources.jsonl', 'lstat', (lockPath) => join(lockPath, 'resources.jsonl'), 'EPERM'],
+  ], async (label, failOp, failAt, code) => {
+    const setup = await keptMarker();
+    const lockPath = join(setup.stationRunDir, `${STATION_MARKERS_FILE}.lock`);
+    const at = failAt(lockPath);
+    // Another writer's lock is there for the first three checks; each fails on its path, and the third removes it.
+    writeFileSync(lockPath, '{"pid":1}\n');
+    let failures = 0;
+    const { outcome, opened } = await markerUnderSpy(setup, (op, path) => {
+      if (op !== failOp || path !== at || failures >= 3) return;
+      failures += 1;
+      if (failures === 3) rmSync(lockPath);
+      throw denied(code, path);
+    });
+    assert.equal(outcome, null, `${label}: the writer proceeds once the lock path can be inspected, got ${outcome}`);
+    assert.equal(failures, 3, `${label}: the path failed three times, so it was checked again after each`);
+    assert.equal(opened[0], lockPath, `${label}: the lock is the first file opened, after a clean check`);
+    assert.deepEqual((await readStationMarkers(setup.stationRunDir)).map((m) => m.label), ['kept', 'new'], label);
+    assert.deepEqual(readdirSync(setup.stationRunDir), [STATION_MARKERS_FILE], `${label}: no lock or staging file is left`);
+  });
+});
+
+test('T-010.3: EPERM from lstat of <lock>\\resources.jsonl that never clears is refused busy at the deadline; nothing is opened, and the sidecar stays (#116)', async () => {
+  const setup = await keptMarker();
+  const lockPath = join(setup.stationRunDir, `${STATION_MARKERS_FILE}.lock`);
+  const beneath = join(lockPath, 'resources.jsonl');
+  let failures = 0;
+  const { outcome, opened } = await markerUnderSpy(setup, (op, path) => {
+    if (op !== 'lstat' || path !== beneath) return;
+    failures += 1;
+    throw denied('EPERM', path);
+  }, 300);
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'busy', `expected busy, got ${outcome}`);
+  assert.ok(outcome.message.includes(lockPath) && /could not inspect .*another writer may be holding or releasing it/.test(outcome.message), outcome.message);
+  assert.ok(failures >= 2, `the path was checked again while waiting (${failures})`);
+  assert.deepEqual(opened, [], 'nothing is opened, the lock included');
+  assert.deepEqual(readFileSync(join(setup.stationRunDir, STATION_MARKERS_FILE)), setup.before, 'the sidecar stays');
+  assert.deepEqual(readdirSync(setup.stationRunDir), [STATION_MARKERS_FILE], 'no lock or staging file is made');
+});
+
+test('T-010.3 control: EBADF from realpath and EPERM from lstat of a path that is not the lock or directly beneath it are refused root-in-run at once, as before (#116)', async () => {
+  const setup = await keptMarker();
+  const sidecarPath = join(setup.stationRunDir, STATION_MARKERS_FILE);
+  const lockPath = `${sidecarPath}.lock`;
+  await eachCase([
+    ['EBADF from realpath of the sidecar', 'realpath', sidecarPath, 'EBADF'],
+    ['EPERM from lstat of <sidecar>\\resources.jsonl', 'lstat', join(sidecarPath, 'resources.jsonl'), 'EPERM'],
+    ['EPERM from lstat of the station run folder\'s resources.jsonl', 'lstat', join(setup.stationRunDir, 'resources.jsonl'), 'EPERM'],
+  ], async (label, failOp, at, code) => {
+    let failures = 0;
+    let lockChecks = 0;
+    const { outcome, opened } = await markerUnderSpy(setup, (op, path) => {
+      if (op === 'lstat' && path === lockPath) lockChecks += 1;
+      if (op !== failOp || path !== at) return;
+      failures += 1;
+      throw denied(code, path);
+    });
+    assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', `${label}: expected root-in-run, got ${outcome}`);
+    assert.ok(outcome.message.includes(code), `${label}: the refusal names it: ${outcome.message}`);
+    assert.ok(failures >= 1, `${label}: the path was inspected`);
+    assert.ok(lockChecks <= 1, `${label}: no wait and no second check (${lockChecks})`);
+    assert.deepEqual(opened, [], `${label}: nothing is opened`);
+    assert.deepEqual(readFileSync(sidecarPath), setup.before, `${label}: the sidecar stays`);
+    assert.deepEqual(readdirSync(setup.stationRunDir), [STATION_MARKERS_FILE], `${label}: no lock or staging file is made`);
+  });
+});
+
+test('T-010.3: an open of the lock that gives EPERM until the deadline, with no lock to read, is refused busy naming both causes: a lock being released, or a folder that denies writes (#116)', async () => {
+  const { run, station, stationRunDir, before } = await keptMarker();
+  const lockPath = join(stationRunDir, `${STATION_MARKERS_FILE}.lock`);
+  let attempts = 0;
+  const fs = {
+    async open(path, flags) {
+      if (String(path) === lockPath) {
+        attempts += 1;
+        throw Object.assign(new Error(`EPERM: operation not permitted, open '${path}'`), { code: 'EPERM', syscall: 'open', path });
+      }
+      return open(path, flags);
+    },
+    rename,
+  };
+  const outcome = await addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 2, label: 'new', createdAt: CREATED_AT, lockTimeoutMs: 300, fs })
+    .then(() => null, (error) => error);
+  assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'busy', `expected busy, got ${outcome}`);
+  assert.ok(outcome.message.includes(lockPath) && /EPERM/.test(outcome.message), outcome.message);
+  assert.ok(/another writer may be releasing it/.test(outcome.message) && /may deny writes/.test(outcome.message), `both causes are named: ${outcome.message}`);
+  assert.ok(!/by hand/.test(outcome.message), 'no stale-lock hint while no holder was read');
+  assert.ok(attempts >= 2, `the open was retried until the deadline (${attempts})`);
+  assert.deepEqual(readFileSync(join(stationRunDir, STATION_MARKERS_FILE)), before, 'the sidecar stays');
+  assert.deepEqual(readdirSync(stationRunDir), [STATION_MARKERS_FILE], 'no lock or staging file is made');
 });
 
 test('T-010.3: a lock whose body another writer replaced while this one wrote is left in place on release', async () => {

@@ -1,13 +1,15 @@
-// The text exports of a run's traces (ADR-0005, ADR-0014): DETT's `.txt` export, joined row by row to its `.det`,
-// and NI I/O Trace's XML and CSV exports. Their times are local times of day with no date and no offset:
+// The text exports of a run's traces (ADR-0005, ADR-0014): DETT's `.txt` export, joined row by row to a `.det` when
+// present, and NI I/O Trace's XML and CSV exports. Their times are local times of day with no date and no offset:
 //   - the DETT pair states the UTC offset (each row's local time of day against its event's UTC time in the .det);
-//   - otherwise the operator gives it with --utc-offset; the converting machine's time zone is never used;
+//   - otherwise LBA's capture metadata or an explicit --utc-offset supplies it; the converting machine's time zone
+//     is never used;
 //   - a time of day takes the date that puts it within 12 hours of T0 in local time; I/O Trace calls are first
 //     measured in the order recorded, and only the first is dated that way, the others following it.
 // Each export is read like a .det (src/bounded-read.mjs): stat first, then a read bounded by TEXT_EXPORT_MAX_MIB.
 
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { readBounded } from './bounded-read.mjs';
+import { readBounded, wholeBytes } from './bounded-read.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 
 /** The largest text export the converter reads. No requirement sizes it; it is the .det input limit (ADR-0003). */
@@ -35,13 +37,30 @@ const wrapHalfDay = (ns) => {
 const abs = (value) => (value < 0n ? -value : value);
 
 const TIME_OF_DAY = /^(\d{1,2}):([0-5]\d):([0-5]\d)(?:\.(\d{1,9}))?$/;
+// NI I/O Trace writes its XML times in the writer's regional format, so a comma may stand before the fraction (#106).
+const IO_TRACE_XML_TIME = /^(\d{1,2}):([0-5]\d):([0-5]\d)(?:([.,])(\d{1,9}))?$/;
+const THREAD_ID = /^\d{1,15}$/;
+
+const nsOfDay = (h, m, s, fraction = '') =>
+  Number(h) > 23 ? null : ((BigInt(h) * 60n + BigInt(m)) * 60n + BigInt(s)) * NS_PER_S + BigInt(fraction.padEnd(9, '0'));
 
 /** A time of day `h:mm:ss[.fffffffff]` as BigInt nanoseconds after midnight, or null when it is not one. */
 export function parseTimeOfDay(text) {
   const m = typeof text === 'string' ? TIME_OF_DAY.exec(text) : null;
-  if (m === null || Number(m[1]) > 23) return null;
-  return ((BigInt(m[1]) * 60n + BigInt(m[2])) * 60n + BigInt(m[3])) * NS_PER_S + BigInt((m[4] ?? '').padEnd(9, '0'));
+  return m === null ? null : nsOfDay(m[1], m[2], m[3], m[4]);
 }
+
+/**
+ * An NI I/O Trace XML time `h:mm:ss[.fffffffff]` or `h:mm:ss[,fffffffff]` as { ns, separator }, the separator being
+ * '.', ',' or null for whole seconds; null when it is not one. DETT text and CSV times stay period-only (ADR-0014).
+ */
+function parseIoTraceXmlTime(text) {
+  const m = typeof text === 'string' ? IO_TRACE_XML_TIME.exec(text) : null;
+  const ns = m === null ? null : nsOfDay(m[1], m[2], m[3], m[5]);
+  return ns === null ? null : { ns, separator: m[4] ?? null };
+}
+
+const separatorName = (separator) => (separator === ',' ? 'a comma' : 'a period');
 
 function formatTimeOfDay(ns) {
   const day = mod(ns, DAY_NS);
@@ -86,9 +105,11 @@ const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 /**
  * Read a text export of at most `maxBytes` (stat first, then a bounded read) and decode it: UTF-8 with or without a
  * BOM, or Windows-1252 when `windows1252` allows it and the bytes are not UTF-8. A file over the limit is refused
- * with `limit-input`, naming it. `fs` replaces node:fs/promises' stat and open in tests.
+ * with `limit-input`, naming it; a `maxBytes` that is not a nonnegative whole number of bytes is refused with a
+ * RangeError before the file is stat'ed. `fs` replaces node:fs/promises' stat and open in tests.
  */
 export async function readTextExport(path, { windows1252 = false, maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 1024, fs } = {}) {
+  wholeBytes(maxBytes, 'maxBytes');
   const bytes = await readBounded(path, maxBytes, {
     fs,
     tooLarge: (detail) => new ConvertRefusal('limit-input', `${path}: the text export is ${detail}; the converter reads text exports of at most ${maxBytes} bytes`),
@@ -108,15 +129,26 @@ const ROW_NUMBER = /^\d{1,15}$/;
 const CPU_ID = /^\d{1,9}$/;
 
 /**
+ * `maxRows` when it is a row limit, a nonnegative safe integer, or Infinity when it is undefined (no limit); anything
+ * else is refused with a RangeError.
+ */
+function rowLimit(maxRows) {
+  if (maxRows === undefined) return Number.POSITIVE_INFINITY;
+  if (!(Number.isSafeInteger(maxRows) && maxRows >= 0)) throw new RangeError('maxRows must be a nonnegative whole number of rows');
+  return maxRows;
+}
+
+/**
  * Parse a DETT text export with the default columns, tab-separated and with no header (ADR-0014): number, time of
  * day, VI, event, thread ID, CPU ID and details. A time that is not an absolute time of day is refused (ADR-0005).
  * The text is scanned line by line, without splitting it. Parsing stops at the first row that does not parse, which
  * is returned as `pending` ({ index, refusal }) rather than thrown, so that joinDettText refuses the first bad row
  * whether it is bad to parse or to pair (DRS-REQ-009); it also stops after `maxRows` rows (joinDettText needs one more
- * than the .det's events). The rest is only counted:
+ * than the .det's events; omitted, no limit). The rest is only counted:
  * rowCount is every row of the export.
  */
-export function parseDettText(text, file, { maxRows = Number.POSITIVE_INFINITY } = {}) {
+export function parseDettText(text, file, { maxRows: rowsGiven } = {}) {
+  const maxRows = rowLimit(rowsGiven);
   const rows = [];
   let pending = null;
   let rowCount = 0;
@@ -150,16 +182,27 @@ function parseDettRow(line, where) {
   }
   fields.push(line.slice(from));
   if (fields.length < 7) refuse('bad-export', `${where} has ${fields.length} tab-separated fields; DETT's text export with the default columns has 7 (ADR-0014)`);
-  const [number, time, vi, event, , cpuId, details] = fields;
+  const [number, time, vi, event, threadId, cpuId, details] = fields;
   if (!ROW_NUMBER.test(number)) refuse('bad-export', `${where} has the number ${quotedField(number)}, not a row number`);
   const timeOfDayNs = parseTimeOfDay(time);
   if (timeOfDayNs === null) {
     refuse('relative-time', `${where} has the time ${quotedField(time)}, not an absolute time of day hh:mm:ss.fffffff; export the trace again with DETT's absolute time format (ADR-0005, ADR-0014)`);
   }
-  return { number: Number(number), time, timeOfDayNs, vi, event, cpuId: CPU_ID.test(cpuId) ? Number(cpuId) : null, details };
+  const parsedThreadId = THREAD_ID.test(threadId) ? Number(threadId) : null;
+  return {
+    number: Number(number), time, timeOfDayNs, vi, event,
+    threadID: Number.isSafeInteger(parsedThreadId) ? parsedThreadId : null,
+    cpuId: CPU_ID.test(cpuId) ? Number(cpuId) : null,
+    details,
+  };
 }
 
 const TIMESTAMP = /^(\d{1,29})(?:\.(\d{1,28}))?$/;
+
+/** A first row within 1 µs of midnight could be the zero origin of a relative DETT export. */
+export function dettFirstAtMidnight(rows) {
+  return rows.length > 0 && abs(wrapHalfDay(rows[0].timeOfDayNs)) <= JOIN_TOLERANCE_NS;
+}
 
 /** An event's UTC time of day in ns: from its exact TimeStamp text (seconds since 1904-01-01 UTC), else from epochUs. */
 function eventUtcTimeOfDay(event, detFile, k) {
@@ -245,7 +288,7 @@ export function joinDettText(trace, { rows, pending, rowCount }, { detFile, txtF
     return { ...e, vi: row.vi, event: row.event, details: row.details, ...(row.cpuId === null ? {} : { cpuId: row.cpuId }) };
   });
   // A relative export starts at 00:00:00, so a first row there could be one that the 1 µs check passes (ADR-0005).
-  const firstAtMidnight = n > 0 && abs(wrapHalfDay(rows[0].timeOfDayNs)) <= JOIN_TOLERANCE_NS;
+  const firstAtMidnight = dettFirstAtMidnight(rows);
   return { events: joined, offsetMinutes, firstAtMidnight };
 }
 
@@ -309,8 +352,12 @@ function parseStatusCode(text) {
  * its Char production, a literal `]]>` outside CDATA, a comment holding `--` or ending in `-`, and an XML declaration
  * that is not at the start of the file, does not match its grammar or names an encoding other than UTF-8; outside the
  * root element only S may stand, and no CDATA section. Line ends and attribute values are normalised as XML 1.0 does.
+ * Times have a period or, as a decimal-comma regional format writes them, a comma before their fraction; one export
+ * uses one of them. Each file is checked against its own first fractional time as it is read, and only then is its
+ * separator compared with the one `family` (one object shared by the files of a split set) carries from the set's
+ * earlier files, so a file that mixes them is its own bad export and a set whose files differ is refused (ADR-0014).
  */
-export function parseIoTraceXml(source, file) {
+export function parseIoTraceXml(source, file, { family = {} } = {}) {
   // End-of-line handling (XML 1.0 section 2.11): CRLF and a lone CR become LF, in CDATA too; &#13; stays a CR.
   const text = normaliseLineEnds(source);
   let i = 0;
@@ -320,6 +367,18 @@ export function parseIoTraceXml(source, file) {
     return line;
   };
   const fail = (message, position = i) => refuse('bad-export', `${file} line ${lineAt(position)}: ${message} (ADR-0014)`);
+  const mixedTime = ({ separator, time, k }) => `call ${k} has the time ${quotedField(time)} with ${separatorName(separator)} before its fraction, but`;
+  const earlierTime = ({ separator, time, k, line }) => `call ${k} at line ${line} has ${quotedField(time)} with ${separatorName(separator)}`;
+  let documentFirst;
+  const checkSeparator = ({ separator }, time, k, position) => {
+    if (separator === null) return;
+    if (documentFirst === undefined) {
+      documentFirst = { separator, file, k, time, line: lineAt(position) };
+      return;
+    }
+    if (documentFirst.separator === separator) return;
+    fail(`${mixedTime({ separator, time, k })} ${earlierTime(documentFirst)}; one NI I/O Trace XML export uses one decimal separator`, position);
+  };
   const notChar = XML_NOT_CHAR.exec(text);
   if (notChar !== null) fail(`a character U+${notChar[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} that XML 1.0 does not allow`, notChar.index);
   // Decode references into pieces joined in blocks (appending one piece at a time builds a long chain of strings, and
@@ -404,7 +463,7 @@ export function parseIoTraceXml(source, file) {
       if (top.parameterParts.length > 0) top.parameterBlocks.push(top.parameterParts.join(''));
       top.parameters = top.parameterBlocks.join('');
     }
-    if (name === 'call') calls.push(xmlCall(top, calls.length, fail));
+    if (name === 'call') calls.push(xmlCall(top, calls.length, fail, checkSeparator));
     else if (top.keepsText) {
       const input = stack[stack.length - 1];
       input.parameterParts.push(`${input.parameterCount === 0 ? '' : ', '}${top.text}`);
@@ -483,10 +542,17 @@ export function parseIoTraceXml(source, file) {
   }
   if (stack.length > 0) fail(`<${stack[stack.length - 1].name}> does not end`, stack[stack.length - 1].position);
   if (!rootSeen) fail('no <iotracelog> element');
+  const setFirst = family.firstSeparator;
+  if (documentFirst !== undefined) {
+    if (setFirst === undefined) family.firstSeparator = documentFirst;
+    else if (setFirst.separator !== documentFirst.separator) {
+      refuse('split-traces', `${file} line ${documentFirst.line}: ${mixedTime(documentFirst)} ${setFirst.file} ${earlierTime(setFirst)}; the files of one NI I/O Trace XML split set come from one writer and use one decimal separator (ADR-0014)`);
+    }
+  }
   return calls;
 }
 
-function xmlCall(element, k, fail) {
+function xmlCall(element, k, fail, checkSeparator) {
   const one = (name) => {
     const found = element.children.filter((c) => c.name === name);
     if (found.length !== 1) fail(`call ${k} has ${found.length} <${name}> elements; it needs one`, element.position);
@@ -495,9 +561,11 @@ function xmlCall(element, k, fail) {
   const status = one('status');
   const input = one('input');
   const output = one('output');
-  const start = parseTimeOfDay(input.attributes.time);
-  const end = parseTimeOfDay(output.attributes.time);
-  if (start === null || end === null) fail(`call ${k} has a time that is not a time of day hh:mm:ss.ffff`, element.position);
+  const start = parseIoTraceXmlTime(input.attributes.time);
+  const end = parseIoTraceXmlTime(output.attributes.time);
+  if (start === null || end === null) fail(`call ${k} has a time that is not a time of day hh:mm:ss.ffff or hh:mm:ss,ffff`, element.position);
+  checkSeparator(start, input.attributes.time, k, input.position);
+  checkSeparator(end, output.attributes.time, k, output.position);
   const { type, description, process, thread } = element.attributes;
   const processId = parseId(process);
   const threadId = parseId(thread);
@@ -505,11 +573,11 @@ function xmlCall(element, k, fail) {
   const statusCode = parseStatusCode(status.attributes.code);
   if (statusCode === null) fail(`call ${k} has the status code ${quotedField(status.attributes.code)}, not a 32-bit number`, element.position);
   return {
-    timeOfDayNs: start,
+    timeOfDayNs: start.ns,
     time: input.attributes.time,
-    endTimeOfDayNs: end,
+    endTimeOfDayNs: end.ns,
     endTime: output.attributes.time,
-    durationS: Number(mod(end - start, DAY_NS)) / 1e9,
+    durationS: Number(mod(end.ns - start.ns, DAY_NS)) / 1e9,
     statusCode,
     processId,
     threadId,
@@ -702,7 +770,8 @@ export function parseIoTraceCsv(text, file) {
  * than 12 hours later. Each end follows its start, wrapping midnight. Calls whose starts and ends span more than 12
  * hours are refused. Only then does the first start take the date that puts it within 12 hours of T0 in local time; the
  * others keep their distance from it. All become UTC with `offsetMinutes`.
- * Returns the calls with epochUs (BigInt Unix microseconds) in place of timeOfDayNs and the end.
+ * Returns the calls with epochUs (BigInt Unix microseconds, rounded down) and epochNs (the exact BigInt Unix ns) in
+ * place of timeOfDayNs and the end.
  */
 export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
   const offsetNs = BigInt(offsetMinutes) * NS_PER_MIN;
@@ -753,26 +822,84 @@ export function dateTimesOfDay(calls, { t0Ns, offsetMinutes, file }) {
   const shift = calls.length === 0 ? 0n : t0Local + wrapHalfDay(calls[0].timeOfDayNs - t0TimeOfDay) - unwrapped[0];
   return calls.map(({ timeOfDayNs, endTimeOfDayNs, endTime, ...call }, k) => {
     const utcNs = unwrapped[k] + shift - offsetNs;
-    return { ...call, epochUs: (utcNs - mod(utcNs, 1000n)) / 1000n };
+    return { ...call, epochUs: (utcNs - mod(utcNs, 1000n)) / 1000n, epochNs: utcNs };
   });
 }
 
-/**
- * The default NI I/O Trace source: the `.xml` export in `NITraces`, or its `.csv` export when there is no `.xml`
- * (ADR-0014). Its calls carry local times of day (timesOfDay: true) for the converter to date with the UTC offset.
- */
-export function ioTraceExportSource({ maxBytes } = {}) {
-  return async ({ nitracesDir, nitraceFiles }) => {
-    const xml = nitraceFiles.find((name) => /\.xml$/i.test(name));
-    const name = xml ?? nitraceFiles.find((n) => /\.csv$/i.test(n));
-    if (name === undefined) return null;
-    const text = await readTextExport(join(nitracesDir, name), { windows1252: xml === undefined, maxBytes });
-    const calls = xml === undefined ? parseIoTraceCsv(text, name) : parseIoTraceXml(text, name);
-    return { calls, file: name, format: xml === undefined ? 'csv' : 'xml', timesOfDay: true };
-  };
+function orderedIoTraceXmlFiles(nitracesDir, nitraceFiles) {
+  const xmlFiles = nitraceFiles.filter((name) => /\.xml$/i.test(name));
+  if (xmlFiles.length === 0) return [];
+  const parsed = xmlFiles.map((name) => {
+    const match = /^(.*?)(?:\.(\d{6}))?\.xml$/i.exec(name);
+    return { name, base: match?.[1] ?? name, part: match?.[2] === undefined ? null : Number(match[2]) };
+  });
+  if (parsed.length === 1 && parsed[0].part === null) return [parsed[0].name];
+  const bases = parsed.filter((file) => file.part === null);
+  if (bases.length !== 1) {
+    refuse('split-traces', `${nitracesDir} must hold one base NI I/O Trace XML file before numbered split parts (ADR-0014)`);
+  }
+  const base = bases[0].base.toLowerCase();
+  const parts = parsed.filter((file) => file.part !== null);
+  if (parts.length === 0 || parts.some((file) => file.base.toLowerCase() !== base || !Number.isSafeInteger(file.part) || file.part < 1)) {
+    refuse('split-traces', `${nitracesDir} holds NI I/O Trace XML files that do not belong to one numbered split set (ADR-0014)`);
+  }
+  parts.sort((a, b) => a.part - b.part);
+  for (let i = 0; i < parts.length; i += 1) {
+    if (parts[i].part !== i + 1) {
+      const expected = String(i + 1).padStart(6, '0');
+      refuse('split-traces', `${nitracesDir} is missing part ${expected} of the NI I/O Trace XML split set (ADR-0014)`);
+    }
+  }
+  return [bases[0].name, ...parts.map((file) => file.name)];
 }
 
-/** Read and parse the DETT text export `name` in `nitracesDir`. */
+/**
+ * The default NI I/O Trace source: one XML export or its base file followed by contiguous numbered XML parts, else
+ * the `.csv` export (ADR-0014). Parts are independent XML documents and calls remain in file and record order; the
+ * parts share one decimal separator before their times' fractions, as they come from one writer.
+ * The combined XML input is bounded by `maxBytes`; calls carry local times of day for the converter to date. The
+ * source declares that bound as `readLimits` ({ xml, csv }), so the converter's source digest reads no further
+ * (ADR-0023 decision 1); a `maxBytes` that is not a nonnegative whole number of bytes (a safe integer) is refused here.
+ */
+export function ioTraceExportSource({ maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 1024, fs } = {}) {
+  wholeBytes(maxBytes, 'maxBytes');
+  const source = async ({ nitracesDir, nitraceFiles }) => {
+    const xmlFiles = orderedIoTraceXmlFiles(nitracesDir, nitraceFiles);
+    if (xmlFiles.length > 0) {
+      let totalBytes = 0;
+      const sizes = [];
+      for (const name of xmlFiles) {
+        const info = await (fs?.stat ?? stat)(join(nitracesDir, name));
+        sizes.push(info.size);
+        totalBytes += info.size;
+        if (totalBytes > maxBytes) {
+          throw new ConvertRefusal('limit-input', `${xmlFiles.join(', ')}: the combined NI I/O Trace XML exports are ${totalBytes} bytes; the converter reads at most ${maxBytes} bytes`);
+        }
+      }
+      const calls = [];
+      const family = {};
+      for (let i = 0; i < xmlFiles.length; i += 1) {
+        const name = xmlFiles[i];
+        const text = await readTextExport(join(nitracesDir, name), { maxBytes: sizes[i], fs });
+        for (const call of parseIoTraceXml(text, name, { family })) calls.push(call);
+      }
+      return { calls, file: xmlFiles.join(', '), files: xmlFiles, format: 'xml', timesOfDay: true };
+    }
+    const name = nitraceFiles.find((candidate) => /\.csv$/i.test(candidate));
+    if (name === undefined) return null;
+    const text = await readTextExport(join(nitracesDir, name), { windows1252: true, maxBytes, fs });
+    return { calls: parseIoTraceCsv(text, name), file: name, format: 'csv', timesOfDay: true };
+  };
+  source.readLimits = Object.freeze({ xml: maxBytes, csv: maxBytes });
+  return source;
+}
+
+/**
+ * Read and parse the DETT text export `name` in `nitracesDir`: at most `maxBytes` (default the text-export limit) and
+ * `maxRows` rows (default all), each checked as readTextExport and parseDettText check them before the file is stat'ed.
+ */
 export async function readDettText(nitracesDir, name, { maxBytes, maxRows } = {}) {
+  if (maxBytes !== undefined) wholeBytes(maxBytes, 'maxBytes');
+  rowLimit(maxRows);
   return parseDettText(await readTextExport(join(nitracesDir, name), { windows1252: true, maxBytes }), name, { maxRows });
 }

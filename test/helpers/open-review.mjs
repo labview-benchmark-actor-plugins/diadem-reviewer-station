@@ -75,12 +75,12 @@ function environment(stub, { node = true, emptyDir } = {}) {
 }
 
 /** Runs the entry (or the station copy's `script`) with LBA's command line; resolves { status, stdout, stderr }. */
-export function runEntry(args, { stub, node = true, emptyDir, timeout = 120_000, script = entry } = {}) {
+export function runEntry(args, { stub, node = true, emptyDir, timeout = 120_000, script = entry, env = {} } = {}) {
   if (!stub) throw new Error('runEntry needs a stub folder; tests never reach DIAdem.');
   return new Promise((resolve, reject) => {
     const child = spawn(powershell, [
       '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script, ...args,
-    ], { env: environment(stub, { node, emptyDir }), windowsHide: true });
+    ], { env: { ...environment(stub, { node, emptyDir }), ...env }, windowsHide: true });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });

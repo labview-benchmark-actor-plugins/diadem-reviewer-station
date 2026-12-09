@@ -273,6 +273,7 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 For Each source In Array("review.vbs", "report.vbs")
   ExecuteGlobal fso.OpenTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\diadem\" & source), 1).ReadAll
 Next
+Call DrsReviewSetTools(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "..\tools"))
 
 Sub Note(entry)
   If Len(testLog) > 0 Then testLog = testLog & ";"
@@ -469,6 +470,9 @@ Sub Load(fields)
   Select Case fields(0)
     Case "P"
       Call Data.Root.Properties.Put(Unhex(fields(1)), Decode(fields(2)))
+    Case "G"
+      If Not Data.Root.ChannelGroups.Exists(fields(1)) Then Call Data.Root.ChannelGroups.Add(fields(1))
+      Call Data.Root.ChannelGroups(fields(1)).Properties.Put(fields(2), Decode(fields(3)))
     Case "C"
       If Not Data.Root.ChannelGroups.Exists(fields(1)) Then Call Data.Root.ChannelGroups.Add(fields(1))
       Set channel = Data.Root.ChannelGroups(fields(1)).Channels.Add(fields(2))
@@ -502,7 +506,7 @@ Do Until WScript.StdIn.AtEndOfStream
   If Len(line) > 0 Then
     fields = Split(line, vbTab)
     Select Case fields(0)
-      Case "P", "C", "U", "O"
+      Case "P", "G", "C", "U", "O"
         Call Load(fields)
       Case "REVIEW"
         Call OpenTestReview(fields)

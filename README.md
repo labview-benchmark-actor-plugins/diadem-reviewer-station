@@ -61,18 +61,29 @@ later, as CI runs.
     `diadem-reviewer-station/run@1`
     ([ADR-0002](docs/architecture/adr/ADR-0002-convert-inputs-to-station-tdms.md)) and prints the file, the rows
     per group, `absent_inputs` and the UTC offset as JSON. It only reads the run folder; it refuses a station root inside a
-    `captures\run-*` folder or inside any LBA run folder (one holding `capture.json`, `frames.jsonl`, `NITraces` or
-    another run marker, wherever it is) before it reads anything, and refuses an LBA schema string it does not know. The
+    `captures\run-*` folder or inside any LBA run folder (one holding `capture.json`, `frames.jsonl` or another capture
+    marker, wherever it is, or a `run-<uuid>` folder holding `NITraces`) or inside any `NITraces` folder, the trace
+    inbox included, before it reads anything. A `NITraces` entry that is a link or junction excludes its target too, in
+    any folder above the station root and, on Windows, `%USERPROFILE%\NITraces` wherever it leads. A profile holding
+    the inbox is not a run, so a station root under it is accepted. It also refuses an LBA schema string it does not know. The
     traces are in the run's `NITraces` folder
-    ([ADR-0014](docs/architecture/adr/ADR-0014-trace-recording-convention.md)), at most one file of each kind: the
-    DETT `.det` and its `.txt` export (absolute time of day, default columns), joined row by row, and the NI I/O
-    Trace `.nitrace` with its `.xml` export, or its `.csv` export when there is no `.xml`. A `.txt` without its
-    `.det` is refused.
+    ([ADR-0014](docs/architecture/adr/ADR-0014-trace-recording-convention.md)): at most one `.det`, `.txt`,
+    `.nitrace` and `.csv`, and one XML base plus contiguous six-digit parts (`trace.000001.xml`, ...).
+    DETT `.det` and `.txt` are joined row by row; a `.txt` alone is read in the default seven-column,
+    absolute-time format. A text-only first row within 1 µs of midnight is refused as possibly relative:
+    neither capture nor explicit UTC offsets prove an absolute time origin. Supply a matching `.det`/`.txt`
+    pair, or record/export again with an unambiguous absolute start time.
+    XML documents are parsed separately in numeric part order, keeping repeated boundary
+    calls; a missing base, gap or competing family is refused. CSV is fallback only with no XML set;
+    `.nitrace` is not parsed.
   - `--utc-offset <+hh:mm>`, from `-12:00` to `+14:00`, gives the run's UTC offset when `NITraces` has no DETT
-    `.det` and `.txt` pair, which otherwise gives it; the I/O Trace times of day need one
+    `.det` and `.txt` pair or capture-time offset metadata; local trace times of day need one
     ([ADR-0005](docs/architecture/adr/ADR-0005-utc-offset-and-dates-for-text-exports.md)). With a pair, it must
     agree with the pair's offset modulo 24 hours, and its value is stored; a pair offset in (+12:00, +14:00], a
-    whole day from one in (-12:00, -10:00], is refused as ambiguous without it. The converting
+    whole day from one in (-12:00, -10:00], is refused as ambiguous without an explicit or capture offset.
+    `capture.json` may supply integer minutes east of UTC in both `meta.utcOffsetMinutes` (start) and
+    `meta.stopUtcOffsetMinutes` (stop), or neither. An explicit offset must equal the capture offset;
+    differing start/stop offsets refuse local-time dating. The converting
     machine's time zone is never used. Write a negative offset as `--utc-offset=-05:00`.
   - `node bin/drs-convert.mjs --read-det <trace.det> [--dett-max-mib <n>] [--dett-max-records <n>]` decodes a `.det`
     and prints its counts, times and overflow state.
@@ -81,10 +92,34 @@ later, as CI runs.
   and `Time`, the same instant in UTC
   ([ADR-0004](docs/architecture/adr/ADR-0004-dett-reference-time-base.md)). The root property `absent_inputs` names,
   from `frames.jsonl`, `resources.jsonl`, `gpu.jsonl`, `dett-det`, `dett-txt` and `iotrace-export`, each input the
-  run did not have. The root properties `utc_offset_minutes` and `utc_offset_source` (`dett-pair`, `operator` or
-  `none`) say which UTC offset dated the text exports.
-- `src/text-exports.mjs`: the DETT `.txt` join, the UTC offset and dates of ADR-0005, and the NI I/O Trace XML and
-  CSV parsers; each export is read with the bounded read of `src/bounded-read.mjs`, at most 256 MiB.
+  run did not have. A text-only DETT run still lists `dett-det` as absent, but its events remain visible in the
+  review and report. `DettEvents` records `source_format=text-only` and `overflow_status=unknown`, omitting
+  binary-only overflow, start index and message count; numeric event types are unknown (`-1`), so Compare
+  needs a capture or station marker instead of a run-close event. The root properties `utc_offset_minutes` and
+  `utc_offset_source` (`dett-pair`, `capture`, `operator` or `none`) say which UTC offset dated the text exports.
+  `lba_run` is the run folder's name as its parent lists it, whatever case the given path uses. `source_digest`
+  fingerprints the converter's inputs (`capture.json`, `ring.json`, `frames.jsonl`, `resources.jsonl`, `gpu.json`,
+  `gpu.jsonl` and every regular file directly in `NITraces`; ADR-0023, decision 1), so findings drafts can refuse a
+  `run.tdms` whose run changed after conversion. The converter takes it before reading the inputs and again right
+  before it replaces `run.tdms`; a run whose inputs changed meanwhile is refused with `source-changed`, keeping the
+  previous `run.tdms` and leaving no staging file; a retried rename compares the inputs' stat only, so each input
+  is hashed at most twice. Reader options are checked before any input is read, at every exported entry that takes a
+  byte, record, row or MiB limit (each named option read once, by property access, into a private frozen copy), and
+  must be whole numbers: a per-kind byte cap may be 0, a verification budget or the uniform `maxBytes` may not, and
+  `--dett-max-records` must be written as digits with at most a fraction of zeros. A trace file over its reader's limit (the limit its source declares as
+  `readLimits`, or the default reader's for a programmatic source that declares none) is refused by its size without
+  being read for the digest; one that grows past it while the digest reads it is refused at once, before any reader
+  runs, and the NI I/O Trace XML exports are hashed no further than their shared limit together. A declared source
+  that does not refuse a file listed over its limit runs once and is refused before `run.tdms` is replaced. An input
+  that is not a regular file when checked (a named pipe) is never opened; on POSIX one put in its place after that
+  check is opened without waiting and refused, while on Windows, where Node.js has no non-blocking open, the station
+  relies on the opened handle's regular-file check. Each digest pass hashes at most 1024 MiB of the run's files, plus one probe byte
+  that shows a file grew, counting those the converter does not otherwise read (a CSV shadowed by an XML export,
+  notes in `NITraces`); a run over that budget is refused with `limit-digest`, never compared by part of its digest.
+  The budget bounds the source bytes a pass hashes, not process memory. A refused conversion never replaces
+  `run.tdms`; one refused at its last check, after writing its staging file, removes that file.
+- `src/text-exports.mjs`: DETT text reading and joining, the UTC offset and dates of ADR-0005, and NI I/O Trace
+  XML and CSV parsing; bounded reads limit each export, and the entire XML family, to 256 MiB.
 - Markers ([ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)): the `Markers`
   group holds, in time order (by integer nanoseconds; rows at one instant keep the order `capture.json`, DETT,
   station), each `capture.json` marker at `Time_s` = `instantMs` / 1000, each DETT User Defined event as kind
@@ -99,7 +134,17 @@ later, as CI runs.
   changing it, and refuses one that breaks these rules.
 - Station markers are written under an exclusive lock, `markers.station.json.lock` in the same folder, which holds
   the writer's pid, the time it was taken and a token. A writer that finds it waits about 2 s, then is refused with
-  `busy`. The lock is removed when the write ends, also on failure, but a writer that was killed leaves it behind,
+  `busy`. A lock path DRS cannot inspect (`EPERM` or `EBADF` on it, or on a path directly beneath it such as
+  `<lock>\resources.jsonl`, and nothing else, as while another writer makes or removes its lock, or a real path
+  Windows gives in `$Extend\$Deleted`, `DELETE-PENDING`, a lock being deleted) is waited for the same way, with
+  nothing opened, and refused `busy` at the deadline; any other error in that check is refused with `root-in-run` at
+  once (#109, #116). Creating the lock with `EPERM` until the deadline, with no lock to read, is refused `busy` too,
+  naming both causes it may have: another writer releasing its lock, or a folder that denies writes (#116). The
+  review's station marker step says another station step holds the lock only when it found the lock held; for a
+  lock it could not inspect or create, it shows the converter's message (#116). DRS never
+  takes a `$Extend\$Deleted` real path for absence: on any other path it is
+  unverified and refused. The lock is removed when the write ends, also on failure, but a
+  writer that was killed leaves it behind,
   and no writer ever removes another's lock. If the lock's body cannot be written or closed, the lock is removed only
   when it is provably the file this writer created: the same file identity as its handle and a non-empty start of
   its own body (which holds its token); otherwise, an empty lock included, it is left and must be cleared by hand.
@@ -128,12 +173,18 @@ later, as CI runs.
   `not-converted` or `failed`), the marker id and a message; only `ok` exits 0. `refused` and `failed` saved nothing;
   `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`: the message says so, and the change
   is kept for the run's next conversion, which merges the sidecar. `--result` is checked before any
-  edit, and again before the result is written, and the step writes nothing and exits with the reason on stderr and
+  edit, again before the result is written, and once more after it is staged, immediately before the rename, which
+  then publishes nothing and removes the staged file (71); the staged file and the writability probe beside
+  `--result` are checked as files too, each check as one decision. The rename is made only while the staged file is
+  still the one written: another file under its name, as in a folder replaced meanwhile, is neither published nor
+  removed (71) (#109). The step writes nothing and exits with the reason on stderr and
   as its exit code (`RESULT_EXIT`, which the review names, as DIAdem runs the step without a console) when it is
   missing (64), in the run folder (65), in any other LBA run (66: a `captures\run-*` folder, or a folder at or above it
   holding an LBA run file such as `capture.json`, found as for the station root) or in the station root (67), each as
   given or once links on its path are resolved, in a folder that does not exist (68), or is itself a link or a folder
-  (69). A `--result` that changed during the step gets no result (71), though the change may be saved. The codes are
+  (69); a path one of these checks cannot inspect (`EIO`, `ESTALE`, `DELETE-PENDING` and the like) is refused with that
+  check's code, never exit 1 (#109). A `--result` that changed during the step gets no result (71), though the change
+  may be saved. The codes are
   outside those Node.js exits with itself (1 to 14), so the review reports any other code after the step, such as 5 for
   a fatal V8 error, as a change that may have been saved, never as nothing saved (#78). The result is
   written as a new file renamed over that name, so it never writes through a link. `check-result`, with
@@ -335,7 +386,8 @@ powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned 
 ```
 
 `-ExpectUtcOffset` is optional: the host's UTC offset at the capture start, `+hh:mm` or
-`-hh:mm`. A negative offset may be given as `-ExpectUtcOffset:-05:00` or
+`-hh:mm`. This validates the pair/capture evidence; it does not supply missing metadata or replace
+the converter's explicit `--utc-offset`. A negative offset may be given as `-ExpectUtcOffset:-05:00` or
 `-ExpectUtcOffset -05:00`. The check reads the traces with the converter's own rules,
 through the `inspectTraces()` that `convertRun` calls, so a result with no `fail`
 finding means that `tools/open-review.ps1` will not refuse the run for a trace reason.
@@ -353,8 +405,13 @@ stderr and exits with a code from the table under
 | `warn` | The traces are usable, with caveats. | Asks the developer to confirm. |
 | `pass` | No finding. | Opens the review. |
 
+Linux captures without trace files have no absence finding: both `capture.json.plane`
+and `capture.json.meta.plane` must equal `LINUX`. Missing or conflicting origin metadata
+does not receive this exemption, and any actual trace files are still checked normally.
+The review host's OS and foreign paths in metadata do not establish capture origin.
+
 LBA also opens the review without asking when the verdict is `warn` and `no-traces`
-is the only finding: a run without trace files. Each finding has an `id`, a `level`, the converter's refusal code as
+is the only finding: another run without trace files. Each finding has an `id`, a `level`, the converter's refusal code as
 `reason` (or `null`), a one-sentence `message` and a one-sentence `fix`:
 
 | Finding `id` | Level | When |
@@ -369,11 +426,78 @@ is the only finding: a run without trace files. Each finding has an `id`, a `lev
 | `capture-span` | `warn` | `capture.json` gives no duration, so the timing was not checked. |
 | `dett-txt-missing` | `warn` | A `.det` without its `.txt` export. |
 | `iotrace-export-missing` | `warn` | A `.nitrace` without an `.xml` or `.csv` export. |
-| `no-traces` | `warn` | `NITraces` is absent or holds no trace file. Never beside a `fail` finding. |
+| `no-traces` | `warn` | `NITraces` is absent or holds no trace file, unless both capture-origin fields confirm Linux. Never beside a `fail` finding. |
 
 The tests run `tools/check-traces.ps1` with LBA's command line on synthetic runs, on
 every platform with PowerShell, with a DIAdem stub whose detection would fail the case
 (T-024). Synthetic results are not native acceptance.
+
+## Draft findings for LBA (Windows laptop)
+
+LBA previews and files findings; DRS only derives drafts from artifacts that have
+already been converted. With Node.js 24+ on `PATH`, provide the LBA source run
+and its explicit station root:
+
+```powershell
+powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File '<station>\tools\draft-findings.ps1' -RunFolder '<finished LBA run folder>' -StationRoot '<station root>' [-ExpectUtcOffset:+01:00]
+```
+
+`-ExpectUtcOffset` is optional and accepts `+hh:mm` or `-hh:mm`. The command
+checks the station-root safety guard and run UUID basename, then reads only
+`<StationRoot>\<run-id>\run.tdms` and its sibling `markers.station.json`,
+where `<run-id>` is the run folder's name as its parent lists it. It does not
+use TDMS `lba_run_dir`, reconvert, write any files, make network requests or
+detect/contact DIAdem. Missing, stale or inconsistent artifacts are refused:
+the TDMS root `drs_schema`, `lba_run` and `t0_unix_ms` must agree with the
+run, and its `source_digest` must equal a fresh, read-only digest of the run's
+converter inputs, so a capture sample or trace file changed, added or removed
+after conversion refuses until the run is converted again. `run.tdms` and
+`markers.station.json` are read once and drafted from those bytes; they and the
+inputs are checked again before drafts are returned, so a reconversion or
+marker edit while the command drafts refuses too, as does, on POSIX, a named
+pipe put in place of `run.tdms`, the sidecar or `capture.json` once checked,
+which is never waited on (Node.js on Windows has no non-blocking or no-follow
+open; there the command relies on the opened handle's regular-file check). Each of the command's two
+digest passes hashes at most 1024 MiB of the run's files, plus one probe byte
+that shows a file grew; a run over that budget is refused with exit code 5,
+never compared by part of its digest.
+
+Convert and draft only finished, quiescent runs: runs LBA has finished writing,
+whose inputs are regular files and which nothing changes while the station
+reads them. The station does not lock
+the run. A change after the converter's last check is published under the
+earlier digest (a persistent one makes a later draft refuse it as stale), and
+a change that is restored between two checks is not detected: if the
+conversion read the intermediate bytes, a later draft need not refuse, because
+the restored run matches the recorded digest. A named pipe put in place of a
+trace file or another converter input while it is read can leave the station
+waiting for a writer: bounded completion is not promised when inputs are
+replaced while they are read, or for a special file given by path to a
+standalone reader (ADR-0023, decision 1).
+
+On success it prints one ASCII JSON line, `{"code":0,"drafts":[...]}`; each
+draft is validated against
+[`drs-findings-draft@1`](src/drs-findings-draft.schema.json) before success,
+and a LabVIEW version outside its forms is omitted. Step and NI test IDs are
+attached only when a step marker matches the evidence instant to the
+nanosecond (the first recognized one when several share it). A marker locator
+is `station-marker:<zero-based sidecar index>`. A timing locator is
+`group:<serialized zero-based TDMS group ordinal>|channel:<zero-based channel ordinal>|sample:<earlier-sample index>`;
+the gap is included only when strictly greater than twice the median interval.
+A trace-check locator is `<rule id>|<subject>`. A trace-check body states the
+rule ID and level, then a constant reason and corrective hint for the rule and
+its reason code from a closed table; it copies nothing from the run or the
+trace check's message, and an unknown rule or reason points to the station's
+trace-check report. Only the body text comes from this table: fingerprints,
+digests and `run.tdms` do not change. Fingerprints are the first 16
+lowercase SHA-256 hex of UTF-8
+`drs-finding/v1|<run_id>|<kind>|<locator>`. The shared exact test vectors,
+including distinct sub-millisecond samples, are in
+[`test/fixtures/finding-fingerprint-vectors.json`](test/fixtures/finding-fingerprint-vectors.json).
+Marker drafts are not preselected; timing and trace-check drafts are. Refusals
+write one sanitized line to stderr and no stdout. See
+[DRS-REQ-027](docs/requirements/srs.md#drs-req-027-read-only-finding-drafts-for-lba)
+and [ADR-0023](docs/architecture/adr/ADR-0023-findings-drafts-targets-and-fingerprints.md).
 
 ## Open an ecosystem requirements snapshot in DIAdem VIEW
 

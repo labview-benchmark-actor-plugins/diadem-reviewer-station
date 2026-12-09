@@ -6,6 +6,79 @@ All notable changes to this repository are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+### Added
+
+- Findings drafts for LBA (DRS-REQ-027, ADR-0023, #79, #104, #110): `tools\draft-findings.ps1 -RunFolder <run>
+  -StationRoot <root> [-ExpectUtcOffset <+hh:mm>]` derives finding drafts from a run the station has already converted.
+  It applies the station root guard, reads only `<root>\<run-id>\run.tdms` and its `markers.station.json` (never the
+  TDMS `lba_run_dir`), and never reconverts, writes a file, makes a network request or contacts DIAdem. On success it
+  prints one ASCII JSON line, `{"code":0,"drafts":[...]}`, each draft validated against the new `drs-findings-draft@1`
+  schema (`src/drs-findings-draft.schema.json`): one per station marker, not preselected, and one per timing gap (an
+  interval of more than twice its channel's median) and per trace-check `fail` or `warn`, both preselected. Locators are
+  fixed: `station-marker:<sidecar index>`,
+  `group:<group ordinal>|channel:<channel ordinal>|sample:<earlier-sample index>` and `<rule id>|<subject>`. A
+  fingerprint is the first 16 lowercase hex digits of SHA-256 over `drs-finding/v1|<run_id>|<kind>|<locator>`; the
+  shared test vectors are in `test/fixtures/finding-fingerprint-vectors.json`. A draft carries no marker label, channel
+  name, trace text, path or user name; a trace-check draft's body comes from a closed table of constant sentences. A
+  `run.tdms` whose `drs_schema`, `lba_run` or `t0_unix_ms` disagrees with the run, or whose `source_digest` differs from
+  a fresh digest of the run's inputs, is refused until the run is converted again. Refusals print one line on stderr
+  and nothing on stdout, with exit code 1 (an incomplete station), 2 (arguments), 3 (station root), 4 (an unconverted,
+  stale or inconsistent run, or a draft outside the schema) or 5 (a run over the 1024 MiB digest budget). The release
+  archive carries the command, `src/draft-findings.mjs` and the schema. A manual `DRS finding` issue form requires a
+  locator.
+- Text-only DETT and split NI I/O Trace XML exports (DRS-REQ-029, ADR-0024, ADR-0014 amendment 2, #102, #103): a DETT
+  `.txt` without its `.det` is read in the default seven-column, absolute-time format, and `DettEvents` records
+  `source_format` `text-only` and `overflow_status` `unknown`, without the binary-only overflow, start index and message
+  count; numeric event types are unknown, so E4 compare needs a capture or station marker as its anchor. A text-only
+  first row within 1 µs of midnight is refused with `dett-text-relative-ambiguous`. An NI I/O Trace XML set of one base
+  file and contiguous six-digit parts (`trace.000001.xml`, ...) is parsed file by file in part order, keeping identical
+  calls at part boundaries; a missing base, a gap or a competing base is refused, and the whole set is limited to
+  256 MiB. `capture.json` may give the capture's UTC offsets in `meta.utcOffsetMinutes` and `meta.stopUtcOffsetMinutes`
+  (both or neither); they date local trace times (`utc_offset_source` `capture`), a `--utc-offset` must equal them, and
+  differing start and stop offsets refuse local-time dating (DRS-REQ-008). Conversion and the trace check share these
+  rules.
+- Linux runs without traces (DRS-REQ-028, ADR-0014, #80, #105): the trace check gives no `no-traces` finding for a run
+  whose `capture.json` `plane` and `meta.plane` are both `LINUX`. A missing, unknown or conflicting origin keeps the
+  warning, and trace files on such a run are still checked as before.
+
+### Changed
+
+- The converter records `source_digest` in the TDMS root, a fingerprint of its inputs (`capture.json`, `ring.json`,
+  `frames.jsonl`, `resources.jsonl`, `gpu.json`, `gpu.jsonl` and every regular file directly in `NITraces`; ADR-0023
+  decision 1, #110). It takes the digest before it reads the inputs and again right before it replaces `run.tdms`: a run
+  whose inputs changed meanwhile is refused with `source-changed` and the previous `run.tdms` is kept, and a run whose
+  files exceed 1024 MiB in a digest pass is refused with `limit-digest`. `lba_run` is the run folder's name as its
+  parent lists it. Reader limits are checked before any input is read and must give whole numbers of bytes, records or
+  rows; `--dett-max-records` must be written as digits, with at most a fraction of zeros.
+
+### Fixed
+
+- NI I/O Trace XML times with a decimal comma (`hh:mm:ss,ffff`) are accepted and give the same nanoseconds as a period
+  (ADR-0014 amendment 3, DRS-REQ-029, #106, #107). An export that mixes the two separators is refused with `bad-export`,
+  and a split set whose files each use a different one with `split-traces`. DETT text times stay period-only and the CSV
+  fallback is unchanged.
+- A station root under a profile that holds the `NITraces` trace inbox, such as `%USERPROFILE%\Documents\drs-station`,
+  is accepted: a folder that holds `NITraces` and no capture marker counts as an LBA run only when it is named
+  `run-<uuid>` (DRS-REQ-014, #108, #109). Any `NITraces` folder, the inbox included, and the target of a `NITraces` link
+  or junction (on Windows also `%USERPROFILE%\NITraces`, wherever it leads) are refused instead. The station root, the
+    run's folder under it, the station marker step's `--result`, the reports folder and the report PDF are checked by
+  one rule (`lbaZone` in `src/convert.mjs`) on the path as given and on every real path met while resolving it; the
+  report checks its target through the new `tools/check-report-target.mjs`, which the release archive carries. A path
+  that DRS cannot inspect is refused as unverified rather than taken as absent, and `tools/station-marker.mjs` refuses
+  such a `--result` with that check's exit code (65 to 69), never 1; it checks the staged result once more before the
+  rename and publishes nothing when that fails (71). A station marker lock that DRS cannot inspect, as while another
+  writer makes or removes it, is waited for and refused `busy` at the deadline.
+- Parallel station marker writers on Windows are refused `busy`, not `root-in-run` or a raw `EPERM`, while another
+  writer makes or removes `markers.station.json.lock` (#116): before the lock is held, `EBADF` on the lock path and
+  `EPERM` or `EBADF` on a path directly beneath it (such as `<lock>\resources.jsonl`) are waited out as `EPERM` on
+  the lock already was, and an `EPERM` open of the lock until the deadline with no lock to read is refused `busy`,
+  naming both causes it may have: another writer releasing its lock, or a folder that denies writes. Any other error
+  or path is refused as before. The review's station marker step (`tools/station-marker.mjs`) says another station
+  step holds the lock only for a `busy` that found it held (the refusal's `lockHeld`); for a lock it could not
+  inspect or create, it shows the converter's message, which names the lock and the folder.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added
