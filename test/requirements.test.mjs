@@ -369,6 +369,32 @@ test('a junction output folder outside the station root is refused without writi
   assert.deepEqual(readdirSync(outside), []);
 });
 
+test('a NITraces link in the station root that leads to the output folder is refused before anything is written there, the target existing or not (#109)', async (t) => {
+  const snapshotPath = fixture('public.json');
+  const sha = createHash('sha256').update(readFileSync(snapshotPath)).digest('hex');
+  for (const exists of [true, false]) {
+    const label = exists ? 'an existing inbox target' : 'a dangling inbox link';
+    const stationRoot = join(work.dir, `inbox-output-${exists ? 'existing' : 'dangling'}`);
+    const directory = join(stationRoot, `requirements-20261205T130000Z-${sha.slice(0, 8)}`);
+    const inbox = join(stationRoot, 'NITraces');
+    mkdirSync(stationRoot);
+    if (exists) mkdirSync(directory);
+    try {
+      symlinkSync(directory, inbox, 'junction');
+    } catch {
+      t.skip('junctions cannot be made here');
+      return;
+    }
+    await assert.rejects(convertRequirements({ snapshotPath, stationRoot }), (error) => {
+      assert.ok(error instanceof ConvertRefusal, String(error));
+      assert.equal(error.code, 'root-in-run', error.message);
+      assert.ok(error.message.includes(`the target of the trace inbox link ${inbox}`), error.message);
+      return true;
+    }, label);
+    assert.deepEqual(exists ? readdirSync(directory) : existsSync(directory), exists ? [] : false, `${label}: nothing is written there`);
+  }
+});
+
 test('an output directory swapped before rename is refused without writing outside', async (t) => {
   const snapshotPath = fixture('public.json');
   const stationRoot = join(work.dir, 'swap-station');

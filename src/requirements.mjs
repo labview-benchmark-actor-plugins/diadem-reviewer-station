@@ -155,7 +155,9 @@ export async function convertRequirements({
   }
   const canonicalRoot = await realpathOfExisting(resolve(stationRoot));
   const checkContainment = async () => {
-    await checkStationRoot(stationRoot);
+    // The output folder and file by the rule of the root, so a NITraces link in the root that leads to the output
+    // folder is refused before anything is created there, and again on every recheck (DRS-REQ-014).
+    await checkStationRoot(stationRoot, undefined, [directory, tdmsPath]);
     const root = await realpathOfExisting(resolve(stationRoot));
     const target = await realpathOfExisting(resolve(directory));
     if (root !== canonicalRoot || !isWithin(target, canonicalRoot)) {

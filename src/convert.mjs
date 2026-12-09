@@ -441,38 +441,49 @@ export function describeLbaRun(run) {
  * inside the run folder, and equal to or inside any folder that enclosingLbaRun finds (a `NITraces` folder, the
  * canonical target of a `NITraces` link or junction, a folder holding a capture marker, a `run-<uuid>` folder holding
  * `NITraces`), up to the filesystem root. A station output folder (run.tdms only) holds no marker, and a profile
- * holding the `NITraces` inbox is no run. Returns the absolute root.
+ * holding the `NITraces` inbox is no run. Each path in `outputs` that DRS derives under the root, such as the
+ * requirements output folder, is checked the same way, so a `NITraces` link in the root that leads to it is refused
+ * too. Returns the absolute root.
  */
-export async function checkStationRoot(stationRoot, runDir) {
+export async function checkStationRoot(stationRoot, runDir, outputs = []) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
   const absolute = resolve(stationRoot);
   // Every canonical candidate (lbaZone), so a junction that leads into a run or an inbox target and a second one that
-  // leads back out is caught (LBA ADR-0102).
-  const targets = await canonicalCandidates(absolute);
-  const zonePaths = [absolute];
+  // leads back out is caught (LBA ADR-0102). Each candidate keeps what it would hold, for the message.
+  const targets = new Map();
+  const addTargets = async (path, what) => {
+    for (const candidate of await canonicalCandidates(path)) if (!targets.has(candidate)) targets.set(candidate, what);
+  };
+  await addTargets(absolute, 'the run');
+  const zonePaths = [{ path: absolute, what: 'the run' }];
   let runPaths = [];
   if (runDir !== undefined) {
     const runAbsolute = resolve(runDir);
     runPaths = [runAbsolute, await realpathOfExisting(runAbsolute)];
     const stationRunDir = join(absolute, basename(runAbsolute));
     // The destination's canonical candidates too, so a link through a captures\run-* folder and back out is caught.
-    targets.push(...(await canonicalCandidates(stationRunDir)));
-    zonePaths.push(stationRunDir);
+    await addTargets(stationRunDir, 'the run');
+    zonePaths.push({ path: stationRunDir, what: 'the run' });
   }
-  for (const path of new Set(targets)) {
+  for (const output of outputs) {
+    const path = resolve(output);
+    await addTargets(path, path);
+    zonePaths.push({ path, what: path });
+  }
+  for (const [path, what] of targets) {
     if (insideCapturesRun(path)) {
-      refuse('root-in-run', `the station root ${stationRoot} puts the run inside a captures${'\\'}run-* folder (${path}); the converter never writes there (ADR-0002)`);
+      refuse('root-in-run', `the station root ${stationRoot} puts ${what} inside a captures${'\\'}run-* folder (${path}); the converter never writes there (ADR-0002)`);
     }
     if (runPaths.some((run) => isWithin(path, run))) {
-      refuse('root-in-run', `the station root ${stationRoot} puts the run inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
+      refuse('root-in-run', `the station root ${stationRoot} puts ${what} inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
     }
   }
-  // One decision: each folder is observed once for both paths, and each call (a recheck too) observes afresh (#109).
+  // One decision: each folder is observed once for every path, and each call (a recheck too) observes afresh (#109).
   const pass = newPass();
-  for (const path of zonePaths) {
+  for (const { path, what } of zonePaths) {
     const run = await lbaZoneIn(path, pass);
     if (run !== null) {
-      refuse('root-in-run', `the station root ${stationRoot} puts the run inside ${describeLbaRun(run)}; the converter never writes inside a run (DRS-REQ-014)`);
+      refuse('root-in-run', `the station root ${stationRoot} puts ${what} inside ${describeLbaRun(run)}; the converter never writes inside a run (DRS-REQ-014)`);
     }
   }
   return absolute;
