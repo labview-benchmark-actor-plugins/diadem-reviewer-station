@@ -10,6 +10,8 @@ import { convertRun, readStationMarkers, RUN_FILE, STATION_MARKERS_FILE, UNREADA
 import { placeholderPng, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { readTdms, tdmsTimeToUnixNs } from '../src/tdms-reader.mjs';
 import { agentFixture, treeDigest } from './helpers/agent-fixture.mjs';
+import { withDeletePending } from './helpers/delete-pending.mjs';
+import { workDir } from './helpers/work-dir.mjs';
 import { RESULT_EXIT, resultTarget, stationMarkerStep } from '../tools/station-marker.mjs';
 
 const TOOL = fileURLToPath(new URL('../tools/station-marker.mjs', import.meta.url));
@@ -280,6 +282,57 @@ test('T-023 P4: a station marker step keeps the sidecar lock until its run.tdms 
   assert.deepEqual((await readStationMarkers(stationRunDir)).map((m) => m.label), ['first', 'second']);
   assert.deepEqual((await tdmsMarkers(stationRunDir)).filter((m) => m.kind === 'station-marker').map((m) => m.label), ['first', 'second'],
     'the run.tdms published last holds the newer marker set');
+});
+
+/** A run with its station run folder, and `add(label, options)`: one station marker step whose lock wait is 300 ms. */
+async function busyFixture(t) {
+  const work = workDir('station-marker-busy');
+  t.after(() => work.remove());
+  const { run, args } = await agentFixture(work.dir);
+  const stationRunDir = join(args.stationRoot, basename(run.runDir));
+  const lockPath = join(stationRunDir, `${STATION_MARKERS_FILE}.lock`);
+  const common = ['--run-folder', run.runDir, '--station-root', args.stationRoot, '--result', join(work.dir, 'unused.txt')];
+  const add = (label, options) => stationMarkerStep(['add', '--instant-ns=100000000', `--label-hex=${hex(label)}`, ...common], { lockTimeoutMs: 300, ...options });
+  return { stationRunDir, lockPath, add };
+}
+
+const HELD = 'Another station step holds the station markers lock. Retry in a moment; nothing was saved.';
+
+test('T-023 P4: a station marker step whose lock create gives EPERM with no lock to read keeps convert\'s busy message, naming the folder and the permission check, and claims no holder (#116)', async (t) => {
+  const { stationRunDir, lockPath, add } = await busyFixture(t);
+  // A folder that denies writes: every create of the lock gives EPERM, and there is no lock to read.
+  const markerFs = { open: async (path, flags) => {
+    if (String(path) === lockPath) throw Object.assign(new Error(`EPERM: operation not permitted, open '${path}'`), { code: 'EPERM', syscall: 'open', path });
+    return open(path, flags);
+  } };
+  const [status, id, message] = await add('denied', { markerFs });
+  assert.deepEqual([status, id], ['refused', ''], message);
+  assert.ok(!/Another station step holds/.test(message), `no holder is claimed: ${message}`);
+  assert.ok(message.includes(lockPath) && message.includes(stationRunDir) && /may deny writes/.test(message) && /check that DRS may write there/.test(message), message);
+  assert.ok(/Nothing was saved\.$/.test(message), message);
+  assert.deepEqual(await readdir(stationRunDir), [RUN_FILE], 'no lock or sidecar is made');
+});
+
+test('T-023 P4: a station marker step whose lock path cannot be inspected until the deadline keeps convert\'s busy message and claims no holder (#116)', async (t) => {
+  const { stationRunDir, lockPath, add } = await busyFixture(t);
+  const { outcome: [status, id, message] } = await withDeletePending({
+    spy: (call, path) => {
+      if (call === 'lstat' && path === lockPath) throw Object.assign(new Error(`EPERM: ${path}`), { code: 'EPERM', path });
+    },
+  }, () => add('uninspected'));
+  assert.deepEqual([status, id], ['refused', ''], message);
+  assert.ok(!/Another station step holds/.test(message), `no holder is claimed: ${message}`);
+  assert.ok(/could not inspect the lock/.test(message) && message.includes(lockPath), message);
+  assert.deepEqual(await readdir(stationRunDir), [RUN_FILE], 'no lock or sidecar is made');
+});
+
+test('T-023 P4: a station marker step that finds a lock held by another step keeps the held wording, and leaves that lock (#116 control)', async (t) => {
+  const { stationRunDir, lockPath, add } = await busyFixture(t);
+  await writeFile(lockPath, '{"pid":1}\n');
+  const [status, id, message] = await add('held');
+  assert.deepEqual([status, id, message], ['refused', '', HELD]);
+  assert.equal(await readFile(lockPath, 'utf8'), '{"pid":1}\n', 'the other step\'s lock is left');
+  assert.equal(await readStationMarkers(stationRunDir), null, 'nothing was saved');
 });
 
 test('T-023 P4: tools/station-marker.mjs converts a run again with the operator\'s UTC offset its conversion used', async (t) => {

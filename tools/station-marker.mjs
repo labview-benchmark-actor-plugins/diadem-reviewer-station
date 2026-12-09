@@ -110,9 +110,14 @@ function request(args) {
   return { ...base, instantMs, label: decodeHex(values['label-hex'] ?? '', 'label-hex') };
 }
 
+/**
+ * The review's line for a ConvertRefusal. A `busy` that saw the lock held (lockHeld) says another station step holds
+ * it; any other `busy`, a lock DRS could not inspect or an EPERM create with no lock to read, keeps convert's message,
+ * which names the lock, the folder and what to check, and claims no holder (#116).
+ */
 function refusalMessage(error) {
   if (error.code === 'station-marker-not-found') return 'That station marker is no longer in the station\'s markers; nothing was removed.';
-  if (error.code === 'busy') return 'Another station step holds the station markers lock. Retry in a moment; nothing was saved.';
+  if (error.code === 'busy' && error.lockHeld === true) return 'Another station step holds the station markers lock. Retry in a moment; nothing was saved.';
   return `The station marker was refused: ${clause(error.message)}. Nothing was saved.`;
 }
 

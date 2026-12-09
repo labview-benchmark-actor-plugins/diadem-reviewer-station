@@ -118,7 +118,9 @@ later, as CI runs.
   Windows gives in `$Extend\$Deleted`, `DELETE-PENDING`, a lock being deleted) is waited for the same way, with
   nothing opened, and refused `busy` at the deadline; any other error in that check is refused with `root-in-run` at
   once (#109, #116). Creating the lock with `EPERM` until the deadline, with no lock to read, is refused `busy` too,
-  naming both causes it may have: another writer releasing its lock, or a folder that denies writes (#116). DRS never
+  naming both causes it may have: another writer releasing its lock, or a folder that denies writes (#116). The
+  review's station marker step says another station step holds the lock only when it found the lock held; for a
+  lock it could not inspect or create, it shows the converter's message (#116). DRS never
   takes a `$Extend\$Deleted` real path for absence: on any other path it is
   unverified and refused. The lock is removed when the write ends, also on failure, but a
   writer that was killed leaves it behind,

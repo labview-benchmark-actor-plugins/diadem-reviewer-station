@@ -1721,7 +1721,8 @@ export async function acquireLock(lockPath, timeoutMs, check, openFile) {
         if (holder === undefined && error.code === 'EPERM') {
           refuse('busy', `DRS could not create the lock ${lockPath} (EPERM) nor read it: another writer may be releasing it, or the folder ${dirname(lockPath)} may deny writes; try again, and if it persists, check that DRS may write there`);
         }
-        refuse('busy', `${lockPath} is held by another writer (${holder ?? 'unreadable'}); try again. If no writer is running, the lock is stale: delete ${lockPath} by hand`);
+        // Only this refusal saw a lock there (EEXIST, or a body read): `lockHeld` lets a caller say so (#116).
+        refuse('busy', `${lockPath} is held by another writer (${holder ?? 'unreadable'}); try again. If no writer is running, the lock is stale: delete ${lockPath} by hand`, { lockHeld: true });
       }
       await wait(attempt);
       continue;
