@@ -287,8 +287,10 @@ async function regularFile(path) {
   return info !== null && info.isFile() && !info.isSymbolicLink();
 }
 
-// O_NONBLOCK where the platform has it, so a named pipe put in place of a checked file is opened without waiting for a
-// writer and then refused by the check on the opened handle; O_NOFOLLOW too for the station artifacts, never links.
+// O_NONBLOCK on POSIX, so a named pipe put in place of a checked file is opened without waiting for a writer and then
+// refused by the check on the opened handle; O_NOFOLLOW too for the station artifacts, never links. Node.js on Windows
+// has neither flag (each is 0 there), so there is no non-blocking or no-follow open on Windows: there the regular-file
+// check on the same opened handle is what refuses anything else.
 const RUN_INPUT_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
 const STATION_OPEN_FLAGS = RUN_INPUT_OPEN_FLAGS | (fsConstants.O_NOFOLLOW ?? 0);
 

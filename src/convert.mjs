@@ -215,7 +215,8 @@ export const SOURCE_INPUTS = Object.freeze(['capture.json', 'ring.json', 'frames
  */
 export const SOURCE_DIGEST_MAX_MIB = 1024;
 const SOURCE_DIGEST_VERSION = 'drs-source/v1';
-// O_NONBLOCK, where the platform has it, so a named pipe put in place of a checked file is not waited on either.
+// O_NONBLOCK on POSIX, so a named pipe put in place of a checked file is not waited on either. Node.js on Windows has
+// no such flag (it is 0 there): there the kind check on the opened handle is all that refuses what is not a file.
 const SOURCE_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
 const SOURCE_CHUNK_BYTES = 1 << 20;
 

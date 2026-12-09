@@ -31,18 +31,19 @@ export class DettLimitError extends Error {
 /**
  * The reader limits for one conversion: the defaults of ADR-0003, or --dett-max-mib / --dett-max-records. The MiB
  * limit is rounded down to whole bytes once and must give a positive safe integer; the record limit must be a
- * positive safe integer. Anything else is refused with a RangeError.
+ * positive safe integer. Anything else is refused with a RangeError. The limits are returned frozen, so a decoder
+ * given them (readDett's `reader`) cannot change what the caller applies.
  */
 export function dettLimits({ dettMaxMib, dettMaxRecords } = {}) {
-  const limits = { ...DETT_DEFAULT_LIMITS };
-  if (dettMaxMib !== undefined) limits.maxInputBytes = mibAsBytes(dettMaxMib, '--dett-max-mib');
+  let { maxInputBytes, maxRecords } = DETT_DEFAULT_LIMITS;
+  if (dettMaxMib !== undefined) maxInputBytes = mibAsBytes(dettMaxMib, '--dett-max-mib');
   if (dettMaxRecords !== undefined) {
     if (!(Number.isSafeInteger(dettMaxRecords) && dettMaxRecords > 0)) {
       throw new RangeError('--dett-max-records must be a positive integer');
     }
-    limits.maxRecords = dettMaxRecords;
+    maxRecords = dettMaxRecords;
   }
-  return limits;
+  return Object.freeze({ maxInputBytes, maxRecords });
 }
 
 /**
@@ -59,11 +60,16 @@ export function dettOptions(limits = {}) {
 }
 
 /**
- * Decode a .det trace. `file` names it in a refusal; `reader` replaces LBA's readDettTrace in tests.
- * A limit-input or limit-records refusal becomes a DettLimitError; any other refusal is rethrown unchanged.
+ * Decode a .det trace. `file` names it in a refusal; `reader` replaces LBA's readDettTrace in tests and is given the
+ * frozen limits (dettLimits). A limit-input or limit-records refusal becomes a DettLimitError; any other refusal is
+ * rethrown unchanged.
  */
 export function readDett(bytes, { file = 'the .det trace', dettMaxMib, dettMaxRecords, reader = lbaReadDettTrace } = {}) {
-  const limits = dettLimits({ dettMaxMib, dettMaxRecords });
+  return decodeDett(bytes, file, dettMaxMib, dettLimits({ dettMaxMib, dettMaxRecords }), reader);
+}
+
+/** readDett with limits already checked and frozen by dettLimits; `dettMaxMib` only names the limit in a refusal. */
+function decodeDett(bytes, file, dettMaxMib, limits, reader) {
   try {
     return reader(bytes, limits);
   } catch (error) {
@@ -98,14 +104,23 @@ function inputLimitError(file, dettMaxMib, limits, detail) {
 /**
  * Read and decode a .det file; refusals name it by the path given. The input limit is checked against the file's
  * size before it is opened, and the read is bounded by it (src/bounded-read.mjs), so a trace that grows after the
- * check is refused too and the peak stays at the limit. `fs` replaces node:fs/promises' stat and open in tests.
+ * check is refused too and the peak stays at the limit. `fs` replaces node:fs/promises' stat and open in tests;
+ * `reader` is readDett's.
+ *
+ * Each named option ({ dettMaxMib, dettMaxRecords, reader, fs }) is read once, by property access, so an inherited,
+ * non-enumerable or getter option counts as an own one does, and is checked before the file is stat'ed; the one
+ * frozen set of limits checked from those values bounds both the read and the decode (ADR-0023 decision 1).
  */
 export async function readDettFile(path, options = {}) {
-  const { fs, ...rest } = options;
-  const limits = dettLimits(rest);
+  if (options === null || typeof options !== 'object') {
+    throw new RangeError('the DETT options must be an object { dettMaxMib, dettMaxRecords, reader, fs }');
+  }
+  const { dettMaxMib, dettMaxRecords, reader = lbaReadDettTrace, fs } = options;
+  const limits = dettLimits({ dettMaxMib, dettMaxRecords });
+  if (typeof reader !== 'function') throw new TypeError('the DETT reader must be a function');
   const bytes = await readBounded(path, limits.maxInputBytes, {
     fs,
-    tooLarge: (detail) => inputLimitError(path, rest.dettMaxMib, limits, detail),
+    tooLarge: (detail) => inputLimitError(path, dettMaxMib, limits, detail),
   });
-  return readDett(bytes, { ...rest, file: path });
+  return decodeDett(bytes, path, dettMaxMib, limits, reader);
 }

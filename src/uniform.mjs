@@ -153,13 +153,14 @@ export function uniformGrid({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIFO
  * @param {number} [options.limitMib] the limit as the operator gave it in MiB, for the refusal's text
  */
 export function uniformGroup(options) {
-  const { t0Ns, dett, visa } = options;
+  // Each option is read once, here; uniformGrid is given those values, not the caller's object.
+  const { t0Ns, resources, gpu, dett, visa, maxBytes, limitMib } = options;
   const properties = {
     curve_increment_s: CURVE_INCREMENT_S,
     bin_increment_s: BIN_INCREMENT_S,
     gap_limit_s: GAP_LIMIT_S,
   };
-  const grid = uniformGrid(options);
+  const grid = uniformGrid({ t0Ns, resources, gpu, dett, visa, maxBytes, limitMib });
   if (grid === null) {
     return { name: 'Uniform', properties: { ...properties, drs_t0_offset_s: Number.NaN, grid_points: { type: 'int32', value: 0 } }, channels: [] };
   }

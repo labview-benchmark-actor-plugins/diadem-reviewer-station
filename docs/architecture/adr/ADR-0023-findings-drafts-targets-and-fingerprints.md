@@ -41,8 +41,15 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    a missing input `<name>\0-\0absent\n`, any other kind
    `<name>\0-\0not-a-file\n`, and an existing `NITraces/` gives
    `NITraces/\0-\0folder\n`. An input's kind is checked before it is opened,
-   and again on the open handle, so a named pipe or device is never opened (on
-   POSIX, opening a pipe for reading waits for a writer).
+   so a named pipe or device found there is never opened (on POSIX, opening a
+   pipe for reading waits for a writer), and again on the opened handle. On
+   POSIX the open is non-blocking (`O_NONBLOCK`), so a pipe put in place of a
+   checked input before the open is refused on that handle, not waited on.
+   Node.js on Windows has no non-blocking or no-follow open (libuv defines
+   `O_NONBLOCK` and `O_NOFOLLOW` as 0 there, and `fs.constants` leaves both
+   undefined, so the station adds no flag), so that refusal of a swapped-in
+   pipe is POSIX-only; on Windows the station relies on the regular-file
+   check of the same opened handle.
 
    Every reader option (`--dett-max-mib`, `--dett-max-records`,
    `--uniform-max-mib`, a reader's byte or row limit, the verification
@@ -52,9 +59,17 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    bytes (less than one byte, NaN, Infinity, too large to count exactly) is
    refused. A byte, record or row argument must be a nonnegative safe
    integer, and a positive one where zero would allow nothing: the raw
-   whole-pass budget (`maxBytes` of `runSourceDigest`), the `maxBytes` of
-   `uniformGrid` and `uniformGroup`, and `--dett-max-records`. So zero
-   differs by kind: a per-kind cap may be 0 (`readLimits: { xml: 0 }` lists
+   whole-pass budget (`maxBytes` of `runSourceDigest`), the raw uniform byte
+   budget (`maxBytes` of `uniformGrid` and `uniformGroup`, whose `limitMib`
+   only names the limit in the refusal's text and is neither checked nor
+   applied), and `--dett-max-records`. `drs-convert` checks a record count as
+   text before it becomes a number: decimal digits with at most a fraction of
+   zeros (`7`, `7.0`), so a nonzero fraction, even one a double would round
+   away (`1.0000000000000001`, `9007199254740991.1`), an exponent, a sign or
+   a value past 2^53 - 1 gives exit code 2; the MiB options keep their decimal
+   fractions and are rounded down to bytes. The shared check (`wholeBytes`)
+   takes only the minimums 0 and 1 and refuses any other minimum with a
+   `RangeError` before it looks at the value. So zero differs by kind: a per-kind cap may be 0 (`readLimits: { xml: 0 }` lists
    every non-empty XML export `over-limit`, unread), while the raw budget
    may not. The entries are `readBounded` and `readTextExport`
    (`maxBytes`), `readDettText` (`maxBytes`, `maxRows`), `parseDettText`
@@ -65,10 +80,24 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    `uniformGroup`, `convertRun`, `draftFindings` and the options of
    `drs-convert`. Each
    refuses an invalid value with a `RangeError` (`drs-convert` with exit
-   code 2) before any file-system call. Each reads a limit from the
-   caller's object once, at entry, into a private frozen copy that alone
-   governs its reads, so a getter or a later change to the caller's object
-   changes nothing it reads. The direct trace entries (`inspectTraces`,
+   code 2) before any file-system call: before any call of a function of
+   `node:fs` (synchronous, callback or stream), of `node:fs/promises` or of a
+   `FileHandle` (its prototype's methods and its own `close`), which is what
+   `test/helpers/limit-inventory.mjs` counts. Each reads every named option
+   from the caller's object once, at entry, by property access, so an
+   inherited, non-enumerable or getter option counts as an own one (no entry
+   copies options by spread, rest, `Object.assign`, `Object.keys`,
+   `Object.entries` or JSON), into a private frozen copy that alone governs
+   its reads, so a getter or a later change to the caller's object changes
+   nothing it reads. `readDettFile` checks its two limits before it calls
+   `stat` and bounds both the read and the decode by the one frozen set it
+   checked, and an injected decoder (`readDett`'s `reader`) is given that
+   frozen set. The inventory calls each entry with every invalid value in
+   each form an option can take (own, a getter on a class prototype,
+   inherited from a plain object, non-enumerable, and a getter that is valid
+   when first read and invalid afterwards), and with valid edges, each of
+   which must give exactly its stated result, refusal code or exit code.
+   The direct trace entries (`inspectTraces`,
    `checkTraces`, `traceCheckDetails`) check their DETT options even when an
    injected DETT source leaves them unused, but they take no source digest
    and do not apply the guard below for a source that declares no
@@ -165,20 +194,28 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    reconversion or a station marker edit while drafting, refuses with code 4
    rather than mixing stale TDMS data with current trace-check findings.
    The command reads `run.tdms`, `markers.station.json` and `capture.json`,
-   and the trace check its `capture.json`, through one handle opened with
-   `O_NONBLOCK` where the platform has it (`O_NOFOLLOW` too for the station
-   artifacts) and checks the kind again on that handle, so a named pipe put
-   in place of one after its kind was checked is refused (code 4, or
-   `bad-input` from the trace check), not waited on. The readers of the trace
-   files and the converter's readers of its inputs open them by path after
-   their checks: a pipe put in place of one of those while it is read is a
-   change to a run that is not quiescent, outside the guarantee below, and
-   can leave that reader waiting for a writer.
+   and the trace check its `capture.json`, through one handle and checks the
+   kind again on that handle. On POSIX that handle is opened with
+   `O_NONBLOCK` (and `O_NOFOLLOW` for the station artifacts), so a named pipe
+   put in place of one after its kind was checked is refused (code 4, or
+   `bad-input` from the trace check), not waited on. Node.js on Windows
+   defines both flags as 0, so there the open is neither non-blocking nor
+   no-follow and this refusal of a swapped-in pipe is POSIX-only: on Windows
+   the command relies on the regular-file check of the same opened handle.
+   The readers of the trace files and the converter's readers of its inputs
+   open them by path after their checks: a pipe put in place of one of those
+   while it is read is a change to a run that is not quiescent, outside the
+   guarantee below, and can leave that reader waiting for a writer. Bounded
+   completion is not promised when an input can be replaced while these
+   readers run, nor for a special file (a named pipe, socket or device) given
+   by path to a standalone reader (`readBounded`, `readTextExport`,
+   `readDettText`, `readDettFile`), which stat it but do not refuse it by
+   kind.
 
    Neither the converter nor the command excludes writers, and two
    sequential digest passes are not a locked snapshot. The guarantee holds
-   for a finished, quiescent run, one LBA has finished writing and nothing
-   changes while it is converted or drafted:
+   for a finished, quiescent run whose inputs are regular files: one LBA has
+   finished writing and nothing changes while it is converted or drafted:
    - (a) A change after the converter's last check, while the rename
      completes, is published under the earlier digest. A persistent change
      makes a later draft refuse it as stale; a conversion's success alone

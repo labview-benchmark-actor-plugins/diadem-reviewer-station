@@ -38,17 +38,27 @@ const USAGE = `usage: drs-convert --read-det <trace.det> [--dett-max-mib <n>] [-
 
 class UsageError extends Error {}
 
-// A record limit is a positive safe integer; a MiB limit is a positive number that is at least one byte and a safe
-// integer of bytes once rounded down (mibAsBytes), so the converter refuses no option the command line accepted.
+// A record limit is a positive safe integer, written as decimal digits with at most a fraction of zeros: the text is
+// checked before it becomes a number, so a fraction that rounding would drop (1.0000000000000001) is refused, not
+// read as an integer. A MiB limit is a positive decimal number that is at least one byte and a safe integer of bytes
+// once rounded down (mibAsBytes), so the converter refuses no option the command line accepted.
 function positiveNumber(text, option, integer) {
   if (text === undefined) return undefined;
-  const value = Number(text);
-  let ok = /^\d+(\.\d+)?$/.test(text) && value > 0 && (integer ? Number.isSafeInteger(value) : Number.isFinite(value));
-  if (ok && !integer) {
-    try {
-      mibAsBytes(value, option);
-    } catch {
-      ok = false;
+  let ok;
+  let value;
+  if (integer) {
+    const digits = /^(\d+)(?:\.0+)?$/.exec(text);
+    value = digits === null ? Number.NaN : Number(digits[1]);
+    ok = Number.isSafeInteger(value) && value > 0;
+  } else {
+    value = Number(text);
+    ok = /^\d+(\.\d+)?$/.test(text) && value > 0 && Number.isFinite(value);
+    if (ok) {
+      try {
+        mibAsBytes(value, option);
+      } catch {
+        ok = false;
+      }
     }
   }
   if (!ok) throw new UsageError(`${option} needs a positive ${integer ? 'integer' : 'number of MiB, at least one byte'}, not '${text}'`);

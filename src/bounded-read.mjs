@@ -10,10 +10,12 @@ const MIB = 1024 * 1024;
 /**
  * `value` when it is a whole number of bytes: a safe integer of at least `min` (0 for a cap, 1 for a budget). Anything
  * else (a fraction, NaN, Infinity, a negative number, a number past Number.MAX_SAFE_INTEGER, a non-number) is refused
- * with a RangeError naming `name`. Every exported reader checks its byte limits with it before any file is stat'ed or
- * opened (ADR-0023 decision 1).
+ * with a RangeError naming `name`. `min` must be 0 or 1, the two minimums there are; any other `min` is refused with a
+ * RangeError before `value` is looked at. Every exported reader checks its byte limits with it before any file is
+ * stat'ed or opened (ADR-0023 decision 1).
  */
 export function wholeBytes(value, name, min = 0) {
+  if (min !== 0 && min !== 1) throw new RangeError(`the minimum for ${name} must be 0 or 1 bytes`);
   if (!(Number.isSafeInteger(value) && value >= min)) {
     throw new RangeError(`${name} must be a ${min > 0 ? 'positive' : 'nonnegative'} whole number of bytes`);
   }

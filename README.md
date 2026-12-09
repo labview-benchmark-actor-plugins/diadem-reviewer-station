@@ -101,13 +101,16 @@ later, as CI runs.
   before it replaces `run.tdms`; a run whose inputs changed meanwhile is refused with `source-changed`, keeping the
   previous `run.tdms` and leaving no staging file; a retried rename compares the inputs' stat only, so each input
   is hashed at most twice. Reader options are checked before any input is read, at every exported entry that takes a
-  byte, record, row or MiB limit (each read once into a private copy), and must be whole numbers: a per-kind byte cap
-  may be 0, a verification budget may not. A trace file over its reader's limit (the limit its source declares as
+  byte, record, row or MiB limit (each named option read once, by property access, into a private frozen copy), and
+  must be whole numbers: a per-kind byte cap may be 0, a verification budget or the uniform `maxBytes` may not, and
+  `--dett-max-records` must be written as digits with at most a fraction of zeros. A trace file over its reader's limit (the limit its source declares as
   `readLimits`, or the default reader's for a programmatic source that declares none) is refused by its size without
   being read for the digest; one that grows past it while the digest reads it is refused at once, before any reader
   runs, and the NI I/O Trace XML exports are hashed no further than their shared limit together. A declared source
-  that does not refuse a file listed over its limit runs once and is refused before `run.tdms` is replaced. An input that is not a regular file
-  (a named pipe) is never opened. Each digest pass hashes at most 1024 MiB of the run's files, plus one probe byte
+  that does not refuse a file listed over its limit runs once and is refused before `run.tdms` is replaced. An input
+  that is not a regular file when checked (a named pipe) is never opened; on POSIX one put in its place after that
+  check is opened without waiting and refused, while on Windows, where Node.js has no non-blocking open, the station
+  relies on the opened handle's regular-file check. Each digest pass hashes at most 1024 MiB of the run's files, plus one probe byte
   that shows a file grew, counting those the converter does not otherwise read (a CSV shadowed by an XML export,
   notes in `NITraces`); a run over that budget is refused with `limit-digest`, never compared by part of its digest.
   The budget bounds the source bytes a pass hashes, not process memory. A refused conversion never replaces
@@ -432,22 +435,26 @@ converter inputs, so a capture sample or trace file changed, added or removed
 after conversion refuses until the run is converted again. `run.tdms` and
 `markers.station.json` are read once and drafted from those bytes; they and the
 inputs are checked again before drafts are returned, so a reconversion or
-marker edit while the command drafts refuses too, as does a named pipe put in
-place of `run.tdms`, the sidecar or `capture.json` once checked, which is
-never waited on. Each of the command's two
+marker edit while the command drafts refuses too, as does, on POSIX, a named
+pipe put in place of `run.tdms`, the sidecar or `capture.json` once checked,
+which is never waited on (Node.js on Windows has no non-blocking or no-follow
+open; there the command relies on the opened handle's regular-file check). Each of the command's two
 digest passes hashes at most 1024 MiB of the run's files, plus one probe byte
 that shows a file grew; a run over that budget is refused with exit code 5,
 never compared by part of its digest.
 
 Convert and draft only finished, quiescent runs: runs LBA has finished writing,
-which nothing changes while the station reads them. The station does not lock
+whose inputs are regular files and which nothing changes while the station
+reads them. The station does not lock
 the run. A change after the converter's last check is published under the
 earlier digest (a persistent one makes a later draft refuse it as stale), and
 a change that is restored between two checks is not detected: if the
 conversion read the intermediate bytes, a later draft need not refuse, because
 the restored run matches the recorded digest. A named pipe put in place of a
 trace file or another converter input while it is read can leave the station
-waiting for a writer (ADR-0023, decision 1).
+waiting for a writer: bounded completion is not promised when inputs are
+replaced while they are read, or for a special file given by path to a
+standalone reader (ADR-0023, decision 1).
 
 On success it prints one ASCII JSON line, `{"code":0,"drafts":[...]}`; each
 draft is validated against

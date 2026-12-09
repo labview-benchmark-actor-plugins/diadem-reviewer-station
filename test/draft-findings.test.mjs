@@ -1454,7 +1454,7 @@ test('DRS-REQ-027 conversion refuses a trace that grows past its limit during th
 
 const limitInventory = join(here, 'helpers', 'limit-inventory.mjs');
 
-test('DRS-REQ-027 every exported byte, budget, record, row and MiB limit is checked at entry, before any file-system call', async () => {
+test('DRS-REQ-027 every exported byte, budget, record, row and MiB limit is checked at entry, before any file-system call', async (t) => {
   const s = await convertedRun('limit-inventory');
   const [xmlName] = (await readdir(s.nitraces)).filter((name) => /\.xml$/i.test(name));
   const xml = join(s.nitraces, xmlName);
@@ -1463,22 +1463,44 @@ test('DRS-REQ-027 every exported byte, budget, record, row and MiB limit is chec
   await writeFile(join(files, 'empty.bin'), Buffer.alloc(0));
   await writeFile(join(files, 'invented-trace.det'), Buffer.alloc(64, 1));
   await writeFile(join(files, 'invented-trace.txt'), dettTextExport(syntheticDettTrace(s.run.t0Us, { offsetsUs: [0, 1000] })));
+  // A second run, not converted, whose NITraces holds a 64-byte .det that is not a trace and a two-row DETT text
+  // export, for the outcomes of a limit given to the trace inspection, the trace check and the converter.
+  const junkParent = join(s.parent, 'junk');
+  const junkT0Us = BigInt(s.run.startMs * 1000);
+  const junk = await writeSyntheticRun(junkParent, {
+    dett: false,
+    gpu: false,
+    markers: [],
+    resources: { atMs: [0, 1, 2, 5, 6, 7], disks: [], counters: [] },
+    iotrace: { format: 'xml', offsetMinutes: 60 },
+    startMs: s.run.startMs,
+    nitraceFiles: {
+      'invented-trace.det': Buffer.alloc(64, 1),
+      'invented-trace.txt': dettTextExport(syntheticDettTrace(junkT0Us, { offsetsUs: [0, 1000] }), { offsetMinutes: 60 }),
+    },
+  });
+  const junkCapturePath = join(junk.runDir, 'capture.json');
+  const junkCapture = JSON.parse(await readFile(junkCapturePath, 'utf8'));
+  Object.assign(junkCapture.meta, { utcOffsetMinutes: 60, stopUtcOffsetMinutes: 60 });
+  await writeFile(junkCapturePath, `${JSON.stringify(junkCapture, null, 2)}\n`);
   const env = {
     DRS_RUN: s.run.runDir, DRS_ROOT: s.stationRoot, DRS_FILES: files, DRS_XML: xml,
     DRS_XML_BYTES: String((await stat(xml)).size), DRS_START_MS: String(s.run.startMs), DRS_T0_NS: String(unixMsToNs(s.run.startMs)),
+    DRS_JUNK_RUN: junk.runDir, DRS_JUNK_ROOT: join(junkParent, 'station'), DRS_JUNK_T0_NS: String(junkT0Us * 1000n),
   };
   // In a child (test/helpers/limit-inventory.mjs): a fractional read length reaching node:fs aborts Node.js, so a
   // case that does is recorded and the rest run in a new child.
   const results = new Map();
   let total = null;
+  let measured = null;
   for (let children = 1; ; children += 1) {
     const { status, stdout, stderr, timedOut } = await runNode([limitInventory], {
-      env: { ...env, DRS_SKIP: JSON.stringify([...results.keys()]) }, timeoutMs: 120_000,
+      env: { ...env, DRS_SKIP: JSON.stringify([...results.keys()]) }, timeoutMs: 300_000,
     });
     let running = null;
     for (const text of stdout.split('\n').filter((part) => part.trim() !== '')) {
       const entry = JSON.parse(text);
-      if ('total' in entry) total = entry.total;
+      if ('total' in entry) ({ total, measured } = entry);
       else if ('start' in entry) running = entry;
       else {
         results.set(entry.name, entry);
@@ -1489,20 +1511,50 @@ test('DRS-REQ-027 every exported byte, budget, record, row and MiB limit is chec
       assert.equal(status, 0, stderr.slice(0, 2000));
       break;
     }
-    const { start: name, expect, io } = running;
-    results.set(name, { name, expect, io, outcome: timedOut ? 'timed out' : `aborted the process (exit ${status})`, fsCalls: null });
+    const { start: name, ...expected } = running;
+    results.set(name, { name, ...expected, outcome: timedOut ? 'timed out' : `aborted the process (exit ${status})`, fsCalls: null, called: [], gets: null });
     assert.ok(children < total, 'every case aborted the process');
   }
   assert.equal(results.size, total);
+
+  // What the counter measured: every function of node:fs and node:fs/promises, and a FileHandle's methods (its
+  // prototype's and its own close); see the helper's header.
+  const handle = await open(fileURLToPath(import.meta.url), 'r');
+  const handlePrototype = Object.getPrototypeOf(handle);
+  const functionsOf = (target, prefix, keys) => keys
+    .filter((key) => key !== 'constructor' && !(typeof key === 'string' && /^[A-Z]/.test(key)))
+    .filter((key) => typeof Object.getOwnPropertyDescriptor(target, key)?.value === 'function')
+    .map((key) => (typeof key === 'string' ? `${prefix}.${key}` : `${prefix}[${key.description}]`));
+  const surface = [
+    ...functionsOf(fsSync, 'fs', Object.getOwnPropertyNames(fsSync)),
+    ...functionsOf(fsp, 'fs/promises', Object.getOwnPropertyNames(fsp)),
+    ...functionsOf(handlePrototype, 'FileHandle', [...Object.getOwnPropertyNames(handlePrototype), Symbol.asyncDispose]),
+    ...functionsOf(handle, 'FileHandle', Object.getOwnPropertyNames(handle)),
+  ];
+  await handle.close();
+  assert.deepEqual(surface.filter((name) => !measured.includes(name)), [], 'a file-system function the counter does not measure');
+  for (const name of [
+    'fs.readlink', 'fs.readlinkSync', 'fs.realpathSync.native', 'fs.unlinkSync', 'fs.writeFileSync', 'fs.createReadStream',
+    'fs/promises.readlink', 'fs/promises.writeFile', 'fs/promises.rm', 'FileHandle.read', 'FileHandle.chmod', 'FileHandle.close',
+  ]) assert.ok(measured.includes(name), `${name} is not measured`);
+
   const wrong = [];
-  for (const { name, expect, io, outcome, fsCalls } of results.values()) {
-    const right = expect === 'valid'
-      ? !['RangeError', 'timed out'].includes(outcome) && !outcome.startsWith('aborted') && (!io || fsCalls > 0)
-      : outcome === expect && fsCalls === 0;
-    if (!right) wrong.push(`${name}: ${outcome}, ${fsCalls} fs calls (expected ${expect === 'valid' ? 'no RangeError' : `${expect}, 0 fs calls`})`);
+  for (const { name, expect, valid, io, fsNames, expectGets, outcome, fsCalls, called, gets } of results.values()) {
+    const faults = [];
+    if (outcome !== expect) faults.push(`gave ${outcome}, not ${expect}`);
+    if (!valid || !io) {
+      if (fsCalls !== 0) faults.push(`made ${fsCalls} file-system calls (${called.join(', ')}), not 0`);
+    } else if (!(fsCalls > 0)) faults.push('made no file-system call');
+    if (fsNames !== undefined && called.join() !== fsNames.join()) faults.push(`called ${called.join(', ') || 'nothing'}, not ${fsNames.join(', ')}`);
+    if (expectGets !== undefined && gets !== expectGets) faults.push(`read the getter ${gets} times, not ${expectGets}`);
+    if (faults.length > 0) wrong.push(`${name}: ${faults.join('; ')}`);
   }
   assert.deepEqual(wrong, []);
-  assert.ok(total > 250, `${total} cases`);
+  const all = [...results.values()];
+  const exports = new Set(all.map(({ exportName }) => exportName.split(' ').slice(0, 2).join(' ')));
+  const validCount = all.filter(({ valid }) => valid).length;
+  t.diagnostic(`limit inventory: ${exports.size} exports, ${all.length} cases, ${all.length - validCount} invalid, ${validCount} valid; ${measured.length} file-system functions measured`);
+  assert.ok(total > 500, `${total} cases`);
 });
 
 test('DRS-REQ-027 limits are read once at entry: a getter or a later change to the caller\'s object changes nothing read', async () => {

@@ -201,8 +201,9 @@ async function readCaptureOf(runPath) {
   const info = await stat(file).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
   if (info === null) refuse('bad-run-folder', 'the run folder has no capture.json');
   if (!info.isFile()) refuse('bad-input', 'the run\'s capture.json is not a file');
-  // Read through one handle opened with O_NONBLOCK where the platform has it and checked again: a named pipe put in
-  // place of the checked file is refused, not waited on.
+  // Read through one handle opened with O_NONBLOCK on POSIX and checked again: a named pipe put in place of the checked
+  // file is refused, not waited on. Node.js on Windows has no such flag (it is 0 there), so there the check on the
+  // opened handle is all that refuses what is not a file.
   const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
   let text;
   try {
