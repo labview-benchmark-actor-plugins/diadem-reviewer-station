@@ -97,7 +97,15 @@ export function injectedVisaSource(calls, file = 'injected') {
   return async () => (calls ? { calls, file } : null);
 }
 
-async function resolveExistingPath(path, prefixes) {
+/**
+ * `call(path)` for one fs observation (`kind`: lstat, realpath or readlink), made once within the decision `pass` when
+ * one is given, so the prefixes several paths of one decision share are resolved once (#109).
+ */
+function observed(pass, kind, path, call) {
+  return pass ? once(pass, kind, path, () => call(path)) : call(path);
+}
+
+async function resolveExistingPath(path, prefixes, pass) {
   const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
   let head = parse(absolute).root;
   const parts = absolute.slice(head.length).split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean);
@@ -117,7 +125,7 @@ async function resolveExistingPath(path, prefixes) {
       prefixes.add(next);
       let info;
       try {
-        info = await lstat(next);
+        info = await observed(pass, 'lstat', next, lstat);
       } catch (error) {
         if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
         head = next;
@@ -126,7 +134,7 @@ async function resolveExistingPath(path, prefixes) {
       }
       if (!info.isSymbolicLink()) {
         try {
-          head = await realpath(next);
+          head = await observed(pass, 'realpath', next, realpath);
         } catch (error) {
           if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
           head = next;
@@ -140,7 +148,7 @@ async function resolveExistingPath(path, prefixes) {
         cycle.code = 'ELOOP';
         throw cycle;
       }
-      const target = await readlink(next);
+      const target = await observed(pass, 'readlink', next, readlink);
       if (isAbsolute(target)) {
         head = parse(target).root;
         prefixes.add(head);
@@ -421,25 +429,25 @@ const isPermissionError = (error) => error?.code === 'EACCES' || error?.code ===
 /**
  * canonicalCandidates, and `unverified`: null, or the finding for a path whose links DRS was not permitted to inspect
  * (EACCES, EPERM) or could not resolve for a link cycle (ELOOP). Its unresolved part is kept as given, so the folders
- * above it are still checked (#109).
+ * above it are still checked (#109). One walk resolves the path: after each of its components the walk's head is the
+ * real path of that prefix, so every ancestor's canonical path, and every intermediate link target, is a candidate
+ * without resolving each ancestor again from the root. Within the decision `pass`, each path's candidates, and each
+ * lstat, realpath and readlink, are observed once, so the paths of one decision share their common prefixes.
  */
-async function canonicalCandidatesOf(path) {
+function canonicalCandidatesOf(path, pass) {
+  return pass ? once(pass, 'candidates', path, () => resolveCandidates(path, pass)) : resolveCandidates(path);
+}
+
+async function resolveCandidates(path, pass) {
   const candidates = new Set([path]);
   let unverified = null;
-  const add = async (prefix) => {
-    try {
-      candidates.add(await resolveExistingPath(prefix, candidates));
-    } catch (error) {
-      if (!isPermissionError(error) && error?.code !== 'ELOOP') throw error;
-      const at = typeof error.path === 'string' ? error.path : prefix;
-      const why = error.code === 'ELOOP' ? `DRS cannot resolve the links of ${at}, which form a cycle` : `DRS cannot inspect ${at} to resolve its links`;
-      unverified ??= { dir: dirname(at), marker: null, reason: `${why}: ${error.code}`, unverified: error.code };
-    }
-  };
-  await add(path);
-  for (let dir = dirname(path); ; dir = dirname(dir)) {
-    await add(dir);
-    if (dirname(dir) === dir) break;
+  try {
+    candidates.add(await resolveExistingPath(path, candidates, pass));
+  } catch (error) {
+    if (!isPermissionError(error) && error?.code !== 'ELOOP') throw error;
+    const at = typeof error.path === 'string' ? error.path : path;
+    const why = error.code === 'ELOOP' ? `DRS cannot resolve the links of ${at}, which form a cycle` : `DRS cannot inspect ${at} to resolve its links`;
+    unverified = { dir: dirname(at), marker: null, reason: `${why}: ${error.code}`, unverified: error.code };
   }
   return { candidates: [...candidates], unverified };
 }
@@ -477,11 +485,23 @@ export async function lbaZoneOfFile(path) {
 }
 
 /**
+ * lbaZone for `folder` and lbaZoneOfFile for each of `files`, such as a reports folder and the report's files in it, as
+ * one decision: one fresh pass, so the folders they share are observed once, and a call (a recheck too) observes afresh.
+ * A finding that shows ownership is preferred over one DRS could not verify; null means DRS may write every path (#109).
+ */
+export async function lbaZoneOfFiles(folder, files) {
+  const pass = newPass();
+  const zones = [await lbaZoneIn(folder, pass)];
+  for (const file of files) zones.push(await lbaZoneIn(file, pass, true));
+  return definiteFirst(zones);
+}
+
+/**
  * lbaZone within the decision `pass`, so several paths of one decision observe each folder once; with `file`, as
  * lbaZoneOfFile.
  */
 async function lbaZoneIn(path, pass, file = false) {
-  const { candidates, unverified: unresolved } = await canonicalCandidatesOf(path);
+  const { candidates, unverified: unresolved } = await canonicalCandidatesOf(path, pass);
   const inboxes = [];
   for (const candidate of candidates) {
     for (let dir = candidate; ; dir = dirname(dir)) {
@@ -529,9 +549,11 @@ export async function checkStationRoot(stationRoot, runDir, outputs = []) {
   // Every canonical candidate (lbaZone), so a junction that leads into a run or an inbox target and a second one that
   // leads back out is caught (LBA ADR-0102). Each candidate keeps what it would hold, for the message.
   const targets = new Map();
+  // One decision: each folder is observed once for every path, and each call (a recheck too) observes afresh (#109).
+  const pass = newPass();
   // A prefix DRS may not inspect is refused below, by lbaZoneIn, for the same path.
   const addTargets = async (path, what) => {
-    for (const candidate of (await canonicalCandidatesOf(path)).candidates) if (!targets.has(candidate)) targets.set(candidate, what);
+    for (const candidate of (await canonicalCandidatesOf(path, pass)).candidates) if (!targets.has(candidate)) targets.set(candidate, what);
   };
   await addTargets(absolute, 'the run');
   const zonePaths = [{ path: absolute, what: 'the run' }];
@@ -557,8 +579,6 @@ export async function checkStationRoot(stationRoot, runDir, outputs = []) {
       refuse('root-in-run', `the station root ${stationRoot} puts ${what} inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
     }
   }
-  // One decision: each folder is observed once for every path, and each call (a recheck too) observes afresh (#109).
-  const pass = newPass();
   for (const { path, what } of zonePaths) {
     const run = await lbaZoneIn(path, pass);
     if (run?.unverified) {

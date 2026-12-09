@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, enclosingLbaRun, injectedDettSource, isNitracesName, lbaZone, realpathOfExisting,
+  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, enclosingLbaRun, injectedDettSource, isNitracesName, isWithin, lbaZone, realpathOfExisting,
 } from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -715,6 +715,25 @@ syncBuiltinESMExports();
 
 const REPORT_TARGET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'check-report-target.mjs');
 
+// Preloaded into tools/check-report-target.mjs: how often each fs/promises observation is made, by call and path,
+// written as JSON to the file DRS_TEST_COUNT names when the helper exits.
+const COUNT = `data:text/javascript,${encodeURIComponent(`
+import fsPromises from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const counts = {};
+for (const name of ['readdir', 'lstat', 'realpath', 'readlink']) {
+  const original = fsPromises[name];
+  fsPromises[name] = async (path, ...rest) => {
+    const key = name + ' ' + String(path);
+    counts[key] = (counts[key] ?? 0) + 1;
+    return original(path, ...rest);
+  };
+}
+syncBuiltinESMExports();
+process.on('exit', () => writeFileSync(process.env.DRS_TEST_COUNT, JSON.stringify(counts)));
+`)}`;
+
 const utf16Hex = (path) => Array.from({ length: path.length }, (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join('');
 
 /** tools/check-report-target.mjs for a reports folder and the report's files in it. */
@@ -921,6 +940,52 @@ test('T-014.3: a link cycle on a report path gives exit 4 (unverified), not an u
   assert.match(both.stderr, /holds capture\.json/);
   assert.equal((await lbaZone(cyclic))?.unverified, 'ELOOP');
   await refusedRoot(join(first, 'station'), undefined, 'which form a cycle', 'a station root through a link cycle');
+});
+
+/** The observations in `counts` (call and path, as tallied) made more than once on a path within `base`. */
+const repeatedWithin = (counts, base) => [...counts].filter(([key, times]) => times > 1 && isWithin(key.slice(key.indexOf(' ') + 1), base));
+
+test('T-014.5: one decision resolves each prefix of its paths once, rather than every ancestor again from the root, and still checks the folders a link on them leads to (#109)', async (t) => {
+  const base = tempTree(t, 'resolve-once');
+  const owner = join(base, 'owner');
+  const target = join(owner, 'target');
+  mkdirSync(join(target, 'b', 'c', 'd', 'e'), { recursive: true });
+  const link = join(base, 'a', 'link');
+  if (!mustLink(target, link)) return;
+  const station = join(link, 'b', 'c', 'd', 'e', 'f', 'station');
+  const reports = join(station, 'reports');
+  const counts = new Map();
+  const tally = (name) => (path) => counts.set(`${name} ${path}`, (counts.get(`${name} ${path}`) ?? 0) + 1);
+  const spies = { lstat: tally('lstat'), realpath: tally('realpath'), readlink: tally('readlink') };
+  for (const [label, decide, expected] of [
+    ['lbaZone', () => lbaZone(reports), null],
+    ['checkStationRoot with its outputs', () => checkStationRoot(station, undefined, [reports, join(station, 'run.tdms')]), station],
+  ]) {
+    counts.clear();
+    assert.equal(await withFsSpies(spies, decide), expected, label);
+    assert.equal(counts.get(`lstat ${join(base, 'a')}`), 1, `${label}: a shared prefix is observed`);
+    assert.equal(counts.get(`readlink ${link}`), 1, `${label}: the link is read`);
+    assert.deepEqual(repeatedWithin(counts, base), [], `${label}: no prefix is observed twice`);
+  }
+  // Above the link's target, so only the real path's ancestry shows it.
+  writeFileSync(join(owner, 'capture.json'), '{}');
+  assert.equal((await lbaZone(reports))?.dir, owner, 'a folder above the target of a link on the path is still checked');
+  await refusedRoot(station, undefined, `${owner} (it holds capture.json)`, 'a station root through the link');
+});
+
+test('T-014.3: check-report-target checks the reports folder, the PDF and its partial file as one decision, observing each folder they share once (#109)', (t) => {
+  const base = tempTree(t, 'report-once');
+  const reports = join(base, 'operator', 'Documents', 'station', 'reports');
+  mkdirSync(reports, { recursive: true });
+  const counted = join(base, 'counts.json');
+  const paths = [reports, join(reports, 'cursor.pdf'), join(reports, '~partial-cursor-0123abcd')];
+  const run = spawnSync(process.execPath, ['--import', COUNT, REPORT_TARGET, ...paths.map(utf16Hex)],
+    { encoding: 'utf8', env: { ...process.env, DRS_TEST_COUNT: counted } });
+  assert.equal(run.status, 0, run.stderr);
+  const counts = new Map(Object.entries(JSON.parse(readFileSync(counted, 'utf8'))));
+  assert.equal(counts.get(`readdir ${reports}`), 1, 'the reports folder is listed');
+  assert.equal(counts.get(`lstat ${join(reports, 'capture.json')}`), 1, 'the reports folder is checked for a capture marker');
+  assert.deepEqual(repeatedWithin(counts, base), [], 'no folder is listed, and no path observed, twice');
 });
 
 test('T-014.5: a dangling NITraces link cycle fails closed (#108)', async (t) => {
