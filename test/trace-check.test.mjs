@@ -9,7 +9,9 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, injectedVisaSource, TRACE_KINDS } from '../src/convert.mjs';
 import { dettTextExport, ioTraceXmlExport, syntheticVisaCalls, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
-import { checkTraces, traceCheckDetails, TRACE_CHECK_SCHEMA, TRACE_CHECK_TOLERANCE_S } from '../src/trace-check.mjs';
+import {
+  checkTraces, traceCheckDetails, TRACE_CHECK_RULES, TRACE_CHECK_SCHEMA, TRACE_CHECK_TOLERANCE_S, TRACE_REFUSAL_STAGES,
+} from '../src/trace-check.mjs';
 import { readTdms } from '../src/tdms-reader.mjs';
 import { treeDigest } from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -51,6 +53,11 @@ function assertAggregatesOnly(check, s) {
     assert.match(finding.message, /^[A-Z].*\.$/, 'one sentence of message');
     assert.match(finding.fix, /^[A-Z][^]*\.$/, 'one sentence of fix');
     assert.equal(finding.fix.match(/\. [A-Z]/g), null, 'the fix is a single sentence');
+    // DRS-REQ-027 keys a draft's fixed text by these: a reason outside them is one a refusal stage words by default.
+    assert.ok(Object.hasOwn(TRACE_CHECK_RULES, finding.id), `${finding.id} is a rule of TRACE_CHECK_RULES`);
+    assert.ok(TRACE_CHECK_RULES[finding.id].includes(finding.reason)
+      || (TRACE_REFUSAL_STAGES.includes(finding.id) && finding.message.includes(`(${finding.reason})`)),
+    `${finding.id} gives a reason of TRACE_CHECK_RULES, not ${finding.reason}`);
   }
 }
 

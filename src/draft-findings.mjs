@@ -225,6 +225,128 @@ function timingDrafts({ runId, groups, target, environment, t0Ns, steps }) {
   return drafts;
 }
 
+const OFFSET_HINT = 'Use a capture whose capture.json records meta.utcOffsetMinutes and meta.stopUtcOffsetMinutes, or convert the run with --utc-offset.';
+const DETT_ABSOLUTE_HINT = 'In DETT, choose an absolute time of day on the General page of the Options dialog box, then write the .txt again into NITraces with File » Export (Ctrl+E).';
+const DETT_EVENTS_HINT = 'Before the next capture, lower Maximum Events on the Data tab in DETT so the trace stays within the converter\'s limits, then save it into NITraces with File » Save (Ctrl+S).';
+const DETT_SHORTER_HINT = 'Record a shorter DETT trace around the capture, then save its .det and .txt into NITraces.';
+const IOTRACE_CSV_HINT = 'In NI I/O Trace, open the .nitrace with File » Open and use File » Export, Comma Delimited, to write a .csv into NITraces in place of the refused export.';
+const DETT_EDGE_HINT = 'Continue if those events are not needed; next time, start and stop DETT within the trace-check tolerance of the capture.';
+const IOTRACE_EDGE_HINT = 'Continue if those calls are not needed; next time, start and stop NI I/O Trace within the trace-check tolerance of the capture.';
+
+/**
+ * The fixed text of a trace-check draft (DRS-REQ-027): [rule ID, reason code or null, reason, corrective hint], keyed
+ * by the trace check's closed rule set (TRACE_CHECK_RULES of src/trace-check.mjs). Each sentence is a constant: none
+ * holds anything read from the run or from the check's own message and fix, which can name files, counts and times.
+ */
+export const TRACE_FINDING_TEXT = Object.freeze([
+  ['nitraces', 'two-traces', 'NITraces holds two files of one trace kind, so conversion refuses the run.',
+    'Keep one file of each trace kind (.det, .txt, .nitrace, .csv) and one complete NI I/O Trace XML split set in NITraces.'],
+  ['dett-det', 'limit-input', 'The DETT .det trace is larger than the converter reads, so conversion refuses the run.', DETT_EVENTS_HINT],
+  ['dett-det', 'limit-records', 'The DETT .det trace has more records than the converter reads, so conversion refuses the run.', DETT_EVENTS_HINT],
+  ['dett-txt', 'no-utc-offset',
+    'The DETT text export holds local times of day and the run has no capture UTC offset, so its events cannot be dated and conversion refuses the run.',
+    OFFSET_HINT],
+  ['dett-txt', 'dett-text-relative-ambiguous',
+    'The text-only DETT export starts at midnight, as an export in relative time does, so no UTC offset can date it and conversion refuses the run.',
+    'Supply the matching .det with its absolute-time .txt export, or record and export the trace again with an absolute time of day.'],
+  ['dett-txt', 'relative-time', 'The DETT .txt export has relative times, not absolute times of day, so conversion refuses the run.', DETT_ABSOLUTE_HINT],
+  ['dett-txt', 'dett-pair', 'The DETT .txt export does not match its .det event by event, so conversion refuses the run.',
+    'In DETT, open the trace saved as the .det and write its .txt again into NITraces with File » Export (Ctrl+E), with the default columns and an absolute time of day.'],
+  ['dett-txt', 'utc-offset-changes',
+    'The UTC offset of the DETT .txt export changes between events, as across a change of daylight saving time, so conversion refuses the run.',
+    'Record DETT again over a stretch with one UTC offset, then save its .det and .txt into NITraces.'],
+  ['dett-txt', 'time-span',
+    'The times of day of the DETT trace span more than 12 hours or step back in time, so their dates are ambiguous and conversion refuses the run.',
+    'Record DETT again for less than 12 hours around the capture, then save its .det and .txt into NITraces.'],
+  ['dett-txt', 'bad-export', 'The DETT .txt export is not in the format the converter reads, so conversion refuses the run.',
+    'In DETT, write the .txt again into NITraces with File » Export (Ctrl+E), tab-separated with the default columns and an absolute time of day.'],
+  ['dett-txt', 'limit-input', 'The DETT .txt export is larger than the converter reads, so conversion refuses the run.', DETT_SHORTER_HINT],
+  ['dett-txt', 'limit-records', 'The DETT .txt export has more records than the converter reads, so conversion refuses the run.', DETT_SHORTER_HINT],
+  ['utc-offset', 'dett-text-relative-ambiguous',
+    'The DETT .txt export starts at midnight, as an export in relative time does, so the UTC offset of the DETT pair is not trusted and conversion refuses the run.',
+    DETT_ABSOLUTE_HINT],
+  ['utc-offset', 'utc-offset-ambiguous',
+    'The DETT pair gives two UTC offsets a whole day apart and the run records none to choose between them, so conversion refuses the run.',
+    'Convert the run with --utc-offset to give its offset, then open the converted run directly, because the review entry of LBA cannot open it.'],
+  ['utc-offset', 'utc-offset-changes',
+    'The capture UTC offset changes between capture start and stop, so local trace times of day cannot be dated and conversion refuses the run.',
+    'Record the capture and its traces over a stretch with one UTC offset.'],
+  ['utc-offset', 'utc-offset-mismatch',
+    'The UTC offset in capture.json does not agree with another offset for the run, such as the one the DETT pair gives, so conversion refuses the run.',
+    'Write the DETT .txt again on the capture\'s host, with its time zone unchanged and an absolute time of day, and check that capture.json records the capture-time UTC offset.'],
+  ['iotrace-export', 'no-utc-offset',
+    'The NI I/O Trace export holds local times of day and the run has no capture UTC offset, so its calls cannot be dated and conversion refuses the run.',
+    OFFSET_HINT],
+  ['iotrace-export', 'split-traces', 'The NI I/O Trace XML split set is incomplete or inconsistent, so conversion refuses the run.',
+    'Keep one base XML file and its contiguous numbered parts together in NITraces, or export one unsplit XML file.'],
+  ['iotrace-export', 'bad-export', 'The NI I/O Trace export is not in a format the converter reads, so conversion refuses the run.', IOTRACE_CSV_HINT],
+  ['iotrace-export', 'time-span',
+    'The NI I/O Trace export spans more than 12 hours or steps back in time, so its calls cannot be dated and conversion refuses the run.',
+    'Record NI I/O Trace again for less than 12 hours around the capture, and export it into NITraces.'],
+  ['iotrace-export', 'limit-input', 'The NI I/O Trace export is larger than the converter reads, so conversion refuses the run.',
+    'Record NI I/O Trace for a shorter time around the capture, and export it into NITraces.'],
+  ['utc-offset-expected', 'utc-offset-mismatch',
+    'The UTC offset of the run, from capture.json or the DETT pair, differs from the offset the check expected.',
+    'Check the expected offset against the capture-time metadata, not the review machine\'s time zone, and write a disagreeing DETT .txt again on the capture\'s host.'],
+  ['trace-span-limit', 'uniform-limit',
+    'The traces span so long a time around the capture that the converter refuses the Uniform group of the run.',
+    'Replace the traces with ones recorded only around this capture, or remove them from NITraces.'],
+  ['dett-no-events', null, 'The DETT trace has no events, so it cannot be reviewed.',
+    'Record DETT during the capture and save its .det and .txt into NITraces, or remove the empty trace.'],
+  ['dett-no-overlap', null, 'The DETT trace does not overlap the capture, so it belongs to another run.',
+    'Replace the DETT .det and .txt with the ones recorded during this capture, or remove them from NITraces.'],
+  ['dett-before-start', null,
+    'The DETT trace starts before the capture start by more than the trace-check tolerance, so its events there cannot be matched to frames.',
+    DETT_EDGE_HINT],
+  ['dett-after-stop', null,
+    'The DETT trace stops after the capture stop by more than the trace-check tolerance, so its events there cannot be matched to frames.',
+    DETT_EDGE_HINT],
+  ['iotrace-no-calls', null, 'The NI I/O Trace export has no calls, so it cannot be reviewed.',
+    'Record NI I/O Trace during the capture and export it into NITraces, or remove the empty export.'],
+  ['iotrace-no-overlap', null, 'The NI I/O Trace export does not overlap the capture, so it belongs to another run.',
+    'Replace the NI I/O Trace files with the ones recorded during this capture, or remove them from NITraces.'],
+  ['iotrace-before-start', null,
+    'The NI I/O Trace export starts before the capture start by more than the trace-check tolerance, so its calls there cannot be matched to frames.',
+    IOTRACE_EDGE_HINT],
+  ['iotrace-after-stop', null,
+    'The NI I/O Trace export stops after the capture stop by more than the trace-check tolerance, so its calls there cannot be matched to frames.',
+    IOTRACE_EDGE_HINT],
+  ['iotrace-history-depth', null,
+    'The NI I/O Trace export holds exactly as many calls as the default Call history depth of NI I/O Trace and starts after the capture start, so its earlier calls were probably dropped.',
+    'Before the next capture, raise Call history depth in Tools » Options of NI I/O Trace above the number of calls you expect, or turn on file logging, then capture again.'],
+  ['capture-span', null,
+    'The capture.json of the run gives no capture duration, so the timing of the traces against the capture was not checked.',
+    'Select a run that LBA finished recording, or check the trace timing in the review.'],
+  ['dett-txt-missing', null,
+    'The DETT .det has no .txt export, so its events have no VI or event names and the run has no UTC offset from the DETT pair.',
+    'In DETT, use File » Export (Ctrl+E) to write the .txt into the same NITraces folder, with an absolute time of day.'],
+  ['iotrace-export-missing', null,
+    'The NI I/O Trace .nitrace has no .xml or .csv export, and the converter reads only an export, so the review has no I/O Trace calls.',
+    'In NI I/O Trace, open the .nitrace with File » Open and use File » Export, Comma Delimited, to write a .csv into the same NITraces folder.'],
+  ['no-traces', null, 'The run has no DETT or NI I/O Trace files, so the review has no trace channels.',
+    'Continue without traces, or record DETT and NI I/O Trace around the next capture and save them into its NITraces folder.'],
+].map((row) => Object.freeze(row)));
+
+/** The one sentence of a trace-check draft whose rule ID or reason code has no fixed text. */
+export const TRACE_FINDING_FALLBACK = 'This draft has no fixed text for the rule and its reason, so read the reason and the corrective step in the trace-check report of the station for this run.';
+
+const TRACE_FINDING_INDEX = new Map();
+for (const [id, reason, text, hint] of TRACE_FINDING_TEXT) {
+  if (!TRACE_FINDING_INDEX.has(id)) TRACE_FINDING_INDEX.set(id, new Map());
+  TRACE_FINDING_INDEX.get(id).set(reason, `Reason: ${text}\n\nCorrective hint: ${hint}`);
+}
+
+/**
+ * A trace-check draft's body: the rule and level, then the fixed reason and corrective hint for its rule ID and reason
+ * code, or TRACE_FINDING_FALLBACK for a pair without them. The rule ID matched /^[a-z0-9-]+$/ and the level is fail or
+ * warn; nothing else of the finding is written, and its reason is only a key.
+ */
+function traceBody(finding, verdict) {
+  const reason = typeof finding.reason === 'string' ? finding.reason : null;
+  const text = TRACE_FINDING_INDEX.get(finding.id)?.get(reason) ?? TRACE_FINDING_FALLBACK;
+  return `Trace-check rule \`${finding.id}\` reported \`${verdict}\`.\n\n${text}`;
+}
+
 function traceSubject(finding, check) {
   if (finding.id === 'utc-offset') {
     if (check.inputs.dettTxt || check.inputs.dettDet) return 'dett';
@@ -272,7 +394,7 @@ function traceDrafts({ runId, check, instants, target, environment, t0Ns, steps 
         kind: 'trace-check',
         locator,
         title: `Trace check ${verdict}: ${finding.id}`,
-        body: `Trace-check rule \`${finding.id}\` reported \`${verdict}\`.`,
+        body: traceBody(finding, verdict),
         target: LBA_TARGET,
         preselected: true,
         evidence: traceEvidence(finding, check, instants, t0Ns, steps),

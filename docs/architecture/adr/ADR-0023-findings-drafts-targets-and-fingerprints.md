@@ -273,7 +273,16 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    white space in the LabVIEW version become one space, and a version outside
    the recognized forms or the schema's 120-character limit is omitted. The
    committed JSON Schema defines the required fields, kind-specific locator
-   grammar and verdict rules.
+   grammar and verdict rules. A trace-check body states the rule ID and level,
+   then the constant reason and corrective-hint sentences for its rule ID and
+   reason code from `TRACE_FINDING_TEXT` in `src/draft-findings.mjs`: a closed
+   table of 36 rows with one entry for each pair in `TRACE_CHECK_RULES`, the
+   closed enumeration exported by `src/trace-check.mjs`. The reason code is only
+   a lookup key; nothing of the run or of the finding's message or fix text is
+   interpolated, because both can carry run details. A pair without an entry
+   gets one constant sentence pointing to the station's trace-check report. The
+   table changes only the body text; fingerprints, locators, titles, evidence,
+   source digests, `run.tdms` and finding identity are unchanged.
 6. Proposed targets for markers/timing gaps follow the capture's subject:
    IE and AF select their plugins copies; every other or absent subject selects
    LBA. Trace-check drafts target LBA. All targets are fixed repository names,

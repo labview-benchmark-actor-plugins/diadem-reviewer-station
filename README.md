@@ -465,7 +465,12 @@ nanosecond (the first recognized one when several share it). A marker locator
 is `station-marker:<zero-based sidecar index>`. A timing locator is
 `group:<serialized zero-based TDMS group ordinal>|channel:<zero-based channel ordinal>|sample:<earlier-sample index>`;
 the gap is included only when strictly greater than twice the median interval.
-A trace-check locator is `<rule id>|<subject>`. Fingerprints are the first 16
+A trace-check locator is `<rule id>|<subject>`. A trace-check body states the
+rule ID and level, then a constant reason and corrective hint for the rule and
+its reason code from a closed table; it copies nothing from the run or the
+trace check's message, and an unknown rule or reason points to the station's
+trace-check report. Only the body text comes from this table: fingerprints,
+digests and `run.tdms` do not change. Fingerprints are the first 16
 lowercase SHA-256 hex of UTF-8
 `drs-finding/v1|<run_id>|<kind>|<locator>`. The shared exact test vectors,
 including distinct sub-millisecond samples, are in

@@ -48,7 +48,17 @@ function refusalFinding(stage, error, { pairOffset, captureUtcOffset }) {
       fix: 'On the capture\'s host, with its time zone unchanged, use File » Export (Ctrl+E) in DETT to write the .txt again into the same NITraces folder, with an absolute time of day.',
     };
   }
-  const words = {
+  const words = refusalWords(reason, pairOffset)[stage];
+  const [message, fix] = words[reason] ?? words.default;
+  return { id: stage, level: 'fail', reason, message: `${message}, ${REFUSED}.`, fix };
+}
+
+/**
+ * The check's own words, [message, fix], for a refusal at each stage of inspectTraces, by the refusal's code; `default`
+ * words any other code. `reason` and `pairOffset` tailor a few of them.
+ */
+function refusalWords(reason, pairOffset) {
+  return {
     nitraces: {
       'two-traces': ['NITraces holds two files of one trace kind', 'Keep one file of each kind (.det, .txt, .nitrace, .csv) and one valid NI I/O Trace XML split set in NITraces.'],
       default: [`NITraces could not be read (${reason})`, 'Make NITraces a readable folder in the run folder that holds only this run\'s trace files.'],
@@ -91,10 +101,28 @@ function refusalFinding(stage, error, { pairOffset, captureUtcOffset }) {
       'limit-input': ['The NI I/O Trace export is larger than the converter reads', 'Record NI I/O Trace for a shorter time around the capture, and export it into NITraces.'],
       default: [`The NI I/O Trace export could not be read (${reason})`, 'In NI I/O Trace, open the .nitrace with File » Open and use File » Export, Comma Delimited, to write a .csv into NITraces in place of the refused export.'],
     },
-  }[stage];
-  const [message, fix] = words[reason] ?? words.default;
-  return { id: stage, level: 'fail', reason, message: `${message}, ${REFUSED}.`, fix };
+  };
 }
+
+/**
+ * The closed set of trace-check rule IDs, each with the reason codes the check words itself: at a refusal stage, the
+ * codes of its own words (any other code there gets the stage's default words); for every other rule, the one reason
+ * it gives, null for none. DRS-REQ-027's draft bodies take their fixed text from these keys.
+ */
+export const TRACE_CHECK_RULES = Object.freeze(Object.fromEntries([
+  ...Object.entries(refusalWords(null, null))
+    .map(([stage, words]) => [stage, Object.freeze(Object.keys(words).filter((code) => code !== 'default'))]),
+  ['utc-offset-expected', Object.freeze(['utc-offset-mismatch'])],
+  ['trace-span-limit', Object.freeze(['uniform-limit'])],
+  ...[
+    'dett-no-events', 'dett-no-overlap', 'dett-before-start', 'dett-after-stop',
+    'iotrace-no-calls', 'iotrace-no-overlap', 'iotrace-before-start', 'iotrace-after-stop', 'iotrace-history-depth',
+    'capture-span', 'dett-txt-missing', 'iotrace-export-missing', 'no-traces',
+  ].map((id) => [id, Object.freeze([null])]),
+]));
+
+/** The rule IDs of refusals at a stage of inspectTraces, whose reason is the refusal's code, open beyond their words. */
+export const TRACE_REFUSAL_STAGES = Object.freeze(Object.keys(refusalWords(null, null)));
 
 const seconds = (epochUs, t0Ns) => Number(epochUs * 1000n - t0Ns) / 1e9;
 const rounded = (value) => Number(value.toFixed(3));

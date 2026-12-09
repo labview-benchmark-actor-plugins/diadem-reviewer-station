@@ -9,13 +9,15 @@ import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { appendDrafts, draftFindings, findingFingerprint } from '../src/draft-findings.mjs';
+import {
+  appendDrafts, draftFindings, findingFingerprint, TRACE_FINDING_FALLBACK, TRACE_FINDING_TEXT,
+} from '../src/draft-findings.mjs';
 import { encodeTdms, unixMsToNs } from '../src/tdms-writer.mjs';
 import { readTdms } from '../src/tdms-reader.mjs';
 import { validateSchema, assertSupportedSchema } from '../src/json-schema.mjs';
 import { convertRun, detFileDettSource, inspectTraces, RUN_SCHEMA, runSourceDigest, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
 import { dettTextExport, ioTraceXmlExport, syntheticDettTrace, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
-import { checkTraces } from '../src/trace-check.mjs';
+import { checkTraces, TRACE_CHECK_RULES } from '../src/trace-check.mjs';
 import { ioTraceExportSource } from '../src/text-exports.mjs';
 import {
   treeDigest, readCalls, runEntry, skipWithoutPowerShell, stationWithout, writeStub,
@@ -430,6 +432,89 @@ test('DRS-REQ-027 converts a trace-check fail into one preselected LBA draft', {
   assert.equal(findings[0].verdict, 'fail');
   assert.equal(findings[0].proposed_target, 'svelderrainruiz/labview-benchmark-actor');
   assert.equal(findings[0].preselected, true);
+});
+
+const LOCAL_TIME_IOTRACE_BODY = [
+  'Trace-check rule `iotrace-export` reported `fail`.',
+  'Reason: The NI I/O Trace export holds local times of day and the run has no capture UTC offset, so its calls cannot be dated and conversion refuses the run.',
+  'Corrective hint: Use a capture whose capture.json records meta.utcOffsetMinutes and meta.stopUtcOffsetMinutes, or convert the run with --utc-offset.',
+].join('\n\n');
+
+test('DRS-REQ-027 the fixed trace-check text covers every rule ID and reason code of the trace check once, in constant sentences', () => {
+  const keys = TRACE_FINDING_TEXT.map(([id, reason]) => `${id}|${reason}`);
+  assert.equal(new Set(keys).size, keys.length, 'no rule ID and reason code twice');
+  const rules = Object.entries(TRACE_CHECK_RULES).flatMap(([id, reasons]) => reasons.map((reason) => `${id}|${reason}`));
+  assert.deepEqual([...keys].sort(), rules.sort());
+  assert.equal(keys.length, 36);
+  const bodyMax = schema.properties.body_markdown.maxLength;
+  for (const [id, reason, text, hint] of TRACE_FINDING_TEXT) {
+    for (const sentence of [text, hint]) {
+      assert.match(sentence, /^[A-Z][^\n`]*\.$/, `${id}|${reason}: one line, no code span`);
+      assert.equal(sentence.match(/\.\s/g), null, `${id}|${reason}: one sentence`);
+    }
+    const body = `Trace-check rule \`${id}\` reported \`fail\`.\n\nReason: ${text}\n\nCorrective hint: ${hint}`;
+    assert.ok(body.length <= bodyMax, `${id}|${reason}: ${body.length} characters`);
+  }
+  assert.match(TRACE_FINDING_FALLBACK, /^[A-Z][^\n`]*trace-check report[^\n`]*\.$/);
+});
+
+test('DRS-REQ-027 a trace-check draft gives its rule\'s fixed reason and corrective hint: a local-time NI I/O Trace export without a capture UTC offset', async (t) => {
+  const f = await fixture(t, { iotraceOffsetsUs: [2_000_000n] });
+  const result = await draftFindings({ runFolder: f.runDir, stationRoot: f.stationRoot });
+  assert.equal(result.code, 0, result.message);
+  checkDrafts(result.drafts);
+  const trace = result.drafts.filter((draft) => draft.kind === 'trace-check');
+  assert.deepEqual(trace.map(({ locator, verdict }) => [locator, verdict]), [['iotrace-export|iotrace', 'fail']]);
+  assert.equal(trace[0].body_markdown, LOCAL_TIME_IOTRACE_BODY);
+  assert.equal(trace[0].title, 'Trace check fail: iotrace-export');
+  assert.equal(trace[0].fingerprint, findingFingerprint(RUN_ID, 'trace-check', 'iotrace-export|iotrace'));
+});
+
+test('DRS-REQ-027 a trace-check draft body holds no trace file name and nothing of its finding\'s message, fix or reason', async (t) => {
+  const sentinel = `TraceSentinel${randomUUID().replaceAll('-', '')}`;
+  const calls = syntheticVisaCalls(BigInt(START_MS) * 1000n, { offsetsUs: [2_000_000n] });
+  const f = await fixture(t, {
+    traceFiles: {
+      [`${sentinel}File.xml`]: ioTraceXmlExport(calls, { offsetMinutes: 60 }),
+      [`${sentinel}File.nitrace`]: 'invented capture',
+    },
+  });
+  const seeded = (id, level, reason) => ({ id, level, reason, message: `Seeded ${sentinel}Message.`, fix: `Seeded ${sentinel}Fix.` });
+  const hooked = (action) => runNode(['--import', pathToFileURL(join(here, 'helpers', 'trace-check-sentinel-hook.mjs')).href, drsEntry], {
+    env: {
+      DRS_TEST_TRACE_SENTINELS: JSON.stringify({
+        message: ` ${sentinel}Message.`,
+        fix: ` ${sentinel}Fix.`,
+        findings: [
+          seeded('dett-txt', 'fail', `${sentinel}Reason`),
+          seeded('dett-no-events', 'warn', 'constructor'),
+          seeded('constructor', 'warn', null),
+        ],
+      }),
+    },
+    input: JSON.stringify({ action, runFolder: f.runDir, stationRoot: f.stationRoot }),
+  });
+  // The positive control: the check that the drafts read holds every sentinel.
+  const checked = await hooked('check-traces');
+  assert.equal(checked.status, 0, checked.stderr);
+  const { inputs, findings } = JSON.parse(checked.stdout).check;
+  assert.equal(inputs.ioTraceExport && inputs.ioTraceCapture, true, 'the check read the files named with the sentinel');
+  assert.deepEqual(findings.map(({ id, reason }) => [id, reason]), [
+    ['iotrace-export', 'no-utc-offset'], ['dett-txt', `${sentinel}Reason`], ['dett-no-events', 'constructor'], ['constructor', null],
+  ]);
+  assert.ok(findings.every(({ message, fix }) => message.includes(`${sentinel}Message`) && fix.includes(`${sentinel}Fix`)));
+  const result = await hooked('draft-findings');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!result.stdout.includes(sentinel), 'no sentinel in the output');
+  const { drafts } = JSON.parse(result.stdout);
+  checkDrafts(drafts);
+  const fallback = (id, verdict) => `Trace-check rule \`${id}\` reported \`${verdict}\`.\n\n${TRACE_FINDING_FALLBACK}`;
+  assert.deepEqual(drafts.filter((draft) => draft.kind === 'trace-check').map(({ locator, body_markdown }) => [locator, body_markdown]), [
+    ['iotrace-export|iotrace', LOCAL_TIME_IOTRACE_BODY],
+    ['dett-txt|dett', fallback('dett-txt', 'fail')],
+    ['dett-no-events|dett', fallback('dett-no-events', 'warn')],
+    ['constructor|run', fallback('constructor', 'warn')],
+  ]);
 });
 
 test('DRS-REQ-027 drafts a fresh conversion without a station-marker sidecar', async (t) => {
