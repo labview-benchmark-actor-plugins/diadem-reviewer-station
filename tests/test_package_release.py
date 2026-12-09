@@ -15,7 +15,7 @@ from tools.package_release import FILES, GATE, LFS_POINTER, REPOSITORY, git, pac
 
 VALIDATION_FILES = {
     "diadem-support.json", "diadem-support.schema.json", "src/diadem-support.mjs",
-    "src/requirements-schema.mjs", "src/json-schema.mjs",
+    "src/drs-findings-draft.schema.json", "src/requirements-schema.mjs", "src/json-schema.mjs",
     "vendor/ecosystem-requirements/ecosystem-requirements.schema.json",
 }
 
@@ -46,37 +46,56 @@ def _code(text: str, suffix: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(prefixes))
 
 
+def file_references(source: str) -> tuple[set[str], set[str]]:
+    """The station paths a repository script references relatively, and the stub names it resolves in the stub folder."""
+    suffix = Path(source).suffix
+    if suffix not in {".mjs", ".ps1", ".vbs"}:
+        return set(), set()
+    code = _code((REPO / source).read_text(encoding="utf-8"), suffix)
+    here = posixpath.dirname(source)
+    found, stubs = [], set()
+    if suffix == ".mjs":
+        found += [posixpath.join(here, ref) for ref in re.findall(
+            r"""(?:\bfrom\s+|\bimport\(\s*|\bnew URL\(\s*)['"](\.{1,2}/[^'"]*)['"]""", code)]
+        for name, folder in re.findall(
+                r"""const (\w+) = fileURLToPath\(new URL\(['"](\.{1,2}/[^'"]*/)['"], import\.meta\.url\)\)""", code):
+            found += [posixpath.join(here, folder, ref) for ref in re.findall(
+                rf"""\bjoin\({name},\s*['"]([^'"]+)['"]\)""", code)]
+        stubs |= set(re.findall(r"""\bjoin\(stub,\s*['"]([^'"]+)['"]\)""", code))
+    elif suffix == ".ps1":
+        found += [f"tools/{ref}" for ref in re.findall(r"Join-Path\s+\$PSScriptRoot\s+'([^']+)'", code)]
+        found += re.findall(r"Join-Path\s+\(Split-Path\s+-Parent\s+\$PSScriptRoot\)\s+'([^']+)'", code)
+        found += [f"diadem/{ref}" for ref in re.findall(r"'([\w.-]+\.vbs)'", code)]
+        found += [f"tools/{ref}" for ref in re.findall(r"\btools[\\/]([\w.-]+\.(?:ps1|mjs))", code)]
+        stubs |= set(re.findall(r"Join-Path\s+\$env:DRS_DIADEM_STUB\s+'([^']+)'", code))
+    else:
+        found += [f"diadem/{ref}" for ref in re.findall(r'\bScript(?:Include|Start|CmdAdd)\(\s*"([^"]+)"', code)]
+        # launch.vbs passes review.vbs the station's tools folder; the scripts load .vbs from their own folder.
+        found += [f"diadem/{ref}" if ref.endswith(".vbs") else f"tools/{ref}" for ref in re.findall(
+            r'\bBuildPath\([^,()]+,\s*"([\w.-]+\.(?:vbs|mjs|ps1))"\)', code)]
+    return {posixpath.normpath(ref.replace("\\", "/")) for ref in found}, stubs
+
+
 def packaged_references() -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     """(source, station path) for every relative file reference in a packaged script; and the stub references."""
     refs, stubs = set(), set()
     for source in FILES:
-        suffix = Path(source).suffix
-        if suffix not in {".mjs", ".ps1", ".vbs"}:
-            continue
-        code = _code((REPO / source).read_text(encoding="utf-8"), suffix)
-        here = posixpath.dirname(source)
-        found = []
-        if suffix == ".mjs":
-            found += [posixpath.join(here, ref) for ref in re.findall(
-                r"""(?:\bfrom\s+|\bimport\(\s*|\bnew URL\(\s*)['"](\.{1,2}/[^'"]*)['"]""", code)]
-            for name, folder in re.findall(
-                    r"""const (\w+) = fileURLToPath\(new URL\(['"](\.{1,2}/[^'"]*/)['"], import\.meta\.url\)\)""", code):
-                found += [posixpath.join(here, folder, ref) for ref in re.findall(
-                    rf"""\bjoin\({name},\s*['"]([^'"]+)['"]\)""", code)]
-            stubs |= {(source, ref) for ref in re.findall(r"""\bjoin\(stub,\s*['"]([^'"]+)['"]\)""", code)}
-        elif suffix == ".ps1":
-            found += [f"tools/{ref}" for ref in re.findall(r"Join-Path\s+\$PSScriptRoot\s+'([^']+)'", code)]
-            found += re.findall(r"Join-Path\s+\(Split-Path\s+-Parent\s+\$PSScriptRoot\)\s+'([^']+)'", code)
-            found += [f"diadem/{ref}" for ref in re.findall(r"'([\w.-]+\.vbs)'", code)]
-            found += [f"tools/{ref}" for ref in re.findall(r"\btools[\\/]([\w.-]+\.(?:ps1|mjs))", code)]
-            stubs |= {(source, ref) for ref in re.findall(r"Join-Path\s+\$env:DRS_DIADEM_STUB\s+'([^']+)'", code)}
-        else:
-            found += [f"diadem/{ref}" for ref in re.findall(r'\bScript(?:Include|Start|CmdAdd)\(\s*"([^"]+)"', code)]
-            # launch.vbs passes review.vbs the station's tools folder; the scripts load .vbs from their own folder.
-            found += [f"diadem/{ref}" if ref.endswith(".vbs") else f"tools/{ref}" for ref in re.findall(
-                r'\bBuildPath\([^,()]+,\s*"([\w.-]+\.(?:vbs|mjs|ps1))"\)', code)]
-        refs |= {(source, posixpath.normpath(ref.replace("\\", "/"))) for ref in found}
+        targets, stub_names = file_references(source)
+        refs |= {(source, target) for target in targets}
+        stubs |= {(source, name) for name in stub_names}
     return refs, stubs
+
+
+def reference_closure(entries: list[str]) -> set[str]:
+    """The entries and every file they reference, transitively, read from the repository rather than FILES."""
+    closure, pending = set(), list(entries)
+    while pending:
+        source = pending.pop()
+        if source in closure:
+            continue
+        closure.add(source)
+        pending += [target for target in file_references(source)[0] if (REPO / target).is_file()]
+    return closure
 
 
 class PackageReleaseTest(unittest.TestCase):
@@ -168,6 +187,42 @@ class PackageReleaseTest(unittest.TestCase):
         self.assertEqual((answer["anchor"], answer["anchorA"], answer["anchorB"]), ('marker "m-1234-1"', "1.2345", "1.5"))
         for key in ("tdms", "compareTdms"):
             self.assertTrue(Path(answer[key]).is_file(), key)
+
+    def test_unpacked_release_drafts_findings(self) -> None:
+        """DRS-REQ-027: the archive itself, not the manifest that built it, holds the findings entry and every file it
+        loads, and its Node.js step drafts findings from a run converted there."""
+        version = json.loads((REPO / "package.json").read_bytes())["version"]
+        package = json.dumps({"version": version if version != "0.0.0" else "0.1.0"}).encode()
+        root, out, commit = self.fixture(real=True, changed={"package.json": package})
+        target = package_release(root, commit, out, native_evidence=offline_evidence)
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        unpacked = work / "station"
+        with zipfile.ZipFile(target) as archive:
+            archive.extractall(unpacked)
+            archived = set(archive.namelist())
+        closure = reference_closure(["tools/draft-findings.ps1"])
+        self.assertLessEqual({"tools/draft-findings.ps1", "tools/drs-entry.ps1", "tools/drs-entry.mjs",
+                              "src/draft-findings.mjs", "src/drs-findings-draft.schema.json", "src/json-schema.mjs",
+                              "src/convert.mjs", "src/trace-check.mjs", "src/tdms-reader.mjs"}, closure)
+        self.assertEqual(sorted(closure - archived), [], "the findings entry loads files the archive lacks")
+        self.assertEqual(sorted(name for name in closure if not (unpacked / name).is_file()), [])
+        run = lambda *args, stdin="": subprocess.run(  # noqa: E731
+            ["node", *args], cwd=unpacked, input=stdin, capture_output=True, text=True, encoding="utf-8",
+            timeout=120, check=False)
+        script = ("import { writeSyntheticRun } from './src/synthetic-run.mjs'; "
+                  "import { convertRun } from './src/convert.mjs'; const [parent, stationRoot] = process.argv.slice(1); "
+                  "const run = await writeSyntheticRun(parent, { dett: false, visa: false, gpu: false, markers: [], "
+                  "resources: { atMs: [0, 1, 2, 5, 6, 7], disks: [], counters: [] } }); "
+                  "await convertRun({ runDir: run.runDir, stationRoot }); console.log(JSON.stringify(run.runDir));")
+        made = run("--input-type=module", "-e", script, str(work / "runs"), str(work / "out"))
+        self.assertEqual(made.returncode, 0, made.stderr)
+        request = json.dumps({"action": "draft-findings", "runFolder": json.loads(made.stdout),
+                              "stationRoot": str(work / "out")})
+        result = run("tools/drs-entry.mjs", stdin=request)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual(answer["code"], 0)
+        self.assertIn("timing-gap", {draft["kind"] for draft in answer["drafts"]})
 
     def test_refuse_a_missing_runtime_file_without_creating_outputs(self) -> None:
         root, out, commit = self.fixture(missing="diadem-support.json")

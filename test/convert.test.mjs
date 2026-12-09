@@ -12,6 +12,7 @@ import { convertRun, ConvertRefusal, GROUP_NAMES, INPUT_NAMES, injectedDettSourc
 import { syntheticDettTrace, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { verifyApproval } from './helpers/approvals.mjs';
 import { readTdms, tdmsTimeToUnixNs } from './helpers/tdms-read.mjs';
+import { expectedSourceDigest } from './helpers/source-digest.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 import { TRACE_NAME, verifiedPublicTrace } from './lba-public-trace.mjs';
 
@@ -163,11 +164,12 @@ test('T-005.3: every Uniform channel is a waveform with no Time_s or Time', asyn
 test('T-005.4: the root holds the properties of ADR-0002 and ADR-0009', async () => {
   const { run, tdms } = await convertSynthetic();
   const root = tdms.properties;
-  const adr0002 = ['drs_schema', 'lba_run', 'lba_run_dir', 't0_utc', 't0_unix_ms', 'utc_offset_minutes', 'utc_offset_source', 'reference_clock', 'frame_clock', 'absent_inputs'];
+  const adr0002 = ['drs_schema', 'lba_run', 'lba_run_dir', 'source_digest', 't0_utc', 't0_unix_ms', 'utc_offset_minutes', 'utc_offset_source', 'reference_clock', 'frame_clock', 'absent_inputs'];
   const adr0009 = ['lba_run', 't0_utc', 'duration_s', 'frame_clock', 'frame_count', 'dett_event_count', 'visa_call_count', 'marker_count', 'absent_inputs', 'utc_offset_source', 'workload', 'plane', 'source'];
   for (const name of [...adr0002, ...adr0009]) assert.ok(name in root, name);
   assert.equal(root.lba_run, run.runName);
   assert.equal(root.lba_run_dir, run.runDir);
+  assert.equal(root.source_digest, await expectedSourceDigest(run.runDir));
   assert.equal(root.frame_clock, 'recorder');
   assert.deepEqual([root.frame_count, root.dett_event_count, root.visa_call_count, root.marker_count], [24, 8, 3, 3]);
   assert.equal(root.duration_s, Math.round(run.expected.Frames.at(-1) * 1e9) / 1e9);

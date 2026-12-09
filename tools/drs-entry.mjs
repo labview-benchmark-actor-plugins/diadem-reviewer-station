@@ -19,6 +19,11 @@
 //                                                                                 (DRS-REQ-024): {"code":0,"check":
 //                                                                                 {...}}; nothing is written and
 //                                                                                 DIAdem is not detected
+//   {"action":"draft-findings","runFolder":<dir>,"stationRoot":<dir>,             reads the already-converted
+//    "expectUtcOffset":"+hh:mm"?}                                                 run and prints
+//                                                                                 drs-findings-draft@1 objects
+//                                                                                 (DRS-REQ-027); no writes,
+//                                                                                 GitHub or DIAdem
 //
 // Nothing is written before the station root and the DIAdem release are accepted. The DIAdem check reads the 64-bit
 // registration only; it never starts DIAdem or inspects its license. DRS_DIADEM_STUB (tests only) names a folder
@@ -250,6 +255,21 @@ async function checkTracesAction({ runFolder, expectUtcOffset }) {
   }
 }
 
+async function draftFindingsAction(request) {
+  let draftFindings;
+  try {
+    ({ draftFindings } = await import('../src/draft-findings.mjs'));
+  } catch {
+    return failure(
+      CODE.station,
+      'The station is incomplete: the findings module could not be loaded. Reinstall the pinned station release and retry.',
+    );
+  }
+  // Only the operator's fields: the verification budget is the station's (ADR-0023 decision 1), not the request's.
+  const { runFolder, stationRoot, expectUtcOffset } = request;
+  return draftFindings({ runFolder, stationRoot, expectUtcOffset });
+}
+
 async function main() {
   const version = process.versions.node;
   if (!(Number(version.split('.')[0]) >= MINIMUM_NODE)) {
@@ -267,6 +287,7 @@ async function main() {
     if (request?.action === 'compare') return await compare(request);
     if (request?.action === 'requirements') return await requirements(request);
     if (request?.action === 'check-traces') return await checkTracesAction(request);
+    if (request?.action === 'draft-findings') return await draftFindingsAction(request);
     return failure(CODE.station, 'The station entry received an unknown request. Run a tools/open-*.ps1 entry rather than this file.');
   } catch (error) {
     return failure(CODE.station, `The station failed unexpectedly: ${clause(error?.message)}. Reinstall the pinned station release and retry.`);
@@ -277,5 +298,5 @@ const result = await main();
 const line = JSON.stringify(result);
 // The check's line is ASCII only, so it reads the same in any console code page; JSON readers decode the \u escapes.
 const ascii = (text) => text.replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
-process.stdout.write(`${result.check ? ascii(line) : line}\n`);
+process.stdout.write(`${result.check || result.drafts ? ascii(line) : line}\n`);
 process.exitCode = result.code;

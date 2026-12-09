@@ -8,9 +8,11 @@
 // result holds aggregates only: counts, seconds from the capture start, UTC offsets and codes, never a path, a file
 // name, a file's content or an event's text. The messages are the check's own, written from each refusal's code.
 
-import { readFile, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { ConvertRefusal, RUN_DIRECTORY, inspectTraces, readCapture, traceKindOf, traceUniformLimit } from './convert.mjs';
+import { dettOptions } from './dett.mjs';
 import { refuse } from './refusal.mjs';
 import { unixMsToNs } from './tdms-writer.mjs';
 import { checkUtcOffset, formatUtcOffset } from './text-exports.mjs';
@@ -46,7 +48,17 @@ function refusalFinding(stage, error, { pairOffset, captureUtcOffset }) {
       fix: 'On the capture\'s host, with its time zone unchanged, use File » Export (Ctrl+E) in DETT to write the .txt again into the same NITraces folder, with an absolute time of day.',
     };
   }
-  const words = {
+  const words = refusalWords(reason, pairOffset)[stage];
+  const [message, fix] = words[reason] ?? words.default;
+  return { id: stage, level: 'fail', reason, message: `${message}, ${REFUSED}.`, fix };
+}
+
+/**
+ * The check's own words, [message, fix], for a refusal at each stage of inspectTraces, by the refusal's code; `default`
+ * words any other code. `reason` and `pairOffset` tailor a few of them.
+ */
+function refusalWords(reason, pairOffset) {
+  return {
     nitraces: {
       'two-traces': ['NITraces holds two files of one trace kind', 'Keep one file of each kind (.det, .txt, .nitrace, .csv) and one valid NI I/O Trace XML split set in NITraces.'],
       default: [`NITraces could not be read (${reason})`, 'Make NITraces a readable folder in the run folder that holds only this run\'s trace files.'],
@@ -89,13 +101,80 @@ function refusalFinding(stage, error, { pairOffset, captureUtcOffset }) {
       'limit-input': ['The NI I/O Trace export is larger than the converter reads', 'Record NI I/O Trace for a shorter time around the capture, and export it into NITraces.'],
       default: [`The NI I/O Trace export could not be read (${reason})`, 'In NI I/O Trace, open the .nitrace with File » Open and use File » Export, Comma Delimited, to write a .csv into NITraces in place of the refused export.'],
     },
-  }[stage];
-  const [message, fix] = words[reason] ?? words.default;
-  return { id: stage, level: 'fail', reason, message: `${message}, ${REFUSED}.`, fix };
+  };
 }
+
+/**
+ * The closed set of trace-check rule IDs, each with the reason codes the check words itself: at a refusal stage, the
+ * codes of its own words (any other code there gets the stage's default words); for every other rule, the one reason
+ * it gives, null for none. DRS-REQ-027's draft bodies take their fixed text from these keys.
+ */
+export const TRACE_CHECK_RULES = Object.freeze(Object.fromEntries([
+  ...Object.entries(refusalWords(null, null))
+    .map(([stage, words]) => [stage, Object.freeze(Object.keys(words).filter((code) => code !== 'default'))]),
+  ['utc-offset-expected', Object.freeze(['utc-offset-mismatch'])],
+  ['trace-span-limit', Object.freeze(['uniform-limit'])],
+  ...[
+    'dett-no-events', 'dett-no-overlap', 'dett-before-start', 'dett-after-stop',
+    'iotrace-no-calls', 'iotrace-no-overlap', 'iotrace-before-start', 'iotrace-after-stop', 'iotrace-history-depth',
+    'capture-span', 'dett-txt-missing', 'iotrace-export-missing', 'no-traces',
+  ].map((id) => [id, Object.freeze([null])]),
+]));
+
+/** The rule IDs of refusals at a stage of inspectTraces, whose reason is the refusal's code, open beyond their words. */
+export const TRACE_REFUSAL_STAGES = Object.freeze(Object.keys(refusalWords(null, null)));
 
 const seconds = (epochUs, t0Ns) => Number(epochUs * 1000n - t0Ns) / 1e9;
 const rounded = (value) => Number(value.toFixed(3));
+const LABVIEW_EPOCH_NS = 2_082_844_800n * 1_000_000_000n;
+const DETT_TIMESTAMP = /^(\d{1,29})(?:\.(\d{1,28}))?$/;
+const floorUs = (ns) => (ns - (((ns % 1000n) + 1000n) % 1000n)) / 1000n;
+
+/**
+ * A stamp's exact Unix ns: a dated export's `epochNs`, or a .det event's decimal `timeStamp` when it is a whole
+ * number of ns. Null when the source keeps no exact instant or it disagrees with the stamp's `epochUs`.
+ */
+function exactNs(item) {
+  let ns = null;
+  if (typeof item?.epochNs === 'bigint') {
+    ns = item.epochNs;
+  } else if (typeof item?.timeStamp === 'string') {
+    const match = DETT_TIMESTAMP.exec(item.timeStamp);
+    const fraction = match?.[2] ?? '';
+    if (match !== null && /^0*$/.test(fraction.slice(9))) {
+      ns = BigInt(match[1]) * 1_000_000_000n + BigInt(fraction.slice(0, 9).padEnd(9, '0')) - LABVIEW_EPOCH_NS;
+    }
+  }
+  return ns !== null && typeof item.epochUs === 'bigint' && floorUs(ns) === item.epochUs ? ns : null;
+}
+
+/**
+ * The exact first and last Unix ns of the stamps that timing() measures, each decided on its own from the stamps in
+ * its microsecond (the one timing() reports): an inexact stamp may lie anywhere in its microsecond, so an endpoint
+ * whose microsecond holds one is null, whatever the stamps elsewhere are. Null when no stamp has an `epochUs`.
+ */
+function exactExtent(items) {
+  if (!Array.isArray(items)) return null;
+  let firstUs = null;
+  let lastUs = null;
+  for (const item of items) {
+    if (typeof item?.epochUs !== 'bigint') continue;
+    if (firstUs === null || item.epochUs < firstUs) firstUs = item.epochUs;
+    if (lastUs === null || item.epochUs > lastUs) lastUs = item.epochUs;
+  }
+  if (firstUs === null) return null;
+  const endpoint = (us, later) => {
+    let found = null;
+    for (const item of items) {
+      if (item?.epochUs !== us) continue;
+      const ns = exactNs(item);
+      if (ns === null) return null;
+      if (found === null || (later ? ns > found : ns < found)) found = ns;
+    }
+    return found;
+  };
+  return { firstNs: endpoint(firstUs, false), lastNs: endpoint(lastUs, true) };
+}
 
 /** { count, firstS, lastS } of the stamps' `epochUs` in seconds after T0: null for what is unknown. */
 function timing(items, t0Ns) {
@@ -150,8 +229,19 @@ async function readCaptureOf(runPath) {
   const info = await stat(file).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
   if (info === null) refuse('bad-run-folder', 'the run folder has no capture.json');
   if (!info.isFile()) refuse('bad-input', 'the run\'s capture.json is not a file');
+  // Read through one handle opened with O_NONBLOCK on POSIX and checked again: a named pipe put in place of the checked
+  // file is refused, not waited on. Node.js on Windows has no such flag (it is 0 there), so there the check on the
+  // opened handle is all that refuses what is not a file.
+  const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  let text;
   try {
-    return readCapture(await readFile(file, 'utf8'));
+    if (!(await handle.stat()).isFile()) refuse('bad-input', 'the run\'s capture.json is not a file');
+    text = await handle.readFile('utf8');
+  } finally {
+    await handle.close();
+  }
+  try {
+    return readCapture(text);
   } catch (error) {
     if (error instanceof ConvertRefusal) refuse(error.code, `the run's capture.json was refused (${error.code})`);
     throw error;
@@ -167,10 +257,24 @@ async function readCaptureOf(runPath) {
  * @param {string} options.runDir the LBA run folder, named run-<uuid>
  * @param {number} [options.expectUtcOffset] expected UTC offset, in minutes east of UTC
  * @param {Function} [options.dett] the DETT source, as convertRun's
- * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
+ * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source and a text-only
+ *   DETT export's record limit; checked and copied (dettOptions) before anything is read, also when `dett` is given,
+ *   so an invalid limit is refused with a RangeError and opens nothing. The check takes no source digest and has no
+ *   opaque-reader guard: those are convertRun's (ADR-0023 decision 1).
  * @param {Function} [options.visa] the NI I/O Trace source, as convertRun's
  */
-export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = {}, visa }) {
+export async function checkTraces(options) {
+  return (await traceCheckDetails(options)).check;
+}
+
+/**
+ * checkTraces' result as `check`, with `instants`: for `dett` and `ioTrace`, { firstNs, lastNs } as exact Unix ns of
+ * the stamps behind firstS and lastS, each null when the trace source does not keep that end exactly (DRS-REQ-027
+ * matches a step marker only at an exact instant), or null for a trace without stamps. The instants are not part of
+ * drs-trace-check@1.
+ */
+export async function traceCheckDetails({ runDir, expectUtcOffset, dett, dettLimits = {}, visa }) {
+  const dettOpts = dettOptions(dettLimits);
   if (expectUtcOffset !== undefined) checkUtcOffset(expectUtcOffset, 'expectUtcOffset');
   const runPath = resolve(runDir);
   if (!RUN_DIRECTORY.test(basename(runPath))) refuse('bad-run-folder', 'the folder is not an LBA run folder (run-<uuid>)');
@@ -185,7 +289,7 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
   let refusal = null;
   try {
     traces = await inspectTraces({
-      runPath, t0Ns, dett, dettLimits, ...(visa ? { visa } : {}),
+      runPath, t0Ns, dett, dettLimits: dettOpts, ...(visa ? { visa } : {}),
       captureUtcOffset: capture.meta.utcOffsetMinutes, stopUtcOffset: capture.meta.stopUtcOffsetMinutes, progress,
     });
   } catch (error) {
@@ -285,7 +389,7 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
   }
 
   const verdict = FINDING_LEVELS.find((level) => findings.some((f) => f.level === level)) ?? 'pass';
-  return {
+  const check = {
     schema: TRACE_CHECK_SCHEMA,
     verdict,
     inputs,
@@ -295,4 +399,9 @@ export async function checkTraces({ runDir, expectUtcOffset, dett, dettLimits = 
     ioTrace: { calls: visaTiming.count, firstS: visaTiming.firstS, lastS: visaTiming.lastS },
     findings,
   };
+  const instants = {
+    dett: dettTrace ? exactExtent(dettTrace.events) : null,
+    ioTrace: traces?.visaSource ? exactExtent(traces.visaSource.calls) : null,
+  };
+  return { check, instants };
 }

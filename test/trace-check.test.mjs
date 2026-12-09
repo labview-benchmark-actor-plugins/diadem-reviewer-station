@@ -9,7 +9,10 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { convertRun, ConvertRefusal, injectedDettSource, injectedVisaSource, TRACE_KINDS } from '../src/convert.mjs';
 import { dettTextExport, ioTraceXmlExport, syntheticVisaCalls, timeOfDayText, writeSyntheticRun } from '../src/synthetic-run.mjs';
-import { checkTraces, TRACE_CHECK_SCHEMA, TRACE_CHECK_TOLERANCE_S } from '../src/trace-check.mjs';
+import {
+  checkTraces, traceCheckDetails, TRACE_CHECK_RULES, TRACE_CHECK_SCHEMA, TRACE_CHECK_TOLERANCE_S, TRACE_REFUSAL_STAGES,
+} from '../src/trace-check.mjs';
+import { readTdms } from '../src/tdms-reader.mjs';
 import { treeDigest } from './helpers/open-review.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
@@ -50,6 +53,11 @@ function assertAggregatesOnly(check, s) {
     assert.match(finding.message, /^[A-Z].*\.$/, 'one sentence of message');
     assert.match(finding.fix, /^[A-Z][^]*\.$/, 'one sentence of fix');
     assert.equal(finding.fix.match(/\. [A-Z]/g), null, 'the fix is a single sentence');
+    // DRS-REQ-027 keys a draft's fixed text by these: a reason outside them is one a refusal stage words by default.
+    assert.ok(Object.hasOwn(TRACE_CHECK_RULES, finding.id), `${finding.id} is a rule of TRACE_CHECK_RULES`);
+    assert.ok(TRACE_CHECK_RULES[finding.id].includes(finding.reason)
+      || (TRACE_REFUSAL_STAGES.includes(finding.id) && finding.message.includes(`(${finding.reason})`)),
+    `${finding.id} gives a reason of TRACE_CHECK_RULES, not ${finding.reason}`);
   }
 }
 
@@ -192,7 +200,16 @@ test('T-028.2: a Linux run converts identically with foreign absolute metadata p
   await writeFile(path, JSON.stringify(capture));
   const before = await treeDigest(s.run.runDir);
   await convertRun({ runDir: s.run.runDir, stationRoot: s.station });
-  assert.deepEqual(await readFile(tdmsPath), original);
+  // Only source_digest, the fingerprint of the input bytes (ADR-0023), may differ: capture.json's bytes changed.
+  const converted = await readFile(tdmsPath);
+  const digestOf = (bytes) => readTdms(bytes).properties.source_digest;
+  assert.notEqual(digestOf(converted), digestOf(original));
+  const withoutDigest = (bytes) => {
+    const text = bytes.toString('latin1');
+    assert.equal(text.split(digestOf(bytes)).length, 2);
+    return Buffer.from(text.replace(digestOf(bytes), '0'.repeat(64)), 'latin1');
+  };
+  assert.deepEqual(withoutDigest(converted), withoutDigest(original));
   assert.equal(await treeDigest(s.run.runDir), before);
   const result = await check(s);
   assert.deepEqual(result.findings, []);
@@ -272,6 +289,32 @@ test('T-024.4: a trace with no events or calls, or none within the capture, fail
   const late = await check(s, { dett: dett([-3_250_000, 1]) });
   assert.match(late.findings[0].message, /starts 3\.25 s before the capture start, more than the 2 s tolerance/);
   assert.deepEqual(late.dett, { events: 2, firstS: -3.25, lastS: 0.000001 });
+});
+
+test('T-027: each end of a trace keeps its exact instant when only a stamp elsewhere is not whole nanoseconds', async () => {
+  const s = await syntheticRun({ dett: false });
+  const t0Ns = s.run.t0Us * 1000n;
+  // A .det time stamp: decimal seconds since 1904; `extra` digits beyond the ninth make it inexact.
+  const stamp = (offsetNs, extra = '') => {
+    const ns = t0Ns + offsetNs;
+    const labviewNs = ns + 2_082_844_800n * 1_000_000_000n;
+    const timeStamp = `${labviewNs / 1_000_000_000n}.${(labviewNs % 1_000_000_000n).toString().padStart(9, '0')}${extra}`;
+    return { timeStamp, epochUs: ns / 1000n };
+  };
+  const instants = async (stamps) => (await traceCheckDetails({
+    runDir: s.run.runDir,
+    ...pairWith({
+      isOverflowed: false, startIndex: 0, messageCount: stamps.length,
+      events: stamps.map((item, index) => ({ index, eventType: 25, evtSubType: 0, threadID: 1, callChainID: 1, ...item })),
+    }),
+  })).instants.dett;
+  const [at2, at4] = [t0Ns + 2_000_000_000n, t0Ns + 4_000_000_000n];
+  // +3.0000000001 s lies between the ends, so neither end is in doubt.
+  assert.deepEqual(await instants([stamp(2_000_000_000n), stamp(3_000_000_000n, '1'), stamp(4_000_000_000n)]), { firstNs: at2, lastNs: at4 });
+  // An inexact stamp in an end's own microsecond may be that end, so that end alone is unknown.
+  assert.deepEqual(await instants([stamp(2_000_000_000n), stamp(2_000_000_000n, '1'), stamp(4_000_000_000n)]), { firstNs: null, lastNs: at4 });
+  assert.deepEqual(await instants([stamp(2_000_000_000n), stamp(4_000_000_000n), stamp(4_000_000_000n, '1')]), { firstNs: at2, lastNs: null });
+  assert.deepEqual(await instants([stamp(2_000_000_000n, '1')]), { firstNs: null, lastNs: null });
 });
 
 test('T-024.4: an export of exactly 1000 calls that starts after the tolerance warns that earlier calls were dropped', async () => {

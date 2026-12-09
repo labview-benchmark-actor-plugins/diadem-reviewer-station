@@ -2,7 +2,7 @@ exit: 0
 stdout:
 {
  "tdms": "<station>/run-<uuid>/run.tdms",
- "bytes": 29759,
+ "bytes": 29848,
  "groups": {
   "Frames": 24,
   "Resources": 30,
