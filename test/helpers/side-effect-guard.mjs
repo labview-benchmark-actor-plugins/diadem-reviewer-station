@@ -1,7 +1,8 @@
 // Loaded with `node --import` (or NODE_OPTIONS) before a station command, this hook denies and records every file
-// system write and every network use of the Node.js process: a transient file that is created and removed again, or
-// a request to loopback, leaves no trace in a tree digest but is caught here. At exit it writes
-// { pid, violations } as JSON to DRS_SIDE_EFFECT_LOG, a path outside the trees under test. Reads stay allowed.
+// system write and every network use of the Node.js process: a transient file that is created and removed again, a
+// permission change through a read-only file handle, or a request to loopback, leaves no trace in a tree digest but
+// is caught here. At exit it writes { pid, violations } as JSON to DRS_SIDE_EFFECT_LOG, a path outside the trees
+// under test. Reads stay allowed.
 import dgram from 'node:dgram';
 import dns from 'node:dns';
 import fs from 'node:fs';
@@ -12,6 +13,7 @@ import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import tls from 'node:tls';
+import { fileURLToPath } from 'node:url';
 
 const logPath = process.env.DRS_SIDE_EFFECT_LOG;
 const writeLog = fs.writeFileSync;
@@ -55,6 +57,14 @@ const openAllowed = (_path, flags) => {
 guard(fs, 'open', 'fs.open for writing', openAllowed);
 guard(fs, 'openSync', 'fs.openSync for writing', openAllowed);
 guard(fsp, 'open', 'fs.promises.open for writing', openAllowed);
+// A handle opened for reading may still change its file's metadata (chmod, chown and utimes work on a read-only
+// descriptor), so every mutating FileHandle method is guarded on the class that fs.promises.open returns.
+const probe = await fsp.open(fileURLToPath(import.meta.url), 'r');
+const fileHandle = Object.getPrototypeOf(probe);
+await probe.close();
+for (const name of ['chmod', 'chown', 'utimes', 'truncate', 'write', 'writev', 'writeFile', 'appendFile', 'createWriteStream']) {
+  guard(fileHandle, name, `FileHandle.${name}`);
+}
 // Only the process's own stdout and stderr may be written by descriptor.
 const stdio = (fd) => fd === 1 || fd === 2;
 for (const name of ['write', 'writeSync', 'writev', 'writevSync']) guard(fs, name, `fs.${name}`, stdio);

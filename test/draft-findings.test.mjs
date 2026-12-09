@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
-import fsp, { open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import fsp, { chmod, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { mkdir, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
@@ -701,25 +701,31 @@ test('DRS-REQ-027 returns the fixed path-free refusal when tools/drs-entry.mjs i
   assert.deepEqual(await readCalls(f.stub), []);
 });
 
-test('DRS-REQ-027 side-effect guard: a transient write and loopback requests that a tree digest misses are caught', async () => {
+test('DRS-REQ-027 side-effect guard: a transient write, a permission change through a read-only handle and loopback requests that a tree digest misses are caught', async () => {
   const dir = join(work.dir, `negative-control-${randomUUID().slice(0, 8)}`);
   await mkdir(dir, { recursive: true });
+  const kept = join(dir, 'kept.txt');
+  await writeFile(kept, 'kept');
+  const writable = async () => ((await stat(kept)).mode & 0o222) !== 0;
   const server = await loopbackServer();
   try {
     const env = { DRS_NEGATIVE_CONTROL_DIR: dir, DRS_NEGATIVE_CONTROL_URL: server.url };
     const before = await treeDigest(dir);
     const unguarded = await runNode([negativeControl], { env });
     assert.equal(unguarded.status, 0, unguarded.stderr);
-    assert.equal(await treeDigest(dir), before, 'a final tree digest cannot see the transient file');
+    assert.equal(await writable(), false, 'the read-only handle made the file read-only');
+    assert.equal(await treeDigest(dir), before, 'a final tree digest cannot see the transient file or the permission change');
     assert.equal(server.requests(), 2, 'both loopback requests went out unnoticed');
+    await chmod(kept, 0o666);
 
     const log = guardLogPath();
     const guarded = await runNode(['--import', guardHook, negativeControl], { env: { ...env, DRS_SIDE_EFFECT_LOG: log } });
     assert.equal(guarded.status, 0, guarded.stderr);
     const { pid, violations } = JSON.parse(await readFile(log, 'utf8'));
     assert.notEqual(pid, process.pid);
-    assert.deepEqual(violations, ['fs.promises.writeFile', 'http.get', 'fetch']);
+    assert.deepEqual(violations, ['fs.promises.writeFile', 'FileHandle.chmod', 'http.get', 'fetch']);
     assert.equal(server.requests(), 2, 'the guard denied both requests');
+    assert.equal(await writable(), true, 'the guard denied the permission change');
     await assert.rejects(stat(join(dir, 'transient.txt')), { code: 'ENOENT' });
   } finally {
     await server.close();
