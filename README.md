@@ -61,8 +61,11 @@ later, as CI runs.
     `diadem-reviewer-station/run@1`
     ([ADR-0002](docs/architecture/adr/ADR-0002-convert-inputs-to-station-tdms.md)) and prints the file, the rows
     per group, `absent_inputs` and the UTC offset as JSON. It only reads the run folder; it refuses a station root inside a
-    `captures\run-*` folder or inside any LBA run folder (one holding `capture.json`, `frames.jsonl`, `NITraces` or
-    another run marker, wherever it is) before it reads anything, and refuses an LBA schema string it does not know. The
+    `captures\run-*` folder or inside any LBA run folder (one holding `capture.json`, `frames.jsonl` or another capture
+    marker, wherever it is, or a `run-<uuid>` folder holding `NITraces`) or inside any `NITraces` folder, the trace
+    inbox included, before it reads anything. A `NITraces` entry that is a link or junction excludes its target too, in
+    any folder above the station root and, on Windows, `%USERPROFILE%\NITraces` wherever it leads. A profile holding
+    the inbox is not a run, so a station root under it is accepted. It also refuses an LBA schema string it does not know. The
     traces are in the run's `NITraces` folder
     ([ADR-0014](docs/architecture/adr/ADR-0014-trace-recording-convention.md)): at most one `.det`, `.txt`,
     `.nitrace` and `.csv`, and one XML base plus contiguous six-digit parts (`trace.000001.xml`, ...).
@@ -110,7 +113,12 @@ later, as CI runs.
   changing it, and refuses one that breaks these rules.
 - Station markers are written under an exclusive lock, `markers.station.json.lock` in the same folder, which holds
   the writer's pid, the time it was taken and a token. A writer that finds it waits about 2 s, then is refused with
-  `busy`. The lock is removed when the write ends, also on failure, but a writer that was killed leaves it behind,
+  `busy`. A lock path DRS cannot inspect (`EPERM` on it alone, as while another writer makes or removes its lock,
+  or a real path Windows gives in `$Extend\$Deleted`, `DELETE-PENDING`, a lock being deleted) is waited for the
+  same way, with nothing opened, and refused `busy` at the deadline; any other error in that check is refused with
+  `root-in-run` at once (#109). DRS never takes a `$Extend\$Deleted` real path for absence: on any other path it is
+  unverified and refused. The lock is removed when the write ends, also on failure, but a
+  writer that was killed leaves it behind,
   and no writer ever removes another's lock. If the lock's body cannot be written or closed, the lock is removed only
   when it is provably the file this writer created: the same file identity as its handle and a non-empty start of
   its own body (which holds its token); otherwise, an empty lock included, it is left and must be cleared by hand.
@@ -139,12 +147,18 @@ later, as CI runs.
   `not-converted` or `failed`), the marker id and a message; only `ok` exits 0. `refused` and `failed` saved nothing;
   `in-use` and `not-converted` saved the sidecar but did not replace `run.tdms`: the message says so, and the change
   is kept for the run's next conversion, which merges the sidecar. `--result` is checked before any
-  edit, and again before the result is written, and the step writes nothing and exits with the reason on stderr and
+  edit, again before the result is written, and once more after it is staged, immediately before the rename, which
+  then publishes nothing and removes the staged file (71); the staged file and the writability probe beside
+  `--result` are checked as files too, each check as one decision. The rename is made only while the staged file is
+  still the one written: another file under its name, as in a folder replaced meanwhile, is neither published nor
+  removed (71) (#109). The step writes nothing and exits with the reason on stderr and
   as its exit code (`RESULT_EXIT`, which the review names, as DIAdem runs the step without a console) when it is
   missing (64), in the run folder (65), in any other LBA run (66: a `captures\run-*` folder, or a folder at or above it
   holding an LBA run file such as `capture.json`, found as for the station root) or in the station root (67), each as
   given or once links on its path are resolved, in a folder that does not exist (68), or is itself a link or a folder
-  (69). A `--result` that changed during the step gets no result (71), though the change may be saved. The codes are
+  (69); a path one of these checks cannot inspect (`EIO`, `ESTALE`, `DELETE-PENDING` and the like) is refused with that
+  check's code, never exit 1 (#109). A `--result` that changed during the step gets no result (71), though the change
+  may be saved. The codes are
   outside those Node.js exits with itself (1 to 14), so the review reports any other code after the step, such as 5 for
   a fatal V8 error, as a change that may have been saved, never as nothing saved (#78). The result is
   written as a new file renamed over that name, so it never writes through a link. `check-result`, with

@@ -22,7 +22,7 @@
 #   1  Station installation or unexpected error: Node.js 24 or later not on PATH, a station file missing (such as
 #      diadem/launch.vbs, diadem/review.vbs or tools/diadem-registration.ps1), an invalid diadem-support.json.
 #   2  Bad arguments, including a run folder that is not on a local drive (UNC or device path).
-#   3  Station root refused: equal to or inside an LBA run folder, or not a folder. Nothing was written.
+#   3  Station root refused: equal to or inside an LBA run folder or a NITraces folder, or not a folder. Nothing was written.
 #   4  Failed conversion: the run folder is not a convertible finished LBA run, or (E4) a run lacks the anchor.
 #      DIAdem was not contacted.
 #   5  No supported 64-bit DIAdem: none registered, or a release diadem-support.json does not list for 64-bit.

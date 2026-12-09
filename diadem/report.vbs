@@ -26,8 +26,12 @@ Const DrsReportFont = "Courier New"
 Const DrsReportNarrowEm = 0.6
 Const DrsReportWideEm = 1.2
 Const DrsReportMinFont = 1
-' What LBA writes into a run folder (RUN_MARKERS in src/convert.mjs): a folder holding any of them is a run.
-Const DrsReportRunMarkers = "capture.json|ring.json|frames.jsonl|resources.jsonl|gpu.jsonl|gpu.json|NITraces"
+' What LBA writes into a run folder (CAPTURE_MARKERS and RUN_MARKERS in src/convert.mjs): a folder holding a capture
+' marker is a run; NITraces marks a run only in a folder named run-<uuid>, so the trace inbox %USERPROFILE%\NITraces
+' does not make the profile a run (#108). A NITraces folder itself, a run's traces or the inbox, is never written in.
+Const DrsReportCaptureMarkers = "capture.json|ring.json|frames.jsonl|resources.jsonl|gpu.jsonl|gpu.json"
+Const DrsReportNitraces = "NITraces"
+Const DrsReportRunDirectory = "^run-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 Const DrsReportSheet = "DRS Report"
 
 Sub DrsReportRefuse(code, message)
@@ -149,8 +153,9 @@ End Function
 
 ' Builds each page on a temporary REPORT sheet and appends it to a new PDF under the station's reports folder, then
 ' gives the PDF its name. pages holds Array(frameRow, instant); an Empty frameRow is the frame shown at the instant.
-' The folder is checked again before each export, the publish and the removal of the partial file, as the converter
-' checks its station root (T-014.1), and the partial file must still be this report's (DrsReportOwned) before each later export,
+' The folder, with the PDF and the partial file in it, is checked again before each export, the publish and the removal
+' of the partial file, as the converter checks its station root (T-014.1), and the partial file must still be this
+' report's (DrsReportOwned) before each later export,
 ' the publish and the removal; the window between a check and the DIAdem or file call cannot be closed from VBScript.
 Function DrsReportWrite(base, title, pages)
   Dim fso, folder, runFolder, target, partial, started, i, number, source, description, active, size, modified, owned, removed, wrote
@@ -170,7 +175,7 @@ Function DrsReportWrite(base, title, pages)
   For i = 0 To UBound(pages)
     Call DrsReportPage(fso, title, i + 1, UBound(pages) + 1, pages(i)(0), pages(i)(1))
     If Err.Number <> 0 Then Exit For
-    Call DrsReportRecheck(fso, folder, runFolder)
+    Call DrsReportRecheck(fso, folder, runFolder, Array(target, partial))
     If Err.Number <> 0 Then Exit For
     ' A folder that passes its check may still be another one: append only to the file this report wrote.
     If i > 0 Then Call DrsReportRequire(DrsReportOwned(fso, partial, size, modified), "report-target", "The unfinished report " & _
@@ -199,7 +204,7 @@ Function DrsReportWrite(base, title, pages)
   If Report.Sheets.Exists(active) Then Call Report.Sheets(active).Activate()
   Err.Clear
   If number = 0 Then
-    Call DrsReportRecheck(fso, folder, runFolder)
+    Call DrsReportRecheck(fso, folder, runFolder, Array(target, partial))
     If Err.Number <> 0 Then
       number = Err.Number
       description = Err.Description
@@ -226,7 +231,7 @@ Function DrsReportWrite(base, title, pages)
   If fso.FileExists(partial) Then
     ' Removed only while the folder still passes its check and the file is the one this report wrote.
     owned = False
-    Call DrsReportRecheck(fso, folder, runFolder)
+    Call DrsReportRecheck(fso, folder, runFolder, Array(target, partial))
     If Err.Number = 0 Then owned = DrsReportOwned(fso, partial, size, modified)
     Err.Clear
     If owned Then
@@ -274,11 +279,12 @@ Function DrsReportToken(fso)
   End If
 End Function
 
-' The check of DrsReportFolder again, on the same folder and LBA run folder, creating nothing.
-Sub DrsReportRecheck(fso, folder, runFolder)
+' The check of DrsReportFolder again, on the same folder and LBA run folder, creating nothing; `files`, the report's
+' files in that folder, are checked with it (DrsReportCheckPathBoundary).
+Sub DrsReportRecheck(fso, folder, runFolder, files)
   Call DrsReportRequire(StrComp(fso.GetFileName(fso.GetParentFolderName(folder)), fso.GetFileName(runFolder), vbTextCompare) = 0, _
     "report-target", "The reports folder " & folder & " is not in the station's folder for its run. Nothing was saved.")
-  Call DrsReportCheckTarget(fso, folder, runFolder)
+  Call DrsReportCheckTarget(fso, folder, runFolder, files)
 End Sub
 
 Function DrsReportSeconds(started)
@@ -287,7 +293,7 @@ Function DrsReportSeconds(started)
 End Function
 
 ' <stationRoot>\run-<uuid>\reports beside the review's run.tdms, created if missing (report-target if it cannot be), with the LBA run folder in runFolder; refused inside a captures\run-*
-' folder, the LBA run folder or any folder that holds an LBA run marker, and through a link or junction, as
+' folder, the LBA run folder, a NITraces folder or any folder that LBA owns as a run, and through a link or junction, as
 ' checkStationRoot in src/convert.mjs refuses a station root.
 Function DrsReportFolder(fso, runFolder)
   Dim tdms, stationRunDir, cause
@@ -299,7 +305,7 @@ Function DrsReportFolder(fso, runFolder)
     "This review's run.tdms is not in the station's folder for its run, so DRS has no reports folder for it. Open the run with " & _
     "tools\open-review.ps1; nothing was saved.")
   DrsReportFolder = fso.BuildPath(stationRunDir, "reports")
-  Call DrsReportCheckTarget(fso, DrsReportFolder, runFolder)
+  Call DrsReportCheckTarget(fso, DrsReportFolder, runFolder, Array())
   If Not fso.FolderExists(DrsReportFolder) Then
     On Error Resume Next
     Call fso.CreateFolder(DrsReportFolder)
@@ -310,11 +316,14 @@ Function DrsReportFolder(fso, runFolder)
     If Not IsEmpty(cause) Then Call DrsReportRefuse("report-target", "The reports folder " & DrsReportFolder & _
       " could not be created (" & DrsClause(cause) & "). Nothing was saved.")
   End If
-  Call DrsReportCheckTarget(fso, DrsReportFolder, runFolder)
+  Call DrsReportCheckTarget(fso, DrsReportFolder, runFolder, Array())
 End Function
 
-Sub DrsReportCheckTarget(fso, path, runFolder)
-  Dim parts, i, folder, name, why
+Sub DrsReportCheckTarget(fso, path, runFolder, files)
+  Dim parts, i, folder, name, why, markers, runName, longName
+  Set runName = New RegExp
+  runName.Pattern = DrsReportRunDirectory
+  runName.IgnoreCase = True
   parts = Split(path, "\")
   For i = 0 To UBound(parts) - 1
     If StrComp(parts(i), "captures", vbTextCompare) = 0 And LCase(Left(parts(i + 1), 4)) = "run-" Then
@@ -330,7 +339,17 @@ Sub DrsReportCheckTarget(fso, path, runFolder)
       why = ""
       ' FILE_ATTRIBUTE_REPARSE_POINT: a link or junction could lead into a run folder.
       If (fso.GetFolder(folder).Attributes And 1024) <> 0 Then why = "is a link or junction"
-      For Each name In Split(DrsReportRunMarkers, "|")
+      longName = DrsReportLongName(fso, folder)
+      If Len(why) = 0 And IsEmpty(longName) Then why = "has a short (8.3) name whose long name DRS cannot read"
+      If Len(why) = 0 And StrComp(longName, DrsReportNitraces, vbTextCompare) = 0 Then why = "is a " & _
+        DrsReportNitraces & " folder, a run's traces or the trace inbox"
+      If Len(why) = 0 And LCase(Left(longName, 4)) = "run-" And Len(fso.GetParentFolderName(folder)) > 0 Then
+        If StrComp(DrsReportLongName(fso, fso.GetParentFolderName(folder)), "captures", vbTextCompare) = 0 Then why = _
+          "is a captures\run-* folder, where LBA keeps its runs"
+      End If
+      markers = DrsReportCaptureMarkers
+      If runName.Test(longName) Then markers = markers & "|" & DrsReportNitraces
+      For Each name In Split(markers, "|")
         If Len(why) = 0 Then
           If fso.FileExists(fso.BuildPath(folder, name)) Or fso.FolderExists(fso.BuildPath(folder, name)) Then why = "holds " & name & ", so it is an LBA run folder"
         End If
@@ -340,6 +359,51 @@ Sub DrsReportCheckTarget(fso, path, runFolder)
     End If
     folder = fso.GetParentFolderName(folder)
   Loop
+  Call DrsReportCheckPathBoundary(fso, path, files)
+End Sub
+
+' The folder's long name, or Empty when it cannot be read: a path may name a folder by its 8.3 short name, such as
+' RUN-00~1, which no name rule matches. FileSystemObject keeps the name as given, so the shell resolves it.
+Function DrsReportLongName(fso, folder)
+  Dim item
+  DrsReportLongName = fso.GetFileName(folder)
+  If InStr(DrsReportLongName, "~") = 0 Then Exit Function
+  DrsReportLongName = Empty
+  On Error Resume Next
+  Set item = CreateObject("Shell.Application").NameSpace(fso.GetAbsolutePathName(folder))
+  If Err.Number = 0 Then
+    If Not item Is Nothing Then
+      If InStr(item.Self.Path, ":\") = 2 Or Left(item.Self.Path, 2) = "\\" Then DrsReportLongName = fso.GetFileName(item.Self.Path)
+    End If
+  End If
+  On Error GoTo 0
+  Err.Clear
+End Function
+
+' Resolve the report path and its ancestors once per validation; the helper checks each LBA boundary and redirected
+' NITraces target, including intermediate prefixes of expanded link targets. `files` (an array, maybe empty) holds the
+' report's files in that folder, the PDF and its partial file, checked by the same rule in the same Node process, so a
+' NITraces link that leads to one of them, dangling or not, is refused too (#109).
+Sub DrsReportCheckPathBoundary(fso, path, files)
+  Dim code, cause, script, args, file
+  cause = Empty
+  On Error Resume Next
+  script = fso.BuildPath(DrsReviewTools, "check-report-target.mjs")
+  args = " " & DrsHex(path)
+  For Each file In files
+    args = args & " " & DrsHex(file)
+  Next
+  code = DrsRunNode("""node"" " & DrsArg(script) & args)
+  If Err.Number <> 0 Then cause = "Node.js could not be started: " & DrsClause(Err.Description)
+  On Error GoTo 0
+  Err.Clear
+  If IsEmpty(cause) And code = 3 Then cause = "it, or the report's file in it, is in an LBA-owned folder or in the target of a " & _
+    "NITraces inbox link"
+  If IsEmpty(cause) And code = 4 Then cause = "DRS could not list, look inside or resolve a folder on that path to verify that it is not " & _
+    "LBA-owned; choose a station root whose folders DRS can list and open"
+  If IsEmpty(cause) And code <> 0 Then cause = "DRS could not check the report path (exit code " & code & ")"
+  If Not IsEmpty(cause) Then Call DrsReportRefuse("report-target", "DRS will not write the report under " & path & ": " & _
+    cause & " (DRS-REQ-014). Nothing was saved.")
 End Sub
 
 Function DrsReportWithin(fso, path, folder)
