@@ -8,7 +8,8 @@
 // result holds aggregates only: counts, seconds from the capture start, UTC offsets and codes, never a path, a file
 // name, a file's content or an event's text. The messages are the check's own, written from each refusal's code.
 
-import { readFile, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { ConvertRefusal, RUN_DIRECTORY, inspectTraces, readCapture, traceKindOf, traceUniformLimit } from './convert.mjs';
 import { dettOptions } from './dett.mjs';
@@ -200,8 +201,18 @@ async function readCaptureOf(runPath) {
   const info = await stat(file).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
   if (info === null) refuse('bad-run-folder', 'the run folder has no capture.json');
   if (!info.isFile()) refuse('bad-input', 'the run\'s capture.json is not a file');
+  // Read through one handle opened with O_NONBLOCK where the platform has it and checked again: a named pipe put in
+  // place of the checked file is refused, not waited on.
+  const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  let text;
   try {
-    return readCapture(await readFile(file, 'utf8'));
+    if (!(await handle.stat()).isFile()) refuse('bad-input', 'the run\'s capture.json is not a file');
+    text = await handle.readFile('utf8');
+  } finally {
+    await handle.close();
+  }
+  try {
+    return readCapture(text);
   } catch (error) {
     if (error instanceof ConvertRefusal) refuse(error.code, `the run's capture.json was refused (${error.code})`);
     throw error;

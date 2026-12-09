@@ -432,7 +432,9 @@ converter inputs, so a capture sample or trace file changed, added or removed
 after conversion refuses until the run is converted again. `run.tdms` and
 `markers.station.json` are read once and drafted from those bytes; they and the
 inputs are checked again before drafts are returned, so a reconversion or
-marker edit while the command drafts refuses too. Each of the command's two
+marker edit while the command drafts refuses too, as does a named pipe put in
+place of `run.tdms`, the sidecar or `capture.json` once checked, which is
+never waited on. Each of the command's two
 digest passes hashes at most 1024 MiB of the run's files, plus one probe byte
 that shows a file grew; a run over that budget is refused with exit code 5,
 never compared by part of its digest.
@@ -443,7 +445,9 @@ the run. A change after the converter's last check is published under the
 earlier digest (a persistent one makes a later draft refuse it as stale), and
 a change that is restored between two checks is not detected: if the
 conversion read the intermediate bytes, a later draft need not refuse, because
-the restored run matches the recorded digest (ADR-0023, decision 1).
+the restored run matches the recorded digest. A named pipe put in place of a
+trace file or another converter input while it is read can leave the station
+waiting for a writer (ADR-0023, decision 1).
 
 On success it prints one ASCII JSON line, `{"code":0,"drafts":[...]}`; each
 draft is validated against

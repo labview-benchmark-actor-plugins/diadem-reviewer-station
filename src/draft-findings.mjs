@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { lstat, open, readFile, stat } from 'node:fs/promises';
+import { lstat, open, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import draftSchema from './drs-findings-draft.schema.json' with { type: 'json' };
 import {
@@ -287,17 +287,31 @@ async function regularFile(path) {
   return info !== null && info.isFile() && !info.isSymbolicLink();
 }
 
+// O_NONBLOCK where the platform has it, so a named pipe put in place of a checked file is opened without waiting for a
+// writer and then refused by the check on the opened handle; O_NOFOLLOW too for the station artifacts, never links.
+const RUN_INPUT_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+const STATION_OPEN_FLAGS = RUN_INPUT_OPEN_FLAGS | (fsConstants.O_NOFOLLOW ?? 0);
+
+/** The bytes of `path`, read through one handle opened with `flags` that must be a regular file (ADR-0023 decision 1). */
+async function readOpenedFile(path, flags) {
+  const handle = await open(path, flags);
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error('not a regular file');
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
 /** A station artifact's bytes, or null when it is absent; anything but a regular file (or a link) is refused. */
 async function readStationFile(path) {
   const info = await lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
   if (info === null) return null;
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('station artifact is not a regular file');
-  return readFile(path);
+  return readOpenedFile(path, STATION_OPEN_FLAGS);
 }
 
 const digestOf = (bytes) => (bytes === null ? 'absent' : createHash('sha256').update(bytes).digest('hex'));
-// O_NONBLOCK and O_NOFOLLOW where the platform has them: a pipe or link put in place of the artifact is not followed.
-const STATION_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0);
 
 /**
  * Whether the station artifact at `path` still holds `bytes` with SHA-256 `digest`, or is still absent when `bytes`
@@ -391,7 +405,7 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset, d
       || typeof tdms.properties.source_digest !== 'string' || tdms.properties.source_digest !== sourceDigest) {
       throw new Error('TDMS root metadata differs');
     }
-    const { capture, meta } = readCapture(await readFile(join(runPath, 'capture.json'), 'utf8'));
+    const { capture, meta } = readCapture((await readOpenedFile(join(runPath, 'capture.json'), RUN_INPUT_OPEN_FLAGS)).toString('utf8'));
     if (tdms.properties.t0_unix_ms !== capture.startMs) throw new Error('TDMS root metadata differs');
     const t0Ns = unixMsToNs(capture.startMs);
     const steps = stepMarkerIndex(capture, t0Ns);

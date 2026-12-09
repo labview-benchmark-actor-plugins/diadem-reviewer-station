@@ -792,6 +792,67 @@ test('DRS-REQ-027 a named pipe in place of an input is fingerprinted, converted 
   assert.equal(converted, 'bad-input');
 });
 
+test('DRS-REQ-027 a named pipe swapped in for run.tdms, the markers sidecar or capture.json after its type check is refused, not waited on', { skip: fifoSkip }, async () => {
+  // In a bounded child: right after the watched fs/promises call returns, the file it checked becomes a named pipe
+  // with no writer, so a reader that opens it by path without O_NONBLOCK never returns.
+  const steps = `
+    const fsp = (await import('node:fs/promises')).default;
+    const { syncBuiltinESMExports } = await import('node:module');
+    const { rmSync } = await import('node:fs');
+    const { execFileSync } = await import('node:child_process');
+    const { resolve } = await import('node:path');
+    const { DRS_RUN: runDir, DRS_ROOT: stationRoot, DRS_WATCH: watch, DRS_METHOD: method, DRS_NTH: nth, DRS_SWAP: swap } = process.env;
+    const original = fsp[method];
+    let calls = 0;
+    let swapped = false;
+    fsp[method] = async (path, ...rest) => {
+      const hit = typeof path === 'string' && resolve(path) === watch && ++calls === Number(nth);
+      try {
+        return await original(path, ...rest);
+      } finally {
+        if (hit) {
+          rmSync(swap, { force: true });
+          execFileSync('mkfifo', [swap]);
+          swapped = true;
+        }
+      }
+    };
+    syncBuiltinESMExports();
+    const { draftFindings } = await import(${moduleUrl('draft-findings.mjs')});
+    const { checkTraces } = await import(${moduleUrl('trace-check.mjs')});
+    const outcome = process.env.DRS_CALL === 'draft'
+      ? (await draftFindings({ runFolder: runDir, stationRoot })).code
+      : await checkTraces({ runDir }).then(() => 'checked', (error) => error.code);
+    process.stdout.write(JSON.stringify({ swapped, outcome }));
+  `;
+  // The lstat calls on run.tdms are the presence check, then readStationFile's; the markers sidecar's first is
+  // readStationFile's, which comes after run.tdms is read and before the drafter reads capture.json.
+  const cases = {
+    'run.tdms after its lstat': (f) => ({ call: 'draft', method: 'lstat', nth: 2, watch: f.tdms, swap: f.tdms, expected: 4 }),
+    'the markers sidecar after its lstat': (f) => ({ call: 'draft', method: 'lstat', nth: 1, watch: f.sidecar, swap: f.sidecar, expected: 4 }),
+    "the drafter's capture.json after the source digest": (f) => ({ call: 'draft', method: 'lstat', nth: 1, watch: f.sidecar, swap: f.capture, expected: 4 }),
+    "the trace check's capture.json after its stat": (f) => ({ call: 'check', method: 'stat', nth: 1, watch: f.capture, swap: f.capture, expected: 'bad-input' }),
+  };
+  for (const [name, plan] of Object.entries(cases)) {
+    const s = await convertedRun('fifo-swap');
+    const files = { tdms: s.tdmsPath, sidecar: join(dirname(s.tdmsPath), 'markers.station.json'), capture: join(s.run.runDir, 'capture.json') };
+    await writeFile(files.sidecar, `${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers: makeMarkers() })}\n`);
+    await convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot });
+    assert.equal((await draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot })).code, 0, `${name}: the unswapped run drafts`);
+    const { call, method, nth, watch, swap, expected } = plan(files);
+    const result = await runNode(['--input-type=module', '-e', steps], {
+      env: {
+        DRS_RUN: s.run.runDir, DRS_ROOT: s.stationRoot, DRS_CALL: call, DRS_METHOD: method, DRS_NTH: String(nth),
+        DRS_WATCH: resolve(watch), DRS_SWAP: swap,
+      },
+      timeoutMs: 30_000,
+    });
+    assert.equal(result.timedOut, false, `${name}: a read waited on the named pipe`);
+    assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+    assert.deepEqual(JSON.parse(result.stdout), { swapped: true, outcome: expected }, name);
+  }
+});
+
 /** Calls `step` while `trigger` runs once, synchronously, when the trace check first looks for the run's NITraces. */
 async function duringTraceCheck(runDir, trigger, step) {
   const nitraces = resolve(runDir, 'NITraces');
@@ -1037,17 +1098,23 @@ test('DRS-REQ-027 drafts station markers from the sidecar bytes it checks, not f
   const sidecarText = (kept) => `${JSON.stringify({ schema: STATION_MARKERS_SCHEMA, markers: kept })}\n`;
   await writeFile(sidecarPath, sidecarText(markers));
   await convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot });
-  // Once the command has read the sidecar, it is reordered to [B, A], and restored when the trace check starts: the
-  // final check then finds the bytes first read.
+  // Once the command has read the sidecar and closed it, it is reordered to [B, A], and restored when the trace check
+  // starts: the final check then finds the bytes first read.
   let reordered = false;
-  const { readFile: realReadFile } = fsp;
-  fsp.readFile = async function (path, ...rest) {
-    const value = await realReadFile.call(this, path, ...rest);
+  const { open: realOpen } = fsp;
+  fsp.open = async function (path, ...rest) {
+    const handle = await realOpen.call(this, path, ...rest);
     if (!reordered && resolve(String(path)) === resolve(sidecarPath)) {
-      reordered = true;
-      fsSync.writeFileSync(sidecarPath, sidecarText([...markers].reverse()));
+      const { close } = handle;
+      handle.close = async function (...args) {
+        await close.apply(this, args);
+        if (!reordered) {
+          reordered = true;
+          fsSync.writeFileSync(sidecarPath, sidecarText([...markers].reverse()));
+        }
+      };
     }
-    return value;
+    return handle;
   };
   syncBuiltinESMExports();
   let outcome;
@@ -1055,7 +1122,7 @@ test('DRS-REQ-027 drafts station markers from the sidecar bytes it checks, not f
     outcome = await duringTraceCheck(s.run.runDir, () => fsSync.writeFileSync(sidecarPath, sidecarText(markers)),
       () => draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot }));
   } finally {
-    fsp.readFile = realReadFile;
+    fsp.open = realOpen;
     syncBuiltinESMExports();
   }
   const { result, fired } = outcome;
@@ -1070,8 +1137,8 @@ const MIB = 1024 * 1024;
 
 /**
  * Counts what node:fs/promises reads of each file whose path `match` accepts, until stop(): its opens and the bytes
- * read through their handles, and its readFile calls and the bytes they returned. `beforeOpen(path)` runs before each
- * open of such a file.
+ * read through their handles, and its whole-file reads (readFile, of the path or of an opened handle) and the bytes
+ * they returned. `beforeOpen(path)` runs before each open of such a file.
  */
 function spyReads(match, { beforeOpen } = {}) {
   const files = new Map();
@@ -1087,11 +1154,17 @@ function spyReads(match, { beforeOpen } = {}) {
     const handle = await realOpen.call(this, path, ...rest);
     const entry = counts(path);
     entry.opens += 1;
-    const read = handle.read;
+    const { read, readFile: readWhole } = handle;
     handle.read = async function (...args) {
       const result = await read.apply(this, args);
       entry.bytes += result.bytesRead;
       return result;
+    };
+    handle.readFile = async function (...args) {
+      const value = await readWhole.apply(this, args);
+      entry.readFiles += 1;
+      entry.bytes += typeof value === 'string' ? Buffer.byteLength(value) : value.length;
+      return value;
     };
     return handle;
   };
@@ -1282,7 +1355,8 @@ test('DRS-REQ-027 drafting reads run.tdms into one buffer, checking its length a
   let spy = spyReads(isTdms);
   const drafted = await spied(spy, () => draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot }));
   assert.equal(drafted.value?.code, 0, drafted.value?.message ?? String(drafted.error));
-  assert.deepEqual(spy.of(s.tdmsPath), { opens: 1, readFiles: 1, bytes: 2 * size });
+  // One open and whole-file read of it at the start, and one open whose hash is streamed at the end.
+  assert.deepEqual(spy.of(s.tdmsPath), { opens: 2, readFiles: 1, bytes: 2 * size });
   // run.tdms one byte longer once the trace check starts: refused by its length, without opening it again.
   const previous = await readFile(s.tdmsPath);
   spy = spyReads(isTdms);
@@ -1293,7 +1367,7 @@ test('DRS-REQ-027 drafting reads run.tdms into one buffer, checking its length a
   )));
   assert.ok(replaced.value?.fired, String(replaced.error));
   assert.deepEqual(replaced.value.result, { code: 4, message: REFUSAL });
-  assert.deepEqual(spy.of(s.tdmsPath), { opens: 0, readFiles: 1, bytes: size });
+  assert.deepEqual(spy.of(s.tdmsPath), { opens: 1, readFiles: 1, bytes: size });
 });
 
 test('DRS-REQ-027 conversion debits the NI I/O Trace XML exports\' actual bytes from one shared limit while hashing them', async () => {

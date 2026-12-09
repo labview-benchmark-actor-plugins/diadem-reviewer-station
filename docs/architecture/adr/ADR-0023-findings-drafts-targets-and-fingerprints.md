@@ -164,6 +164,16 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    `run.tdms` or sidecar that changed after or during either step, as by a
    reconversion or a station marker edit while drafting, refuses with code 4
    rather than mixing stale TDMS data with current trace-check findings.
+   The command reads `run.tdms`, `markers.station.json` and `capture.json`,
+   and the trace check its `capture.json`, through one handle opened with
+   `O_NONBLOCK` where the platform has it (`O_NOFOLLOW` too for the station
+   artifacts) and checks the kind again on that handle, so a named pipe put
+   in place of one after its kind was checked is refused (code 4, or
+   `bad-input` from the trace check), not waited on. The readers of the trace
+   files and the converter's readers of its inputs open them by path after
+   their checks: a pipe put in place of one of those while it is read is a
+   change to a run that is not quiescent, outside the guarantee below, and
+   can leave that reader waiting for a writer.
 
    Neither the converter nor the command excludes writers, and two
    sequential digest passes are not a locked snapshot. The guarantee holds
