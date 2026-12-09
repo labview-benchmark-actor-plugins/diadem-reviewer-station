@@ -46,36 +46,66 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
 
    Every reader option (`--dett-max-mib`, `--dett-max-records`, a reader's
    byte limit, the verification budget) is checked before any input is
-   listed or read. The converter reads a trace file no further than its
-   reader would. A DETT or NI I/O Trace source may declare `readLimits`, the
-   most bytes it reads of each kind (`{ det }` for DETT; `{ xml, csv }` for
-   NI I/O Trace, the XML exports together), and must then refuse a file over
-   them. The built-in sources declare theirs: `detFileDettSource` its
-   `--dett-max-mib`, `ioTraceExportSource` its `maxBytes`, and the DETT text
-   export is always read by the converter within the text-export limit. A
-   source that declares none (an opaque injected reader) is held to the
-   default source's limits (`--dett-max-mib` for the `.det`, the text-export
-   limit for the exports): a file over them refuses the conversion with
-   `limit-input` before any input is opened. A file over its bound gives
-   `<name>\0-\0over-limit\n` without being read, and its reader then
-   refuses it; a declared source that does not refuse it is refused with
-   `limit-input` before `run.tdms` is replaced, so a published digest never
-   holds such a line.
+   listed or read. Byte limits are whole numbers of bytes: a MiB option is
+   rounded down to bytes once, and one that then is not a positive safe
+   integer (less than one byte, NaN, Infinity, too large to count exactly)
+   is refused with a `RangeError`, as is a byte argument that is not a
+   nonnegative safe integer (`maxBytes` and `readLimits` of
+   `runSourceDigest`, a source's `readLimits`, `ioTraceExportSource`'s
+   `maxBytes`), before any file is opened. The converter reads a trace file
+   no further than its reader would. A DETT or NI I/O Trace source may
+   declare `readLimits`, the most bytes it reads of each kind (`{ det }` for
+   DETT; `{ xml, csv }` for NI I/O Trace, the XML exports together), and
+   must then refuse a file over them. The built-in sources declare theirs:
+   `detFileDettSource` its `--dett-max-mib`, `ioTraceExportSource` its
+   `maxBytes`, and the DETT text export is always read by the converter
+   within the text-export limit. A source that declares none (an opaque
+   injected reader) is held to the default source's limits (`--dett-max-mib`
+   for the `.det`, the text-export limit for the exports): a file listed
+   over them refuses the conversion with `limit-input` before any input is
+   opened. A file listed over its bound gives `<name>\0-\0over-limit\n`
+   without being read, and its reader then refuses it; a declared source
+   that does not refuse it is refused with `limit-input` before `run.tdms`
+   is replaced, so a published digest never holds such a line. The XML
+   exports share their limit while they are hashed too: each export's bytes
+   are debited from one allowance of it as they are read, so the exports
+   are never hashed past it together, whatever their lengths were when
+   listed. A file that grows past its bound (or past the XML allowance
+   left) while a pass reads it refuses that pass with `limit-input` at once,
+   whatever its source declares, so no reader runs on a run the first pass
+   found over a limit.
 
-   Each source-digest pass reads at most the verification budget: 1024 MiB
-   (`SOURCE_DIGEST_MAX_MIB`), the same for the converter and the command.
-   Every regular file the digest covers counts toward it, including those
-   the converter does not otherwise read, such as an NI I/O Trace CSV
-   shadowed by an XML export or an operator's notes in `NITraces`; the
-   digest format still covers them all. The pass sums the files' sizes before
-   opening any and refuses when they exceed the budget; it refuses too when
-   they grow past it while they are read, so a digest of part of the files is
-   never computed or compared. The converter refuses with code
-   `limit-digest`, and the command with code 5 and a path-free line; neither
-   writes. The budget is not an operator option: `digestMaxMib` of
-   `convertRun` and `draftFindings` exists for tests, and the draft entry
-   ignores it in a request. Raising `--dett-max-mib` does not raise the
-   budget: a run whose files, its `.det` included, hold more is refused.
+   Each source-digest pass hashes at most the verification budget of the
+   run's source bytes: 1024 MiB (`SOURCE_DIGEST_MAX_MIB`), the same for the
+   converter and the command. The budget bounds the source bytes one pass
+   reads; it is not a limit on process memory or on everything a conversion
+   or draft reads, whose readers, `run.tdms`, sidecar and outputs have their
+   own limits. Every regular file the digest covers counts toward it,
+   including those the converter does not otherwise read, such as an NI I/O
+   Trace CSV shadowed by an XML export or an operator's notes in `NITraces`;
+   the digest format still covers them all. The pass sums the files' sizes
+   before opening any and refuses when they exceed the budget. While it
+   reads, it debits each file's bytes from what is left and reads a file at
+   most one probe byte past what is left of its bound and the budget, to see
+   whether it grew; at the first file that did, it refuses, so a digest of
+   part of the files is never computed or compared. A pass therefore reads at
+   most the budget plus one probe byte, and the XML exports at most their
+   limit plus that byte; a conversion's two passes read at most twice that.
+   The converter refuses with code `limit-digest`, and the command with code
+   5 and a path-free line. The budget is not an operator option:
+   `digestMaxMib` of `convertRun` and `draftFindings` exists for tests, and
+   the draft entry ignores it in a request. Raising `--dett-max-mib` does not
+   raise the budget: a run whose files, its `.det` included, hold more is
+   refused.
+
+   A refused conversion never publishes: it does not replace `run.tdms`.
+   That is not the same as never writing. A refusal of an option, of the
+   first pass or of an input comes before the converter writes anything. A
+   refusal at the second pass or at a rename retry (`source-changed`,
+   `limit-input`, `limit-digest`) comes after the converter has created the
+   station run folder if it was absent and written one temporary staging
+   file in it; the staging file is removed and the previous `run.tdms` is
+   left byte for byte. The command never writes.
 
    The converter takes a whole digest pass before it reads any input and a
    second right before its first attempt to rename its staging file over
@@ -85,15 +115,15 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    program holds the file), it compares each input's kind, size, inode,
    device and modification and change times with the second pass's, opening
    none, and refuses with `source-changed` if any differs. A conversion
-   therefore reads at most twice the budget for its digest, however often the
-   rename is retried. The station-root safety guard runs after that check,
+   therefore hashes at most twice the budget (plus a probe byte a pass) for
+   its digest, however often the rename is retried. The station-root safety guard runs after that check,
    so it is the last check before each rename attempt and no input is read
    between it and the rename.
 
    The command takes a whole digest pass, with its own budget and without
    per-file bounds (it does not know the conversion's reader settings),
    before reading anything else, and a second after the trace check, so it
-   too reads at most twice the budget. A run that converted within the
+   too hashes at most twice the budget, plus a probe byte a pass. A run that converted within the
    budget drafts within it, as the conversion refused every file over its
    bound. It reads `run.tdms` and `markers.station.json` once, drafts from
    those bytes (a sidecar reordered and restored meanwhile cannot shift a

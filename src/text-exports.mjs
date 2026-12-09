@@ -846,11 +846,11 @@ function orderedIoTraceXmlFiles(nitracesDir, nitraceFiles) {
  * parts share one decimal separator before their times' fractions, as they come from one writer.
  * The combined XML input is bounded by `maxBytes`; calls carry local times of day for the converter to date. The
  * source declares that bound as `readLimits` ({ xml, csv }), so the converter's source digest reads no further
- * (ADR-0023 decision 1); a `maxBytes` that is not a nonnegative number of bytes is refused here.
+ * (ADR-0023 decision 1); a `maxBytes` that is not a nonnegative whole number of bytes (a safe integer) is refused here.
  */
 export function ioTraceExportSource({ maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 1024, fs } = {}) {
-  if (!(typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 0)) {
-    throw new RangeError('maxBytes must be a nonnegative number of bytes');
+  if (!(Number.isSafeInteger(maxBytes) && maxBytes >= 0)) {
+    throw new RangeError('maxBytes must be a nonnegative whole number of bytes');
   }
   const source = async ({ nitracesDir, nitraceFiles }) => {
     const xmlFiles = orderedIoTraceXmlFiles(nitracesDir, nitraceFiles);

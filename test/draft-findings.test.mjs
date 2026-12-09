@@ -1279,3 +1279,139 @@ test('DRS-REQ-027 drafting reads run.tdms into one buffer, checking its length a
   assert.deepEqual(replaced.value.result, { code: 4, message: REFUSAL });
   assert.deepEqual(spy.of(s.tdmsPath), { opens: 0, readFiles: 1, bytes: size });
 });
+
+test('DRS-REQ-027 conversion debits the NI I/O Trace XML exports\' actual bytes from one shared limit while hashing them', async () => {
+  const s = await convertedRun('xml-family-limit');
+  const base = join(s.nitraces, 'invented-capture.xml');
+  const part = join(s.nitraces, 'invented-capture.000001.xml');
+  await writeFile(part, ioTraceXmlExport(s.run.visaCalls.slice(-1), { offsetMinutes: 60 }));
+  const sizes = [(await stat(base)).size, (await stat(part)).size];
+  // The family limit leaves 16 bytes to spare at the listing, so each export alone may grow by 16 and stay within
+  // what is left of it for the other's listed size, while both together then exceed it.
+  const limit = sizes[0] + sizes[1] + 16;
+  const isXml = (path) => /\.xml$/i.test(path);
+  const options = { runDir: s.run.runDir, stationRoot: s.stationRoot, visa: ioTraceExportSource({ maxBytes: limit }) };
+  // Control: within the limit the split export is hashed and converted.
+  await convertRun(options);
+  const previous = await readFile(s.tdmsPath);
+  // Both exports grow by 16 bytes after the listing, as the first of them is opened.
+  let grown = false;
+  const spy = spyReads(isXml, {
+    beforeOpen: () => {
+      if (grown) return;
+      grown = true;
+      for (const path of [base, part]) fsSync.appendFileSync(path, ' '.repeat(16));
+    },
+  });
+  const over = await spied(spy, () => convertRun(options));
+  assert.ok(grown);
+  assert.equal(over.error?.code, 'limit-input', String(over.error));
+  const xmlBytes = spy.of(base).bytes + spy.of(part).bytes;
+  assert.ok(xmlBytes <= limit + 1, `the digest read ${xmlBytes} bytes of XML exports limited to ${limit} together`);
+  assert.ok((await readFile(s.tdmsPath)).equals(previous), 'the previous run.tdms is kept byte for byte');
+  assert.deepEqual(await readdir(dirname(s.tdmsPath)), ['run.tdms']);
+});
+
+test('DRS-REQ-027 conversion refuses a trace that grows past its limit during the first digest pass before any reader runs', async () => {
+  const parent = join(work.dir, `grown-opaque-${randomUUID().slice(0, 8)}`);
+  const run = await writeSyntheticRun(parent, {
+    dett: false,
+    gpu: false,
+    markers: [],
+    resources: { atMs: [0, 1, 2, 5, 6, 7], disks: [], counters: [] },
+    visa: false,
+    nitraceFiles: { 'invented-trace.det': Buffer.alloc(64, 1) },
+  });
+  const det = join(run.runDir, 'NITraces', 'invented-trace.det');
+  // A DETT source that declares no readLimits, held to --dett-max-mib: 64 bytes.
+  let invocations = 0;
+  const opaque = async () => {
+    invocations += 1;
+    return null;
+  };
+  let staged = 0;
+  const fs = {
+    rename,
+    open: async (...args) => {
+      staged += 1;
+      return open(...args);
+    },
+  };
+  const options = { runDir: run.runDir, stationRoot: join(parent, 'station'), dett: opaque, dettLimits: { dettMaxMib: 64 / MIB }, fs };
+  // Control: at its limit the .det is hashed, the source runs once and run.tdms is staged and published.
+  const { tdmsPath } = await convertRun(options);
+  assert.deepEqual([invocations, staged], [1, 1]);
+  const previous = await readFile(tdmsPath);
+  // One byte more once the listing has found it within the limit: the pass itself refuses.
+  [invocations, staged] = [0, 0];
+  let grown = false;
+  const spy = spyReads((path) => resolve(path) === resolve(det), {
+    beforeOpen: (path) => {
+      if (grown) return;
+      grown = true;
+      fsSync.appendFileSync(path, Buffer.from([1]));
+    },
+  });
+  const over = await spied(spy, () => convertRun(options));
+  assert.ok(grown);
+  assert.equal(over.error?.code, 'limit-input', String(over.error));
+  assert.equal(invocations, 0, 'the DETT source ran on a .det the digest had found over its limit');
+  assert.equal(staged, 0, 'a staging file was written');
+  assert.deepEqual(spy.of(det), { opens: 1, readFiles: 0, bytes: 65 });
+  assert.ok((await readFile(tdmsPath)).equals(previous), 'the previous run.tdms is kept byte for byte');
+  assert.deepEqual(await readdir(dirname(tdmsPath)), ['run.tdms']);
+});
+
+test('DRS-REQ-027 byte budgets and read limits that are not whole numbers of bytes are refused before any open', async () => {
+  const s = await convertedRun('whole-bytes');
+  const { size } = await stat(join(s.nitraces, 'invented-capture.xml'));
+  // In a child: a fractional read length reaching node:fs aborts the process, so a regression cannot stop the suite.
+  const steps = `
+    const fsp = (await import('node:fs/promises')).default;
+    const { syncBuiltinESMExports } = await import('node:module');
+    let opens = 0;
+    const { open: realOpen, readFile: realReadFile } = fsp;
+    fsp.open = function (...args) { opens += 1; return realOpen.apply(this, args); };
+    fsp.readFile = function (...args) { opens += 1; return realReadFile.apply(this, args); };
+    syncBuiltinESMExports();
+    const { convertRun, runSourceDigest } = await import(${moduleUrl('convert.mjs')});
+    const { draftFindings } = await import(${moduleUrl('draft-findings.mjs')});
+    const { ioTraceExportSource } = await import(${moduleUrl('text-exports.mjs')});
+    const { DRS_RUN: runDir, DRS_ROOT: stationRoot } = process.env;
+    const size = Number(process.env.DRS_XML_BYTES);
+    const MIB = 1024 * 1024;
+    const convert = (options) => convertRun({ runDir, stationRoot, ...options });
+    const declared = (readLimits) => Object.assign(async () => null, { readLimits });
+    const cases = {
+      'a budget of less than one byte': () => convert({ digestMaxMib: 0.5 / MIB }),
+      'an infinite budget': () => convert({ digestMaxMib: Infinity }),
+      'a budget of NaN MiB': () => convert({ digestMaxMib: NaN }),
+      'a budget whose bytes overflow to Infinity': () => convert({ digestMaxMib: 1e308 }),
+      'a draft budget of less than one byte': () => draftFindings({ runFolder: runDir, stationRoot, digestMaxMib: 0.5 / MIB }),
+      'a --dett-max-mib of less than one byte': () => convert({ dettLimits: { dettMaxMib: 0.5 / MIB } }),
+      'a fractional raw budget': () => runSourceDigest(runDir, {}, { maxBytes: 1.5 }),
+      'a raw budget of NaN': () => runSourceDigest(runDir, {}, { maxBytes: NaN }),
+      'a fractional raw read limit': () => runSourceDigest(runDir, { xml: size + 0.5 }),
+      'a fractional declared read limit': () => convert({ visa: declared({ xml: size + 0.5, csv: size }) }),
+      'a fractional reader byte limit': () => convert({ visa: ioTraceExportSource({ maxBytes: size + 0.5 }) }),
+      control: () => runSourceDigest(runDir, { xml: size }, { maxBytes: 16 * MIB }),
+    };
+    const results = {};
+    for (const [name, step] of Object.entries(cases)) {
+      opens = 0;
+      const outcome = await Promise.resolve().then(step)
+        .then(() => 'resolved', (error) => (error instanceof RangeError ? 'RangeError' : String(error?.code ?? error)));
+      results[name] = { outcome, opened: opens > 0 };
+    }
+    process.stdout.write(JSON.stringify(results));
+  `;
+  const result = await runNode(['--input-type=module', '-e', steps], {
+    env: { DRS_RUN: s.run.runDir, DRS_ROOT: s.stationRoot, DRS_XML_BYTES: String(size) }, timeoutMs: 60_000,
+  });
+  assert.equal(result.timedOut, false);
+  assert.equal(result.status, 0, result.stderr.slice(0, 2000));
+  const { control, ...cases } = JSON.parse(result.stdout);
+  for (const [name, outcome] of Object.entries(cases)) assert.deepEqual(outcome, { outcome: 'RangeError', opened: false }, name);
+  assert.deepEqual(control, { outcome: 'resolved', opened: true }, 'the count sees a digest within whole-byte limits');
+  assert.throws(() => ioTraceExportSource({ maxBytes: 1.5 }), RangeError);
+});

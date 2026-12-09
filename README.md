@@ -100,12 +100,16 @@ later, as CI runs.
   `run.tdms` whose run changed after conversion. The converter takes it before reading the inputs and again right
   before it replaces `run.tdms`; a run whose inputs changed meanwhile is refused with `source-changed`, keeping the
   previous `run.tdms` and leaving no staging file; a retried rename compares the inputs' stat only, so each input
-  is hashed at most twice. Reader options are checked before any input is read. A trace file over its reader's
-  limit (the limit its source declares as `readLimits`, or the default reader's for a programmatic source that
-  declares none) is refused by its size without being read for the digest, and an input that is not a regular file
-  (a named pipe) is never opened. Each digest pass reads at most 1024 MiB of the run's files, counting those the
-  converter does not otherwise read (a CSV shadowed by an XML export, notes in `NITraces`); a run over that budget
-  is refused with `limit-digest`, never compared by part of its digest.
+  is hashed at most twice. Reader options are checked before any input is read, and byte limits must be whole
+  numbers of bytes. A trace file over its reader's limit (the limit its source declares as `readLimits`, or the
+  default reader's for a programmatic source that declares none) is refused by its size without being read for the
+  digest; one that grows past it while the digest reads it is refused at once, before any reader runs, and the NI
+  I/O Trace XML exports are hashed no further than their shared limit together. An input that is not a regular file
+  (a named pipe) is never opened. Each digest pass hashes at most 1024 MiB of the run's files, plus one probe byte
+  that shows a file grew, counting those the converter does not otherwise read (a CSV shadowed by an XML export,
+  notes in `NITraces`); a run over that budget is refused with `limit-digest`, never compared by part of its digest.
+  The budget bounds the source bytes a pass hashes, not process memory. A refused conversion never replaces
+  `run.tdms`; one refused at its last check, after writing its staging file, removes that file.
 - `src/text-exports.mjs`: DETT text reading and joining, the UTC offset and dates of ADR-0005, and NI I/O Trace
   XML and CSV parsing; bounded reads limit each export, and the entire XML family, to 256 MiB.
 - Markers ([ADR-0008](docs/architecture/adr/ADR-0008-markers-as-events-and-station-sidecar.md)): the `Markers`
@@ -427,8 +431,9 @@ after conversion refuses until the run is converted again. `run.tdms` and
 `markers.station.json` are read once and drafted from those bytes; they and the
 inputs are checked again before drafts are returned, so a reconversion or
 marker edit while the command drafts refuses too. Each of the command's two
-digest passes reads at most 1024 MiB of the run's files; a run over that
-budget is refused with exit code 5, never compared by part of its digest.
+digest passes hashes at most 1024 MiB of the run's files, plus one probe byte
+that shows a file grew; a run over that budget is refused with exit code 5,
+never compared by part of its digest.
 
 Convert and draft only finished, quiescent runs: runs LBA has finished writing,
 which nothing changes while the station reads them. The station does not lock

@@ -32,10 +32,12 @@ export class DettLimitError extends Error {
 export function dettLimits({ dettMaxMib, dettMaxRecords } = {}) {
   const limits = { ...DETT_DEFAULT_LIMITS };
   if (dettMaxMib !== undefined) {
-    if (!(typeof dettMaxMib === 'number' && Number.isFinite(dettMaxMib) && dettMaxMib > 0)) {
-      throw new RangeError('--dett-max-mib must be a positive number of MiB');
+    // Rounded down to whole bytes once here; a limit that does not give a positive safe integer of bytes is refused.
+    const bytes = typeof dettMaxMib === 'number' ? Math.floor(dettMaxMib * MIB) : Number.NaN;
+    if (!(Number.isSafeInteger(bytes) && bytes > 0)) {
+      throw new RangeError('--dett-max-mib must be a positive number of MiB, at least one byte and a safe integer of bytes');
     }
-    limits.maxInputBytes = Math.floor(dettMaxMib * MIB);
+    limits.maxInputBytes = bytes;
   }
   if (dettMaxRecords !== undefined) {
     if (!(Number.isSafeInteger(dettMaxRecords) && dettMaxRecords > 0)) {

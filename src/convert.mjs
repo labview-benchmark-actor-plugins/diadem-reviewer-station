@@ -17,9 +17,10 @@
 //     day) in place of epochUs, and endTimeOfDayNs when supplied; otherwise, finite nonnegative durationS gives its end.
 //     The default, ioTraceExportSource(), reads the `.xml` export, else the `.csv`.
 //   A source may declare `readLimits`, the most bytes it reads of each kind ({ det } for dett; { xml, csv } for
-//   visa, the XML exports together), and must then refuse a file over them; the source digest reads no further. A
-//   source that declares none is held to the default source's limits: a file over them refuses the conversion with
-//   limit-input before any input is read (ADR-0023 decision 1).
+//   visa, the XML exports together), each a whole number of bytes, and must then refuse a file over them; the source
+//   digest reads no further. A source that declares none is held to the default source's limits: a file over them
+//   refuses the conversion with limit-input before any input is read, and one that grows past them while the digest
+//   reads it refuses before any source runs (ADR-0023 decision 1).
 //
 // `NITraces` follows ADR-0014: at most one file of each kind (.det, .txt, .nitrace, .csv), plus one NI I/O Trace XML
 // base file and its contiguous numbered split parts. A DETT `.txt` may stand alone; otherwise it is joined to the
@@ -215,12 +216,28 @@ const SOURCE_DIGEST_VERSION = 'drs-source/v1';
 const SOURCE_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
 const SOURCE_CHUNK_BYTES = 1 << 20;
 
-/** A verification budget in MiB as bytes; anything but a positive number of MiB is refused before anything is read. */
-export function sourceDigestBudget(maxMib = SOURCE_DIGEST_MAX_MIB) {
-  if (!(typeof maxMib === 'number' && Number.isFinite(maxMib) && maxMib > 0)) {
-    throw new RangeError('digestMaxMib must be a positive number of MiB');
+/**
+ * `value` when it is a whole number of bytes, a safe integer of at least `min`; anything else (a fraction, NaN,
+ * Infinity, a number past Number.MAX_SAFE_INTEGER) is refused with a RangeError before anything is read.
+ */
+function byteCount(value, name, min = 0) {
+  if (!(Number.isSafeInteger(value) && value >= min)) {
+    throw new RangeError(`${name} must be a ${min > 0 ? 'positive' : 'nonnegative'} whole number of bytes`);
   }
-  return Math.floor(maxMib * MIB);
+  return value;
+}
+
+/**
+ * A verification budget in MiB as a whole number of bytes, rounded down once here. A budget that does not give a
+ * positive safe integer of bytes (zero or less, NaN, Infinity, less than one byte, too many to count exactly) is
+ * refused before anything is read.
+ */
+export function sourceDigestBudget(maxMib = SOURCE_DIGEST_MAX_MIB) {
+  const bytes = typeof maxMib === 'number' ? Math.floor(maxMib * MIB) : Number.NaN;
+  if (!(Number.isSafeInteger(bytes) && bytes > 0)) {
+    throw new RangeError('digestMaxMib must be a positive number of MiB, at least one byte and a safe integer of bytes');
+  }
+  return bytes;
 }
 
 const statOrAbsent = (path) => stat(path, { bigint: true })
@@ -252,13 +269,14 @@ function traceReadBounds(traces, limits) {
 
 /**
  * The run's inputs, listed and stat'ed without opening any: SOURCE_INPUTS, the `NITraces` folder and each regular
- * file directly in it, each { name, path, info, bound } with its read bound in bytes (Infinity when none).
+ * file directly in it, each { name, path, info, bound, xml } with its read bound in bytes (Infinity when none) and,
+ * for an NI I/O Trace XML export under an XML limit, xml: true, as the exports share that limit.
  */
 async function listSourceInputs(runPath, readLimits) {
   const inputs = [];
   for (const name of SOURCE_INPUTS) {
     const path = join(runPath, name);
-    inputs.push({ name, path, info: await statOrAbsent(path), bound: Infinity });
+    inputs.push({ name, path, info: await statOrAbsent(path), bound: Infinity, xml: false });
   }
   const nitracesDir = join(runPath, NITRACES_DIR);
   const folder = await statOrAbsent(nitracesDir);
@@ -270,7 +288,13 @@ async function listSourceInputs(runPath, readLimits) {
   }
   const bounds = traceReadBounds(traces, readLimits);
   for (const { file, info } of traces) {
-    inputs.push({ name: `${NITRACES_DIR}/${file}`, path: join(nitracesDir, file), info, bound: bounds.get(file) ?? Infinity });
+    inputs.push({
+      name: `${NITRACES_DIR}/${file}`,
+      path: join(nitracesDir, file),
+      info,
+      bound: bounds.get(file) ?? Infinity,
+      xml: readLimits.xml !== undefined && traceKindOf(file) === '.xml',
+    });
   }
   return { inputs, folder };
 }
@@ -288,9 +312,10 @@ const overBudget = (runDir, detail, maxBytes) => refuse(
 );
 
 /**
- * One digest line of a regular file within its bound, read at most `remaining` bytes of the pass's budget (plus a
- * 1-byte probe): { line, bytes }, with overLimit when it is now over its bound and overBudget when over the budget. The
- * kind is checked again on the open handle, so a named pipe or device that replaced the file is not read.
+ * One digest line of a regular file within its bound, read at most `remaining` bytes of the pass's budget: { line,
+ * bytes }, with overLimit when it is now over its bound and overBudget when over the budget. It reads at most one
+ * probe byte past the lesser of the two, to see whether the file grew past it, and stops there. The kind is checked
+ * again on the open handle, so a named pipe or device that replaced the file is not read.
  */
 async function hashSourceFile({ name, path, bound }, remaining) {
   let handle;
@@ -324,12 +349,16 @@ async function hashSourceFile({ name, path, bound }, remaining) {
 
 /**
  * One source-digest pass (runSourceDigest): { digest, overLimit, signature, bytesRead }, where overLimit names the
- * inputs left unread over their read bound and signature is statSignature's of the inputs as listed. Every input is
- * listed and stat'ed first, so a named pipe or device is never opened (POSIX blocks opening a pipe for reading). When
- * the regular files within their bounds hold more than `maxBytes` together, the pass refuses with limit-digest before
- * any is opened, and it refuses too when they grow past it while they are read: it never gives the digest of part of
- * them. A pass reads at most maxBytes + 1 bytes. `beforeRead(overLimit)` runs once the inputs are listed, before any
- * is opened.
+ * inputs listed over their read bound, left unread, and signature is statSignature's of the inputs as listed. Every
+ * input is listed and stat'ed first, so a named pipe or device is never opened (POSIX blocks opening a pipe for
+ * reading). When the regular files within their bounds hold more than `maxBytes` together, the pass refuses with
+ * limit-digest before any is opened. While it reads them, the bytes each gives are debited from the budget and, for
+ * the NI I/O Trace XML exports, from one allowance of their shared limit, so the exports are never hashed past it
+ * together, whatever their lengths at the listing. A file that gives more than its bound or the XML allowance left
+ * refuses the pass with limit-input at once, before any reader runs, and one that gives more than the budget left
+ * with limit-digest: a digest of part of the files is never given. A pass therefore reads at most `maxBytes` bytes
+ * and the XML exports at most their limit, plus one probe byte of the file that it refuses for having grown.
+ * `beforeRead(overLimit)` runs once the inputs are listed, before any is opened.
  */
 async function sourceDigestPass(runDir, readLimits, maxBytes, beforeRead = () => {}) {
   const listing = await listSourceInputs(resolve(runDir), readLimits);
@@ -349,11 +378,15 @@ async function sourceDigestPass(runDir, readLimits, maxBytes, beforeRead = () =>
   const total = toRead.reduce((sum, { info }) => sum + Number(info.size), 0);
   if (total > maxBytes) overBudget(runDir, `hold ${total} bytes`, maxBytes);
   let remaining = maxBytes;
+  let xmlLeft = readLimits.xml ?? Infinity;
   for (const input of toRead) {
-    const read = await hashSourceFile(input, remaining);
+    const read = await hashSourceFile(input.xml ? { ...input, bound: Math.min(input.bound, xmlLeft) } : input, remaining);
     remaining -= read.bytes;
-    if (read.overBudget || remaining < 0) overBudget(runDir, 'grew while they were read', maxBytes);
-    if (read.overLimit) overLimit.push(input.name);
+    if (input.xml) xmlLeft -= read.bytes;
+    if (read.overLimit) {
+      refuse('limit-input', `${runDir}: ${input.name} grew past what the converter reads of ${input.xml ? 'the NI I/O Trace XML exports together' : 'it'} while the source digest read it, so the run is not converted; convert it once LBA has finished writing it (ADR-0023)`);
+    }
+    if (read.overBudget) overBudget(runDir, 'grew while they were read', maxBytes);
     lines.push([input.name, read.line]);
   }
   const folderName = `${NITRACES_DIR}/`;
@@ -374,17 +407,23 @@ async function sourceDigestPass(runDir, readLimits, maxBytes, beforeRead = () =>
  * no file that is not a regular file.
  *
  * `readLimits` ({ det, txt, xml, csv } in bytes, as traceReadBounds takes them) is the converter's: a trace file over
- * what its reader reads is then not read, and gives `<name>\0-\0over-limit\n`, so the reader refuses it unread.
- * `maxBytes` is the verification budget (default SOURCE_DIGEST_MAX_MIB): files to hash that hold more refuse with
- * limit-digest, before any is opened when their sizes show it.
+ * what its reader reads is then not read, and gives `<name>\0-\0over-limit\n`, so the reader refuses it unread; one
+ * that grows past it while it is read refuses with limit-input. `maxBytes` is the verification budget (default
+ * SOURCE_DIGEST_MAX_MIB): files to hash that hold more refuse with limit-digest, before any is opened when their sizes
+ * show it. Both are whole numbers of bytes, checked before anything is listed or read (RangeError).
  */
 export async function runSourceDigest(runDir, readLimits = {}, { maxBytes = SOURCE_DIGEST_MAX_MIB * MIB } = {}) {
+  byteCount(maxBytes, 'maxBytes', 1);
+  if (readLimits === null || typeof readLimits !== 'object') throw new RangeError('readLimits must be an object of byte limits');
+  for (const kind of ['det', 'txt', 'xml', 'csv']) {
+    if (readLimits[kind] !== undefined) byteCount(readLimits[kind], `readLimits.${kind}`);
+  }
   return (await sourceDigestPass(runDir, readLimits, maxBytes)).digest;
 }
 
 /**
  * A source's declared `readLimits` of these kinds, in bytes, or null when it declares none (ADR-0023 decision 1). A
- * declaration that is not an object of nonnegative numbers is refused before any input is read.
+ * declaration that is not an object of whole numbers of bytes is refused before any input is read.
  */
 function declaredReadLimits(source, kinds, option) {
   const declared = source?.readLimits;
@@ -394,10 +433,7 @@ function declaredReadLimits(source, kinds, option) {
   for (const kind of kinds) {
     const value = declared[kind];
     if (value === undefined) continue;
-    if (!(typeof value === 'number' && Number.isFinite(value) && value >= 0)) {
-      throw new RangeError(`${option}.readLimits.${kind} must be a nonnegative number of bytes`);
-    }
-    limits[kind] = value;
+    limits[kind] = byteCount(value, `${option}.readLimits.${kind}`);
   }
   return limits;
 }
@@ -1148,9 +1184,11 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const lbaRun = await onDiskName(runPath);
   // Taken before the inputs are read, and again right before run.tdms is replaced: a run whose inputs changed
   // meanwhile is refused, so the published digest is that of the bytes this conversion read (ADR-0023 decision 1).
-  // Trace files are read no further than their readers read them, so one over its limit is refused by its reader
-  // without having been read for the digest; a source that declares no limits cannot be relied on to refuse one, so
-  // such a file is refused here, before any input is opened. Each pass reads at most the verification budget.
+  // Trace files are read no further than their readers read them, so one listed over its limit is refused by its
+  // reader without having been read for the digest; a source that declares no limits cannot be relied on to refuse
+  // one, so such a file is refused here, before any input is opened. A file that grows past its limit while the pass
+  // reads it refuses the pass itself, whatever its source, so no reader runs on a run known to be over a limit. Each
+  // pass reads at most the verification budget, plus one probe byte of a file it refuses for having grown.
   const sourcePass = await sourceDigestPass(runDir, sourceReadLimits.limits, digestMaxBytes, (overLimit) => {
     const overOpaque = overLimit.filter((name) => sourceReadLimits.opaque.has(traceKindOf(name)));
     if (overOpaque.length > 0) {
