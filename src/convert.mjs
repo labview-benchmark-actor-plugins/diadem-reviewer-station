@@ -480,8 +480,9 @@ export function describeLbaRun(run) {
  * canonical target of a `NITraces` link or junction, a folder holding a capture marker, a `run-<uuid>` folder holding
  * `NITraces`), up to the filesystem root. A station output folder (run.tdms only) holds no marker, and a profile
  * holding the `NITraces` inbox is no run. Each path in `outputs` that DRS derives under the root, such as the
- * requirements output folder, is checked the same way, so a `NITraces` link in the root that leads to it is refused
- * too. Returns the absolute root.
+ * requirements output folder or a file it writes (`run.tdms`, the station marker sidecar, its lock, a staging file),
+ * is checked the same way, so a `NITraces` link that leads to it, dangling or not, is refused too.
+ * Returns the absolute root.
  */
 export async function checkStationRoot(stationRoot, runDir, outputs = []) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
@@ -1313,15 +1314,18 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const bytes = encodeTdms(file);
 
   const stationRunDir = join(root, lbaRun);
-  // The station root may have become a link into a run while the inputs were read: check before creating anything,
-  // and again once the destination exists.
-  await checkStationRoot(stationRoot, runDir);
-  await mkdir(stationRunDir, { recursive: true });
-  await checkStationRoot(stationRoot, runDir);
   const tdmsPath = join(stationRunDir, RUN_FILE);
   // An unguessable name, so a file of a run folder is never taken for it if the root is redirected (defence in depth).
   const stagingBase = stagingName ?? `.${RUN_FILE}.${randomBytes(8).toString('hex')}.staging`;
   const staging = join(stationRunDir, stagingBase);
+  // The files written are checked by the rule of the root too, so a NITraces link that leads to one of them, dangling
+  // or not, is refused before it is made (#109).
+  const check = () => checkStationRoot(stationRoot, runDir, [tdmsPath, staging]);
+  // The station root may have become a link into a run while the inputs were read: check before creating anything,
+  // and again once the destination exists.
+  await check();
+  await mkdir(stationRunDir, { recursive: true });
+  await check();
   // The staging file is known by the identity of the file this call created (dev and ino from its handle), not by its
   // path: a root swapped before the write puts it inside a run, and one swapped after makes the path name another file.
   let created = false;
@@ -1337,13 +1341,12 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
       await handle.close();
     }
     // The write is a wait too: check the station root again right before the rename, and after each retry's wait.
-    await renameReplacing(staging, tdmsPath, fs.rename, () => checkStationRoot(stationRoot, runDir));
+    await renameReplacing(staging, tdmsPath, fs.rename, check);
   } catch (error) {
     // EEXIST from the exclusive create means the file is someone else's. Otherwise remove the staging file only if
     // the path still names the very file this call created; else leave it and say where it may be. A root swapped
     // between the identity check and the removal cannot cost a run file: the random staging name means the only file
     // with that name in a run is this call's own (handle-relative removal, closing that window too, is DRS#22).
-    const check = () => checkStationRoot(stationRoot, runDir);
     if (created && !(await removeIfOurs(staging, identity, fs.rm ?? rm, check))) {
       error.abandonedStaging = staging;
       error.message += `. The staged run.tdms may be left: it was written as ${staging}, which may now resolve into the moved station folder or into an LBA run folder; if it is there, remove it`;
@@ -1434,13 +1437,16 @@ async function editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs, whil
   if (!RUN_DIRECTORY.test(lbaRun)) refuse('bad-run-folder', `${runDir} is not an LBA run folder (run-<uuid>)`);
   const stationRunDir = join(root, lbaRun);
   const path = join(stationRunDir, STATION_MARKERS_FILE);
-  await checkStationRoot(stationRoot, runDir);
-  await mkdir(stationRunDir, { recursive: true });
-  await checkStationRoot(stationRoot, runDir);
+  const lockPath = `${path}${LOCK_SUFFIX}`;
   // The station root is checked again before each lock attempt, once the lock is held and before the rename: the
   // wait can take seconds, and a folder swapped for a link into a run meanwhile must not get the lock or the sidecar.
-  const recheck = () => checkStationRoot(stationRoot, runDir);
-  const lock = await acquireLock(`${path}${LOCK_SUFFIX}`, lockTimeoutMs, recheck, fs.open ?? open);
+  // The sidecar, its lock and its staging file (`files`) are checked by the rule of the root too, so a NITraces link
+  // that leads to one of them, dangling or not, is refused before it is made (#109).
+  const recheck = (...files) => checkStationRoot(stationRoot, runDir, [path, lockPath, ...files]);
+  await recheck();
+  await mkdir(stationRunDir, { recursive: true });
+  await recheck();
+  const lock = await acquireLock(lockPath, lockTimeoutMs, () => recheck(), fs.open ?? open);
   try {
     await recheck();
     const { marker, markers } = edit((await readStationMarkers(stationRunDir)) ?? []);
@@ -1517,14 +1523,14 @@ export async function releaseLock({ lockPath, body }) {
 }
 
 /**
- * The staged write-and-rename of a station marker: `check` runs right before the staging file is created and again
- * before each rename attempt. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
+ * The staged write-and-rename of a station marker: `check(staging)`, given the staging file's path, runs right before
+ * the staging file is created and again before each rename attempt. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
  * included, it is removed only while the path still names that same file, else it is left and the error names it.
  * A swap between the check and the create is the known limit of ADR-0008 (DRS#22).
  */
 async function writeStagedOwned(path, bytes, openFile, renameFile, check) {
   const staging = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
-  await check();
+  await check(staging);
   // EEXIST from the exclusive create means the file is someone else's: nothing of ours to remove.
   const handle = await openFile(staging, 'wx');
   let identity = null;
@@ -1533,7 +1539,7 @@ async function writeStagedOwned(path, bytes, openFile, renameFile, check) {
     await handle.writeFile(bytes);
     await handle.close();
     // The check runs again right before each rename attempt, a retry after a transient refusal included.
-    await renameReplacing(staging, path, renameFile, check);
+    await renameReplacing(staging, path, renameFile, () => check(staging));
   } catch (error) {
     await handle.close().catch(() => {});
     if (sameFile(identity, await lstat(staging, { bigint: true }).catch(() => null))) {

@@ -1279,3 +1279,25 @@ test('T-023 P4: --result through a link into the run folder and a link in it bac
   const control = await resultTarget(['--run-folder', runFolder, `--result=${join(outside, 'result.txt')}`]);
   assert.equal(control.reason, undefined, JSON.stringify(control));
 });
+
+test('T-023 P4: a --result that a dangling NITraces link leads to is refused, and nothing is written there; beside it accepted (#109)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-inbox-file-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const profile = join(base, 'profile');
+  const documents = join(profile, 'Documents');
+  await mkdir(documents, { recursive: true });
+  const result = join(documents, 'result.txt');
+  const inbox = join(profile, 'NITraces');
+  await symlink(result, inbox, process.platform === 'win32' ? 'junction' : 'file');
+  const refused = await resultTarget([`--result=${result}`]);
+  assert.equal(refused.reason, 'lba-run', JSON.stringify(refused));
+  assert.ok(refused.refusal.includes(`the target of the trace inbox link ${inbox}`), refused.refusal);
+  // The step itself: a refused --result writes nothing, so the inbox target is never made.
+  const child = tool(['add', '--instant-ns=0', `--label-hex=${hex('kept out')}`, '--run-folder', join(base, 'run'),
+    '--station-root', join(base, 'station'), `--result=${result}`]);
+  assert.equal(child.status, RESULT_EXIT['lba-run'], child.stderr);
+  assert.match(child.stderr, /the target of the trace inbox link .*; nothing was saved\.$/m);
+  assert.deepEqual(await readdir(documents), [], 'nothing is written beside or at the inbox target');
+  const control = await resultTarget([`--result=${join(documents, 'other.txt')}`]);
+  assert.equal(control.reason, undefined, JSON.stringify(control));
+});

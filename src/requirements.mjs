@@ -153,11 +153,12 @@ export async function convertRequirements({
   if (stagingName !== undefined && (basename(stagingName) !== stagingName || stagingName === 'requirements.tdms')) {
     throw new RangeError('stagingName must be a plain file name other than requirements.tdms');
   }
+  const staging = join(directory, stagingName ?? `.requirements.tdms.${randomBytes(8).toString('hex')}.staging`);
   const canonicalRoot = await realpathOfExisting(resolve(stationRoot));
   const checkContainment = async () => {
-    // The output folder and file by the rule of the root, so a NITraces link in the root that leads to the output
-    // folder is refused before anything is created there, and again on every recheck (DRS-REQ-014).
-    await checkStationRoot(stationRoot, undefined, [directory, tdmsPath]);
+    // The output folder and files by the rule of the root, so a NITraces link in the root that leads to the output
+    // folder, or to a file in it, is refused before anything is created there, and again on every recheck (DRS-REQ-014).
+    await checkStationRoot(stationRoot, undefined, [directory, tdmsPath, staging]);
     const root = await realpathOfExisting(resolve(stationRoot));
     const target = await realpathOfExisting(resolve(directory));
     if (root !== canonicalRoot || !isWithin(target, canonicalRoot)) {
@@ -187,7 +188,6 @@ export async function convertRequirements({
   if (!directoryIdentity.isDirectory() || directoryIdentity.ino === 0n) {
     refuse('output-directory-changed', `cannot establish requirements output directory identity: ${directory}`);
   }
-  const staging = join(directory, stagingName ?? `.requirements.tdms.${randomBytes(8).toString('hex')}.staging`);
   let identity = null;
   const recheck = async () => {
     await checkContainment();

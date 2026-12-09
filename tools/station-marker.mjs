@@ -155,8 +155,8 @@ const refuse = (reason, refusal) => ({ reason, refusal });
  * Where the result is written, checked before any edit: { path, folder } with the folder's links resolved, or
  * { reason, refusal } when --result is missing, in the run folder (as given, once links are resolved, or through any
  * canonical prefix of its folder), in any other LBA run or in the station root (each as given or once links are
- * resolved), in a folder that does not exist, or names a link or anything but a regular file. The reason is a key of
- * RESULT_EXIT.
+ * resolved), in a folder that does not exist, or names a link or anything but a regular file, or is itself the target
+ * of a `NITraces` link (lbaZone of the result path). The reason is a key of RESULT_EXIT.
  */
 export async function resultTarget(args) {
   const { values } = parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: false });
@@ -200,6 +200,12 @@ export async function resultTarget(args) {
   }
   const leaf = await lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
   if (leaf !== null && !leaf.isFile()) return refuse('not-file', 'Give --result as a new or regular file, not a link or a folder');
+  // The result file itself too, so a NITraces link that leads to it, dangling or not, is refused (#109).
+  const zone = await lbaZone(given);
+  if (zone !== null) {
+    const why = zone.marker !== null ? `${zone.dir} holds ${zone.marker}` : describeLbaRun(zone);
+    return refuse('lba-run', `Give --result outside any LBA run folder (${why})`);
+  }
   return { path, folder };
 }
 

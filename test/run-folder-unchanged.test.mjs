@@ -845,6 +845,30 @@ test('T-014.5: a two-hop dangling NITraces junction is refused before creating i
   assert.equal(existsSync(stationRoot), false, 'the station root was not created');
 });
 
+test('T-014.5: a dangling NITraces link that leads to a file DRS writes (run.tdms, its staging file, the station marker sidecar or its lock) is refused before that file is made (#109)', async (t) => {
+  const base = tempTree(t, 'inbox-file');
+  const run = await writeSyntheticRun(base);
+  const convert = (stationRoot) => convertRun({ runDir: run.runDir, stationRoot, stagingName: 'stage.tmp' });
+  const mark = (stationRoot) => addStationMarker({ runDir: run.runDir, stationRoot, instantMs: 0 });
+  const cases = [['run.tdms', convert], ['stage.tmp', convert], ['markers.station.json', mark], ['markers.station.json.lock', mark]];
+  for (const [i, [name, write]] of cases.entries()) {
+    const profile = join(base, `operator-${i}`);
+    const inbox = join(profile, 'NITraces');
+    const stationRoot = join(profile, 'Documents', 'station');
+    const target = join(stationRoot, run.runName, name);
+    mkdirSync(join(profile, 'Documents'), { recursive: true });
+    if (!mustLink(target, inbox)) return;
+    await assert.rejects(write(stationRoot), (error) => {
+      assert.ok(error instanceof ConvertRefusal, `${name}: ${error}`);
+      assert.equal(error.code, 'root-in-run', error.message);
+      assert.ok(error.message.includes(`the target of the trace inbox link ${inbox}`), `${name}: ${error.message}`);
+      return true;
+    }, name);
+    assert.equal(existsSync(target), false, `${name}: the dangling inbox target was not created`);
+    assert.equal(existsSync(stationRoot), false, `${name}: the station root was not created`);
+  }
+});
+
 test('T-014.5: a dangling NITraces link cycle fails closed (#108)', async (t) => {
   const base = tempTree(t, 'cyclic-inbox');
   const first = join(base, 'first');
