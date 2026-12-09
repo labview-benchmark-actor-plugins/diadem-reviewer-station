@@ -627,8 +627,8 @@ test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-RE
   }
   assert.equal(lockedResult.status, 'error');
   assert.match(lockedResult.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
-  assert.ok(lockedResult.value.includes('DRS could not list a folder on that path to verify that it is not LBA-owned; '
-    + 'choose a station root whose folders can be listed (DRS-REQ-014)'), lockedResult.value);
+  assert.ok(lockedResult.value.includes('DRS could not list or look inside a folder on that path to verify that it is not '
+    + 'LBA-owned; choose a station root whose folders DRS can list and open (DRS-REQ-014)'), lockedResult.value);
   assert.ok(!lockedResult.value.includes('LBA-owned folder or the target'), lockedResult.value);
   assert.deepEqual(await readdir(join(locked, 'station', runName)), [], 'an unverified path gets no reports folder');
 });

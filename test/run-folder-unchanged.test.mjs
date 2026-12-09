@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { homedir, tmpdir } from 'node:os';
 import fsPromises, { open as openAsync, rename as renameAsync, rm as rmAsync } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { basename, dirname, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -679,18 +679,48 @@ test('T-014.5: lbaZone and enclosingLbaRun take the path only, so no observation
   assert.equal(pass.size, 0, 'a second argument is ignored');
 });
 
-// Preloaded into tools/check-report-target.mjs: listing the folder DRS_TEST_UNLISTABLE fails with EACCES.
-const DENY_LISTING = `data:text/javascript,${encodeURIComponent(`
+// The fs/promises calls that fail with EACCES (#109): each rule [name, where, folder] denies `name` ('readdir', 'lstat'
+// or 'realpath') on the folder itself ('at') or on a path inside it ('in'), as a folder without permissions does.
+function deniedBy(rules, name, path) {
+  return rules.some(([fn, where, dir]) => {
+    if (fn !== name) return false;
+    const rel = relative(dir, path);
+    return where === 'at' ? rel === '' : rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  });
+}
+
+const DENIED_CALLS = ['readdir', 'lstat', 'realpath'];
+
+/** withFsSpies spies that deny as `rules` say (deniedBy). */
+const denySpies = (rules) => Object.fromEntries(DENIED_CALLS.map((name) => [name, (path) => {
+  if (deniedBy(rules, name, path)) throw Object.assign(new Error(`${name} ${path} denied`), { code: 'EACCES', path });
+}]));
+
+// Preloaded into tools/check-report-target.mjs: the calls that DRS_TEST_DENY, JSON rules (deniedBy), deny fail.
+const DENY = `data:text/javascript,${encodeURIComponent(`
 import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { relative } from 'node:path';
-const { readdir } = fsPromises;
-fsPromises.readdir = async (path, ...rest) => {
-  if (relative(String(path), process.env.DRS_TEST_UNLISTABLE) === '') throw Object.assign(new Error('listing denied'), { code: 'EACCES' });
-  return readdir(path, ...rest);
-};
+import { isAbsolute, relative, sep } from 'node:path';
+const deniedBy = ${deniedBy};
+const rules = JSON.parse(process.env.DRS_TEST_DENY);
+for (const name of ${JSON.stringify(DENIED_CALLS)}) {
+  const original = fsPromises[name];
+  fsPromises[name] = async (path, ...rest) => {
+    if (deniedBy(rules, name, String(path))) throw Object.assign(new Error(name + ' ' + path + ' denied'), { code: 'EACCES', path: String(path) });
+    return original(path, ...rest);
+  };
+}
 syncBuiltinESMExports();
 `)}`;
+
+const REPORT_TARGET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'check-report-target.mjs');
+
+/** tools/check-report-target.mjs for `path`, with the calls that `rules` deny failing (deniedBy). */
+function reportTarget(path, rules = []) {
+  const hex = Array.from({ length: path.length }, (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join('');
+  return spawnSync(process.execPath, [...(rules.length > 0 ? ['--import', DENY] : []), REPORT_TARGET, hex],
+    { encoding: 'utf8', env: { ...process.env, DRS_TEST_DENY: JSON.stringify(rules) } });
+}
 
 test('T-014.3: a report target under a folder that cannot be listed is refused as unverified (exit 4), one in an LBA run as LBA-owned (exit 3) (#109)', async (t) => {
   const base = tempTree(t, 'report-unlisted');
@@ -701,27 +731,96 @@ test('T-014.3: a report target under a folder that cannot be listed is refused a
   const inMarked = join(marked, 'ordinary', 'station', 'run', 'reports');
   mkdirSync(inMarked, { recursive: true });
   writeFileSync(join(marked, 'capture.json'), '{}');
-  const deny = (dir) => (path) => {
-    if (relative(dir, path) === '') throw Object.assign(new Error(`listing ${path} denied`), { code: 'EACCES' });
-  };
+  const unlisted = (dir) => [['readdir', 'at', dir]];
 
-  const unverified = await withFsSpies({ readdir: deny(unlistable) }, () => lbaZone(reports));
-  assert.equal(unverified?.unlisted, 'EACCES', JSON.stringify(unverified));
+  const unverified = await withFsSpies(denySpies(unlisted(unlistable)), () => lbaZone(reports));
+  assert.equal(unverified?.unverified, 'EACCES', JSON.stringify(unverified));
   assert.ok(unverified.reason.includes('cannot be listed'), unverified.reason);
   // A definite finding is preferred to one only an unlisted folder gives, wherever that folder is.
-  const owned = await withFsSpies({ readdir: deny(join(marked, 'ordinary')) }, () => lbaZone(inMarked));
+  const owned = await withFsSpies(denySpies(unlisted(join(marked, 'ordinary'))), () => lbaZone(inMarked));
   assert.equal(owned?.marker, 'capture.json', JSON.stringify(owned));
-  assert.equal(owned.unlisted, undefined);
+  assert.equal(owned.unverified, undefined);
 
-  const hex = (path) => Array.from({ length: path.length }, (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join('');
-  const tool = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'check-report-target.mjs');
-  const check = (path, unlisted) => spawnSync(process.execPath, ['--import', DENY_LISTING, tool, hex(path)],
-    { encoding: 'utf8', env: { ...process.env, DRS_TEST_UNLISTABLE: unlisted } });
-  const refused = check(reports, unlistable);
+  const refused = reportTarget(reports, unlisted(unlistable));
   assert.equal(refused.status, 4, `an unlisted folder leaves the path unverified: ${refused.stderr}`);
   assert.match(refused.stderr, /cannot be listed .*EACCES/);
-  assert.equal(check(inMarked, join(marked, 'ordinary')).status, 3, 'inside an LBA run, however an ancestor lists');
-  assert.equal(check(reports, join(base, 'elsewhere')).status, 0, 'the same path is accepted when every folder lists');
+  assert.equal(reportTarget(inMarked, unlisted(join(marked, 'ordinary'))).status, 3, 'inside an LBA run, however an ancestor lists');
+  assert.equal(reportTarget(reports, unlisted(join(base, 'elsewhere'))).status, 0, 'the same path is accepted when every folder lists');
+});
+
+test('T-014.3: an error looking for a marker or resolving a prefix leaves a report target unverified (exit 4), not LBA-owned, and a station root there is still refused (#109)', async (t) => {
+  const base = tempTree(t, 'report-uninspected');
+  const run = join(base, 'elsewhere', 'run');
+  mkdirSync(run, { recursive: true });
+
+  // An ordinary folder in which DRS cannot look for capture.json: an error is no evidence that the marker is there.
+  const plain = join(base, 'plain');
+  const reports = join(plain, 'station', 'run', 'reports');
+  mkdirSync(reports, { recursive: true });
+  const markerDenied = [['lstat', 'at', join(plain, 'capture.json')]];
+  const zone = await withFsSpies(denySpies(markerDenied), () => lbaZone(reports));
+  assert.equal(zone?.unverified, 'EACCES', JSON.stringify(zone));
+  assert.equal(zone.dir, plain);
+  assert.ok(zone.reason.includes('cannot tell whether it holds capture.json: EACCES'), zone.reason);
+  const markerRefused = reportTarget(reports, markerDenied);
+  assert.equal(markerRefused.status, 4, `a marker DRS cannot look for leaves the path unverified: ${markerRefused.stderr}`);
+  await withFsSpies(denySpies(markerDenied),
+    () => refusedRoot(join(plain, 'station'), run, 'cannot tell whether it holds capture.json: EACCES', 'a folder DRS cannot look in for a marker'));
+  // A marker DRS does see still shows that LBA owns the folder.
+  writeFileSync(join(plain, 'ring.json'), '{}');
+  const owned = await withFsSpies(denySpies(markerDenied), () => lbaZone(reports));
+  assert.equal(owned?.marker, 'ring.json', JSON.stringify(owned));
+  assert.equal(reportTarget(reports, markerDenied).status, 3, 'an observed marker is LBA-owned');
+  rmSync(join(plain, 'ring.json'));
+
+  // A folder without permissions: listing it, or the lstat, realpath or listing of anything in it, fails.
+  const locked = join(base, 'locked');
+  const child = join(locked, 'child');
+  mkdirSync(locked);
+  const lockedRules = [['readdir', 'at', locked], ...DENIED_CALLS.map((name) => [name, 'in', locked])];
+  const childZone = await withFsSpies(denySpies(lockedRules), () => lbaZone(child));
+  assert.equal(childZone?.unverified, 'EACCES', JSON.stringify(childZone));
+  const childRefused = reportTarget(child, lockedRules);
+  assert.equal(childRefused.status, 4, `a child of a folder DRS cannot inspect is unverified: ${childRefused.stderr}`);
+  assert.equal(reportTarget(locked, lockedRules).status, 4, 'and so is that folder');
+  await withFsSpies(denySpies(lockedRules),
+    () => refusedRoot(join(child, 'station'), run, 'so DRS cannot verify that LBA owns none of it', 'a station root in a folder DRS cannot inspect'));
+});
+
+test('T-014.3: on Linux, a folder without permissions leaves a report target unverified (exit 4); a marker DRS can see is LBA-owned (exit 3) (#109)', {
+  skip: (process.platform === 'win32' && 'POSIX permissions') || (process.getuid?.() === 0 && 'permissions do not bind root'),
+}, async (t) => {
+  const base = tempTree(t, 'report-permissions');
+  const empty = join(base, 'empty');
+  const marked = join(base, 'marked');
+  // Built at run time so that this file holds no run folder name with a UUID (DRS-REQ-016).
+  const uuidRun = join(base, ['run', '00000000-0000-4000-8000-000000000012'].join('-'));
+  const run = join(base, 'elsewhere', 'run');
+  mkdirSync(empty);
+  mkdirSync(marked);
+  writeFileSync(join(marked, 'capture.json'), '{}');
+  mkdirSync(join(uuidRun, 'NITraces'), { recursive: true });
+  mkdirSync(run, { recursive: true });
+  const status = (path) => reportTarget(path).status;
+  const withMode = async (dir, mode, body) => {
+    chmodSync(dir, mode);
+    try {
+      return await body();
+    } finally {
+      chmodSync(dir, 0o755);
+    }
+  };
+
+  assert.equal(status(empty), 0, 'an empty folder');
+  assert.equal(await withMode(empty, 0o100, () => status(empty)), 4, 'traversal only: DRS cannot list it');
+  assert.equal(await withMode(empty, 0o000, () => status(empty)), 4, 'no permissions: DRS cannot look in it for a marker either');
+  assert.equal(status(empty), 0, 'permissions restored');
+  assert.equal(await withMode(empty, 0o000, () => status(join(empty, 'child'))), 4, 'a child of a folder without permissions');
+  await withMode(empty, 0o000, () => refusedRoot(join(empty, 'child', 'station'), run, 'so DRS cannot verify that LBA owns none of it', 'a station root there'));
+  assert.equal(await withMode(marked, 0o100, () => status(marked)), 3, 'a capture marker DRS sees under traversal only');
+  assert.equal(status(uuidRun), 3, 'a run-<uuid> folder that lists NITraces');
+  assert.equal(await withMode(uuidRun, 0o400, () => status(uuidRun)), 3, 'listing only: NITraces is seen');
+  assert.equal(await withMode(uuidRun, 0o100, () => status(uuidRun)), 4, 'traversal only: DRS cannot list it for NITraces');
 });
 
 test('T-014.5: a two-hop dangling NITraces junction is refused before creating its target (#108)', async (t) => {

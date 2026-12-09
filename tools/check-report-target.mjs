@@ -12,9 +12,9 @@ if (process.argv.length !== 3) {
   process.stderr.write('Supply one UTF-16 hexadecimal report path.\n');
   process.exitCode = 2;
 } else {
-  // 0: allowed; 3: LBA owns a folder on the path; 4: a folder on the path cannot be listed, so DRS cannot verify that
-  // LBA owns none of it (#109).
+  // 0: allowed; 3: DRS observed that LBA owns a folder on the path; 4: DRS could not list or look inside a folder on the
+  // path, or resolve a link on it, so it cannot verify that LBA owns none of it (#109). Both refuse the path.
   const zone = await lbaZone(decodePath(process.argv[2]));
   if (zone !== null) process.stderr.write(`${zone.reason}\n`);
-  process.exitCode = zone === null ? 0 : zone.unlisted ? 4 : 3;
+  process.exitCode = zone === null ? 0 : zone.unverified ? 4 : 3;
 }
