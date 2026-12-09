@@ -1261,3 +1261,21 @@ test('T-023 P4: --result through a junction into the target of a NITraces juncti
   const historicalControl = await resultTarget([`--result=${join(historicalOutside, 'result.txt')}`]);
   assert.equal(historicalControl.reason, undefined, JSON.stringify(historicalControl));
 });
+
+test('T-023 P4: --result through a link into the run folder and a link in it back out is refused as in the run folder (#109)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-run-hop-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  // An unmarked run folder outside captures, so only the run-folder rule can refuse a path through it.
+  const runFolder = join(base, 'input-run');
+  const outside = join(base, 'outside');
+  await mkdir(runFolder, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  await symlink(runFolder, join(base, 'alias'), kind);
+  await symlink(outside, join(runFolder, 'outbound'), kind);
+  const refused = await resultTarget(['--run-folder', runFolder, `--result=${join(base, 'alias', 'outbound', 'result.txt')}`]);
+  assert.equal(refused.reason, 'run-folder', JSON.stringify(refused));
+  assert.equal(refused.refusal, 'Give --result outside the LBA run folder');
+  const control = await resultTarget(['--run-folder', runFolder, `--result=${join(outside, 'result.txt')}`]);
+  assert.equal(control.reason, undefined, JSON.stringify(control));
+});

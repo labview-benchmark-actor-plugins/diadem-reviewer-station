@@ -153,9 +153,10 @@ const refuse = (reason, refusal) => ({ reason, refusal });
 
 /**
  * Where the result is written, checked before any edit: { path, folder } with the folder's links resolved, or
- * { reason, refusal } when --result is missing, in the run folder, in any other LBA run or in the station root (each
- * as given or once links are resolved), in a folder that does not exist, or names a link or anything but a regular
- * file. The reason is a key of RESULT_EXIT.
+ * { reason, refusal } when --result is missing, in the run folder (as given, once links are resolved, or through any
+ * canonical prefix of its folder), in any other LBA run or in the station root (each as given or once links are
+ * resolved), in a folder that does not exist, or names a link or anything but a regular file. The reason is a key of
+ * RESULT_EXIT.
  */
 export async function resultTarget(args) {
   const { values } = parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: false });
@@ -171,9 +172,15 @@ export async function resultTarget(args) {
     return refuse('no-folder', 'Give --result in a folder that exists');
   }
   const path = join(folder, basename(given));
-  if (runFolder !== null && isWithin(path, await realpathOfExisting(runFolder))) return inRun;
+  const candidates = new Set([given, path, ...(await canonicalCandidates(dirname(given)))]);
+  // Every canonical prefix against the run folder as given and as resolved, so a link into the run folder and a second
+  // one that leads back out of it is refused too.
+  const runPaths = runFolder === null ? [] : [runFolder, await realpathOfExisting(runFolder)];
+  for (const candidate of candidates) {
+    if (runPaths.some((run) => isWithin(candidate, run))) return inRun;
+  }
   // Any other run is LBA's too: found as checkStationRoot finds one, failing closed on a folder it cannot read.
-  for (const candidate of new Set([given, path, ...(await canonicalCandidates(dirname(given)))])) {
+  for (const candidate of candidates) {
     if (insideCapturesRun(candidate)) return refuse('lba-run', `Give --result outside any LBA run folder (${candidate} is in a captures\\run-* folder)`);
   }
   // The rule of checkStationRoot (lbaZone): every canonical prefix, and every inbox link found on any of them.
