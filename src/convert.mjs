@@ -29,8 +29,9 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants, existsSync } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir, platform } from 'node:os';
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { mibAsBytes, wholeBytes } from './bounded-read.mjs';
 import { dettLimits as resolveDettLimits, dettOptions, readDettFile } from './dett.mjs';
 import { correlate } from './correlate.mjs';
@@ -110,20 +111,153 @@ export function injectedVisaSource(calls, file = 'injected') {
   return async () => (calls ? { calls, file } : null);
 }
 
-export async function realpathOfExisting(path) {
-  let head = path;
-  const tail = [];
-  for (;;) {
+/**
+ * The file-system calls one decision makes, and the platform the delete-pending rule applies on, looked up at call
+ * time (node:fs/promises and node:os) so that tests can replace them.
+ */
+const RAW_CALLS = {
+  lstat: (path) => lstat(path),
+  realpath: (path) => realpath(path),
+  readlink: (path) => readlink(path),
+  readdir: (path) => readdir(path),
+  platform: () => platform(),
+};
+
+/** An error that only says the path, or a folder on it, is not there; any other error leaves the path unverified. */
+const isAbsent = (error) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+
+/**
+ * The code of a realpath whose result Windows gives under `<volume>\$Extend\$Deleted` (isDeletePending): an
+ * uncertainty, never evidence that the name resolved is absent (#109).
+ */
+export const DELETE_PENDING = 'DELETE-PENDING';
+
+/**
+ * True, on Windows only, for a real path directly under `$Extend\$Deleted` at the root of the path returned: NTFS moves
+ * a file deleted with POSIX semantics, as Node deletes, there until its last handle closes. That says the file realpath
+ * opened is being deleted, not that the name resolved is gone, so the path stays unverified (#109).
+ */
+const isDeletePending = (real) => RAW_CALLS.platform() === 'win32' && typeof real === 'string'
+  && /^\$Extend\\\$Deleted\\/i.test(real.slice(parse(real).root.length));
+
+/**
+ * realpath of `path`, rejected with DELETE_PENDING (isDeletePending) rather than resolved to a path under `$Extend`,
+ * which is never inspected or returned, nor taken for absence (#109).
+ */
+async function checkedRealpath(path) {
+  const real = await RAW_CALLS.realpath(path);
+  if (!isDeletePending(real)) return real;
+  throw Object.assign(new Error(`realpath ${path}: Windows gives its real path in $Extend\\$Deleted, a file being deleted, so DRS cannot verify it (${DELETE_PENDING})`), {
+    code: DELETE_PENDING, syscall: 'realpath', path,
+  });
+}
+
+/**
+ * The file-system call `op` (lstat, realpath, readlink or readdir) on the exact spelling `path`: within the decision
+ * `pass`, made once, its result or error shared by every check of that decision (the resolution walk, the marker and
+ * inbox lookups and the typing of a file leaf), and an error other than isAbsent recorded in `pass.uncertain` as
+ * `{ op, path, code }`, DELETE_PENDING included; without a pass, made directly. realpath is checkedRealpath (#109).
+ */
+function raw(pass, op, path) {
+  const call = op === 'realpath' ? checkedRealpath : RAW_CALLS[op];
+  if (!pass) return call(path);
+  return once(pass, op, path, () => call(path).catch((error) => {
+    if (!isAbsent(error)) pass.uncertain.push({ op, path, code: error?.code ?? String(error) });
+    throw error;
+  }));
+}
+
+async function resolveExistingPath(path, prefixes, pass) {
+  const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
+  let head = parse(absolute).root;
+  const parts = absolute.slice(head.length).split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean);
+  let traversedLinks = 0;
+  prefixes?.add(head);
+  while (parts.length > 0) {
+    const part = parts.shift();
+    if (part === '.' || part === '') continue;
+    if (part === '..') {
+      head = dirname(head);
+      prefixes?.add(head);
+      continue;
+    }
+    const next = join(head, part);
+    if (prefixes) {
+      // Expand links manually so realpath cannot erase a protected intermediate target prefix.
+      prefixes.add(next);
+      let info;
+      try {
+        info = await raw(pass, 'lstat', next);
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        head = next;
+        prefixes.add(head);
+        continue;
+      }
+      if (!info.isSymbolicLink()) {
+        try {
+          head = await raw(pass, 'realpath', next);
+        } catch (error) {
+          if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+          head = next;
+        }
+        prefixes.add(head);
+        continue;
+      }
+      traversedLinks += 1;
+      if (traversedLinks > 40) {
+        const cycle = new Error(`symbolic link cycle at ${next}`);
+        cycle.code = 'ELOOP';
+        pass?.uncertain.push({ op: 'resolve', path: next, code: 'ELOOP' });
+        throw cycle;
+      }
+      const target = await raw(pass, 'readlink', next);
+      if (isAbsolute(target)) {
+        head = parse(target).root;
+        prefixes.add(head);
+        parts.unshift(...target.slice(head.length).split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean));
+      } else {
+        parts.unshift(...target.split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean));
+      }
+      continue;
+    }
     try {
-      return join(await realpath(head), ...tail);
+      head = await raw(undefined, 'realpath', next);
+      continue;
     } catch (error) {
       if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
-      const parent = dirname(head);
-      if (parent === head) return path;
-      tail.unshift(basename(head));
-      head = parent;
+    }
+    let info;
+    try {
+      info = await lstat(next);
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      head = next;
+      continue;
+    }
+    if (!info.isSymbolicLink()) {
+      head = next;
+      continue;
+    }
+    traversedLinks += 1;
+    if (traversedLinks > 40) {
+      const cycle = new Error(`symbolic link cycle at ${next}`);
+      cycle.code = 'ELOOP';
+      throw cycle;
+    }
+    const target = await readlink(next);
+    if (isAbsolute(target)) {
+      head = parse(target).root;
+      parts.unshift(...target.slice(head.length).split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean));
+    } else {
+      parts.unshift(...target.split(sep === '\\' ? /[\\/]+/ : /\/+/).filter(Boolean));
     }
   }
+  return head;
+}
+
+export async function realpathOfExisting(path) {
+  return resolveExistingPath(path);
 }
 
 /** True when `path` has a `captures/run-*` folder on it (ADR-0002), where LBA keeps its runs. */
@@ -135,66 +269,485 @@ export function insideCapturesRun(path) {
   return false;
 }
 
+/** The `captures/run-*` folder at or above `path` (insideCapturesRun), or null. */
+function capturesRunAbove(path) {
+  if (!insideCapturesRun(path)) return null;
+  for (let dir = path; dirname(dir) !== dir; dir = dirname(dir)) {
+    if (/^run-/i.test(basename(dir)) && /^captures$/i.test(basename(dirname(dir)))) return dir;
+  }
+  return path;
+}
+
 export const isWithin = (child, parent) => {
   const rel = relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
 
-/** What LBA writes into a run folder; a folder holding any of them is a run, whatever its name or place. */
-export const RUN_MARKERS = Object.freeze(['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', NITRACES_DIR]);
+/** The files of a capture that LBA writes into a run folder; a folder holding any of them is a run, whatever its name or place. */
+export const CAPTURE_MARKERS = Object.freeze(['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json']);
+/**
+ * What LBA writes into a run folder. `NITraces` alone marks a run only in a folder named `run-<uuid>`: the trace
+ * inbox `%USERPROFILE%\NITraces` does not make the profile a run (#108; LBA ADR-0102).
+ */
+export const RUN_MARKERS = Object.freeze([...CAPTURE_MARKERS, NITRACES_DIR]);
 
-async function lbaRunMarker(dir) {
-  for (const name of RUN_MARKERS) {
-    try {
-      await lstat(join(dir, name));
-      return name;
-    } catch (error) {
-      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return `${name} (unreadable: ${error.code})`;
-    }
+/**
+ * The one rule for a `NITraces` name, for a folder on a path and for an entry found by listing a folder: letter case
+ * ignored, which for this ASCII name is what NTFS does too, and nothing else (#109).
+ */
+export const isNitracesName = (name) => name.toLowerCase() === NITRACES_DIR.toLowerCase();
+
+const isNitracesDir = (dir) => isNitracesName(basename(dir));
+
+/**
+ * One guard decision (#109): `seen` holds each raw file-system observation (raw) and each finding derived from them,
+ * so the decision makes each call on each exact path spelling once; `uncertain` lists every call that failed other
+ * than isAbsent, and every link cycle, in that decision. Nothing carries over to another decision, so a recheck
+ * observes afresh.
+ */
+const newPass = () => ({ seen: new Map(), uncertain: [] });
+
+/** `observe()` for `dir`, once per kind of observation within `pass`. */
+function once(pass, kind, dir, observe) {
+  const key = `${kind}\0${dir}`;
+  let value = pass.seen.get(key);
+  if (value === undefined) {
+    value = observe();
+    pass.seen.set(key, value);
   }
+  return value;
+}
+
+/**
+ * The entries of `dir` that isNitracesName accepts, as a case-sensitive filesystem may hold several: `{ names }`, with
+ * none when `dir` does not exist, or `{ unlisted: code }` when it cannot be listed. Checking only the exact name then
+ * would not show that no other spelling is there, so callers fail closed.
+ */
+function nitracesEntries(dir, pass) {
+  return once(pass, 'entries', dir, () => raw(pass, 'readdir', dir).then(
+    (names) => ({ names: names.filter(isNitracesName) }),
+    (error) => (isAbsent(error) ? { names: [] } : { unlisted: error.code ?? String(error) }),
+  ));
+}
+
+/**
+ * The run marker observed in `dir`: the name of a capture marker it holds, or of the `NITraces` entry of a `run-<uuid>`
+ * folder; null when none is there; or `{ unverified: code, reason }` when DRS could not look for one, since an error
+ * inspecting a marker is no evidence that the marker is there (#109). An observed marker wins over that uncertainty.
+ */
+function lbaRunMarker(dir, pass) {
+  return once(pass, 'marker', dir, async () => {
+    let unverified = null;
+    for (const name of CAPTURE_MARKERS) {
+      try {
+        await raw(pass, 'lstat', join(dir, name));
+        return name;
+      } catch (error) {
+        if (!isAbsent(error)) {
+          unverified ??= { unverified: error.code ?? String(error), reason: `DRS cannot tell whether it holds ${name}: ${error.code ?? error}` };
+        }
+      }
+    }
+    if (RUN_DIRECTORY.test(basename(dir))) {
+      const entries = await nitracesEntries(dir, pass);
+      if (entries.names?.length > 0) return entries.names[0];
+      unverified ??= entries.unlisted
+        ? { unverified: entries.unlisted, reason: `a run-<uuid> folder that cannot be listed to find ${NITRACES_DIR} in any letter case: ${entries.unlisted}` }
+        : null;
+    }
+    return unverified;
+  });
+}
+
+/**
+ * Where each `NITraces` entry of `dir`, in any letter case, that is a link or junction leads, canonical; for a folder
+ * that cannot be listed, an entry that refuses every path.
+ */
+function redirectedInboxes(dir, pass) {
+  return once(pass, 'inboxes', dir, async () => {
+    const entries = await nitracesEntries(dir, pass);
+    if (entries.unlisted) return [{ entry: join(dir, NITRACES_DIR), unlisted: entries.unlisted }];
+    const inboxes = [];
+    for (const name of entries.names) {
+      const inbox = await redirectedInbox(dir, join(dir, name), pass);
+      if (inbox !== null) inboxes.push(inbox);
+    }
+    return inboxes;
+  });
+}
+
+/**
+ * Where the entry `entry` of `dir`, if it is a link or junction, leads, canonical, or null when it is none; observed
+ * within the decision `pass`, as the resolution walk observes a path through that link.
+ */
+async function redirectedInbox(dir, entry, pass) {
+  try {
+    if (!(await raw(pass, 'lstat', entry)).isSymbolicLink()) return null;
+    try {
+      return { entry, target: await raw(pass, 'realpath', entry) };
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      // Resolve the full dangling-link chain, including links inside its target.
+      const target = await raw(pass, 'readlink', entry);
+      return { entry, target: await resolveExistingPath(isAbsolute(target) ? target : `${dir}${sep}${target}`, new Set(), pass) };
+    }
+  } catch (error) {
+    if (isAbsent(error)) return null;
+    return { entry, unreadable: error.code };
+  }
+}
+
+/**
+ * The first finding that shows LBA owns the path (an observed marker, `NITraces` folder or inbox link target), else the
+ * first that only an error inspecting a folder or link gave (`unverified`, its error code, so a refusal can say DRS
+ * could not verify the path rather than that LBA owns it), else null.
+ */
+function definiteFirst(findings) {
+  let unverified = null;
+  for (const finding of findings) {
+    if (finding !== null && !finding.unverified) return finding;
+    unverified ??= finding;
+  }
+  return unverified;
+}
+
+function insideRedirectedInboxes(path, inboxes) {
+  return definiteFirst(inboxes.map((inbox) => insideRedirectedInbox(path, inbox)));
+}
+
+function insideRedirectedInbox(path, inbox) {
+  if (inbox.unlisted) {
+    return {
+      dir: dirname(inbox.entry),
+      marker: null,
+      reason: `it cannot be listed to find a ${NITRACES_DIR} link in any letter case: ${inbox.unlisted}`,
+      unverified: inbox.unlisted,
+    };
+  }
+  // A link that cannot be resolved leads nowhere DRS knows: the path may be in its target, which is unverified.
+  if (inbox.unreadable) {
+    return { dir: dirname(inbox.entry), marker: null, reason: `its ${NITRACES_DIR} link cannot be resolved: ${inbox.unreadable}`, unverified: inbox.unreadable };
+  }
+  if (isWithin(path, inbox.target)) return { dir: inbox.target, marker: null, reason: `the target of the trace inbox link ${inbox.entry}` };
   return null;
 }
 
-/** The nearest folder at or above `path` that holds a run marker, or null. Fails closed on an unreadable folder. */
+/**
+ * The nearest folder at or above `path` that LBA owns, or null: a `NITraces` folder (a run's traces or the trace
+ * inbox), a folder holding a capture marker (CAPTURE_MARKERS), or a `run-<uuid>` folder holding `NITraces`. A folder
+ * holding only `NITraces` under another name, such as the profile that holds the inbox, is not a run. A `NITraces`
+ * entry that is a link or junction excludes its canonical target too: in every folder at or above `path`, and, on
+ * Windows, the capture account's inbox `%USERPROFILE%\NITraces` wherever it leads (LBA ADR-0102). `reason` says why.
+ * Fails closed on a folder DRS cannot inspect: one it cannot list for `NITraces`, look in for a capture marker, or
+ * whose `NITraces` link it cannot resolve (#109). Such a finding is no evidence of ownership: it is marked `unverified`
+ * (its error code), and a finding that shows ownership is preferred to it.
+ * Each call is one decision of its own (newPass): it takes the path only.
+ */
 export async function enclosingLbaRun(path) {
+  return enclosingLbaRunIn(path, newPass());
+}
+
+/**
+ * enclosingLbaRun within the decision `pass`, which observes each folder once. With `file`, `path` names a file DRS
+ * writes, so its own name is no `NITraces` folder unless a folder or link is there (fileLeafIsFolder); the folders above
+ * it are checked as for any path.
+ */
+async function enclosingLbaRunIn(path, pass, file = false) {
+  let unverified = null;
   for (let dir = path; ; dir = dirname(dir)) {
-    const marker = await lbaRunMarker(dir);
-    if (marker !== null) return { dir, marker };
-    if (dirname(dir) === dir) return null;
+    const named = isNitracesDir(dir) ? (file && dir === path ? await fileLeafIsFolder(path, pass) : true) : false;
+    if (named?.unverified) {
+      unverified ??= named;
+    } else if (named) {
+      return { dir, marker: null, reason: "a run's traces or the trace inbox" };
+    }
+    const marker = await lbaRunMarker(dir, pass);
+    if (marker?.unverified) {
+      unverified ??= { dir, marker: null, reason: marker.reason, unverified: marker.unverified };
+    } else if (marker !== null) {
+      return { dir, marker, reason: `it holds ${marker}` };
+    }
+    const redirected = insideRedirectedInboxes(path, await redirectedInboxes(dir, pass));
+    if (redirected !== null && !redirected.unverified) return redirected;
+    unverified ??= redirected;
+    if (dirname(dir) === dir) break;
   }
+  const home = process.platform === 'win32' ? insideRedirectedInboxes(path, await redirectedInboxes(homedir(), pass)) : null;
+  return definiteFirst([home, unverified]);
+}
+
+/**
+ * For a file path named `NITraces`: true when a folder or link is there, so it is a `NITraces` folder or inbox after
+ * all; false for a regular file or nothing (a new file); or an unverified finding when DRS cannot tell (#109).
+ */
+function fileLeafIsFolder(path, pass) {
+  return once(pass, 'leaf', path, () => raw(pass, 'lstat', path).then(
+    (info) => !info.isFile(),
+    (error) => (isAbsent(error) ? false : {
+      dir: dirname(path),
+      marker: null,
+      reason: `DRS cannot tell whether ${path} is a ${NITRACES_DIR} folder: ${error.code ?? error}`,
+      unverified: error.code ?? String(error),
+    }),
+  ));
+}
+
+/**
+ * Whether `error` is one the file system reported for a call (EACCES, EPERM, EIO, ESTALE, ELOOP and the like, or
+ * Windows' UNKNOWN), rather than a programming error such as a TypeError or an ERR_* code, which is rethrown (#109).
+ */
+export const isFsError = (error) => error instanceof Error && typeof error.code === 'string'
+  && (/^E[A-Z0-9]+$/.test(error.code) || error.code === DELETE_PENDING || (error.code === 'UNKNOWN' && typeof error.syscall === 'string'));
+
+/**
+ * canonicalCandidates, and `unverified`: null, or the finding for a path whose links DRS could not inspect (any error
+ * the file system reports for a prefix's lstat, realpath or readlink other than ENOENT and ENOTDIR, such as EACCES,
+ * EPERM, EIO or ESTALE, or a real path Windows gives in `$Extend\$Deleted`, DELETE_PENDING) or could not resolve for a
+ * link cycle (ELOOP). Its unresolved part is kept as given, so the
+ * folders above it are still checked, and the other paths of the decision too (#109). One walk resolves the path:
+ * after each of its components the walk's head is the real path of that prefix, so every ancestor's canonical path,
+ * and every intermediate link target, is a candidate without resolving each ancestor again from the root. Within the
+ * decision `pass`, each path's candidates, and each raw call, are observed once, so the paths of one decision share
+ * their common prefixes.
+ */
+function canonicalCandidatesOf(path, pass) {
+  return pass ? once(pass, 'candidates', path, () => resolveCandidates(path, pass)) : resolveCandidates(path);
+}
+
+async function resolveCandidates(path, pass) {
+  const candidates = new Set([path]);
+  let unverified = null;
+  try {
+    candidates.add(await resolveExistingPath(path, candidates, pass));
+  } catch (error) {
+    if (!isFsError(error)) throw error;
+    const at = typeof error.path === 'string' ? error.path : path;
+    const why = error.code === 'ELOOP' ? `DRS cannot resolve the links of ${at}, which form a cycle`
+      : error.code === DELETE_PENDING ? `DRS cannot verify ${at}: Windows gives its real path in $Extend${'\\'}$Deleted, a file being deleted`
+        : `DRS cannot inspect ${at} to resolve its links`;
+    unverified = { dir: dirname(at), marker: null, reason: `${why}: ${error.code}`, unverified: error.code };
+  }
+  return { candidates: [...candidates], unverified };
+}
+
+/** `path`, its real path and every prefix visited while resolving it and its ancestors (LBA ADR-0102). */
+export async function canonicalCandidates(path) {
+  return strictCandidates(path);
+}
+
+async function strictCandidates(path, pass) {
+  const { candidates, unverified } = await canonicalCandidatesOf(path, pass);
+  if (unverified !== null) {
+    throw Object.assign(new Error(`${unverified.reason} (${path})`), { code: unverified.unverified });
+  }
+  return candidates;
+}
+
+/**
+ * The LBA folder that `path` is in, or null, by one rule for every path DRS writes: each of its canonical candidates is
+ * checked by enclosingLbaRun and against the target of every `NITraces` link or junction found on ANY candidate's
+ * ancestry (and, on Windows, `%USERPROFILE%\NITraces`), so a link found on the given path still guards the real one.
+ * A candidate inside a `captures/run-*` folder (ADR-0002) is LBA's too, even when that folder holds no capture marker.
+ * A finding that only a folder or link DRS could not inspect gives, a prefix it was not permitted to resolve included,
+ * is marked `unverified` (enclosingLbaRun); one that shows ownership is preferred. Null means DRS may write there; any
+ * other result has a `reason`. Each call is one decision of its own (newPass), observing each folder once however many
+ * candidates share it: it takes the path only.
+ */
+export async function lbaZone(path) {
+  return lbaZoneIn(path, newPass());
+}
+
+/**
+ * lbaZone for a file DRS writes, such as a --result or a report PDF: a regular file named `NITraces`, or a new one, is
+ * no `NITraces` folder, while the folders above it, and the target of every `NITraces` link, are checked as by lbaZone
+ * (#109). It takes the path only.
+ */
+export async function lbaZoneOfFile(path) {
+  return lbaZoneIn(path, newPass(), true);
+}
+
+/**
+ * lbaZone for `folder` and lbaZoneOfFile for each of `files`, such as a reports folder and the report's files in it, as
+ * one decision: one fresh pass, so the folders they share are observed once, and a call (a recheck too) observes afresh.
+ * A finding that shows ownership is preferred over one DRS could not verify; null means DRS may write every path (#109).
+ */
+export async function lbaZoneOfFiles(folder, files) {
+  const pass = newPass();
+  const zones = [await lbaZoneIn(folder, pass)];
+  for (const file of files) zones.push(await lbaZoneIn(file, pass, true));
+  return definiteFirst(zones);
+}
+
+/**
+ * One check of several paths as one decision, for a caller that checks a folder, the files it writes there and other
+ * paths together, such as tools/station-marker.mjs its --result: `body` gets lbaZone, lbaZoneOfFile,
+ * canonicalCandidates, candidatesOf, realpathOfExisting, realpath and lstat that share one fresh pass (newPass), so the
+ * check makes each lstat, realpath, readlink and readdir on each exact path spelling once. candidatesOf gives
+ * `{ candidates, unverified }` (canonicalCandidatesOf) where canonicalCandidates throws for an unverified prefix, so a
+ * caller can still check the candidates it has and refuse the rest as unverified. They serve only until `body`
+ * settles, so a recheck, another call, observes afresh and reuses nothing (#109).
+ */
+export async function oneCheck(body) {
+  const pass = newPass();
+  let open = true;
+  const within = (call) => (...args) => {
+    if (!open) throw new Error('a check serves only within its own oneCheck call (#109)');
+    return call(...args);
+  };
+  try {
+    return await body({
+      lbaZone: within((path) => lbaZoneIn(path, pass)),
+      lbaZoneOfFile: within((path) => lbaZoneIn(path, pass, true)),
+      canonicalCandidates: within((path) => strictCandidates(path, pass)),
+      candidatesOf: within((path) => canonicalCandidatesOf(path, pass)),
+      realpathOfExisting: within((path) => resolveExistingPath(path, new Set(), pass)),
+      realpath: within((path) => raw(pass, 'realpath', path)),
+      lstat: within((path) => raw(pass, 'lstat', path)),
+    });
+  } finally {
+    open = false;
+  }
+}
+
+/**
+ * lbaZone within the decision `pass`, so several paths of one decision observe each folder once; with `file`, as
+ * lbaZoneOfFile.
+ */
+async function lbaZoneIn(path, pass, file = false) {
+  const { candidates, unverified: unresolved } = await canonicalCandidatesOf(path, pass);
+  const inboxes = [];
+  for (const candidate of candidates) {
+    for (let dir = candidate; ; dir = dirname(dir)) {
+      inboxes.push(...(await redirectedInboxes(dir, pass)));
+      if (dirname(dir) === dir) break;
+    }
+  }
+  if (process.platform === 'win32') inboxes.push(...(await redirectedInboxes(homedir(), pass)));
+  let unverified = unresolved;
+  for (const candidate of candidates) {
+    for (const found of [await enclosingLbaRunIn(candidate, pass, file), insideRedirectedInboxes(candidate, inboxes)]) {
+      if (found !== null && !found.unverified) return found;
+      unverified ??= found;
+    }
+  }
+  for (const candidate of candidates) {
+    const dir = capturesRunAbove(candidate);
+    if (dir !== null) return { dir, marker: null, reason: `a captures${'\\'}run-* folder, where LBA keeps its runs (ADR-0002)` };
+  }
+  return unverified;
+}
+
+/** What enclosingLbaRun found, for a message: the folder, what it is, and why. */
+export function describeLbaRun(run) {
+  const what = run.marker !== null ? 'the LBA run folder' : isNitracesDir(run.dir) ? `the ${NITRACES_DIR} folder` : 'the folder';
+  return `${what} ${run.dir} (${run.reason})`;
 }
 
 /**
  * Check a station root before any input is read (DRS-REQ-014). The root, and the folder the run would go to,
  * `<root>/<run folder name>`, are each checked by the path as given and by its real path (that of the nearest
- * existing ancestor while it does not exist): refused inside a `captures/run-*` folder (ADR-0002), equal to or
- * inside the run folder, and equal to or inside any folder that holds an LBA run marker (RUN_MARKERS), up to the
- * filesystem root. A station output folder (run.tdms only) holds no marker. Returns the absolute root.
+ * existing ancestor while it does not exist), and so is the real path of every folder above the root (LBA ADR-0102:
+ * every canonicalized intermediate prefix): refused inside a `captures/run-*` folder (ADR-0002), equal to or
+ * inside the run folder, and equal to or inside any folder that enclosingLbaRun finds (a `NITraces` folder, the
+ * canonical target of a `NITraces` link or junction, a folder holding a capture marker, a `run-<uuid>` folder holding
+ * `NITraces`), up to the filesystem root. A station output folder (run.tdms only) holds no marker, and a profile
+ * holding the `NITraces` inbox is no run. Each path in `outputs` that DRS derives under the root, such as the
+ * requirements output folder or a file it writes (`run.tdms`, the station marker sidecar, its lock, a staging file),
+ * is checked the same way, so a `NITraces` link that leads to it, dangling or not, is refused too.
+ * Returns the absolute root.
  */
-export async function checkStationRoot(stationRoot, runDir) {
+export async function checkStationRoot(stationRoot, runDir, outputs = []) {
+  return (await stationRootCheck(stationRoot, runDir, outputs)).root;
+}
+
+/**
+ * checkStationRoot, as `{ root, lockUnverified }`. With `lock`, one of `outputs` that names a lock DRS does not hold
+ * yet, the lock path's finding is decided once every path has been checked: when it is unverified, and every call that
+ * failed in the whole check (pass.uncertain: operation, path and code) is a lock-only uncertainty (lockOnly) of the
+ * lock path itself (as given, or under its parent's real path): an lstat, realpath, readlink or readdir that gave
+ * EPERM, or a realpath that gave DELETE_PENDING. It is not refused but returned as `lockUnverified`: on Windows,
+ * another writer's lock being created or removed gives EPERM there, and a lock deleted while realpath holds it open
+ * resolves into `$Extend\$Deleted`, so the lock may be held or being released (#109). The caller must not create the
+ * lock until a check passes cleanly. A finding that shows ownership, any other failed call (another code such as
+ * EACCES, a link cycle, or another path: inside the lock, an ancestor, the sidecar, DELETE_PENDING there too), and any
+ * finding for another path, is refused as by checkStationRoot.
+ */
+async function stationRootCheck(stationRoot, runDir, outputs, lock) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
   const absolute = resolve(stationRoot);
-  const targets = [absolute, await realpathOfExisting(absolute)];
+  // Every canonical candidate (lbaZone), so a junction that leads into a run or an inbox target and a second one that
+  // leads back out is caught (LBA ADR-0102). Each candidate keeps what it would hold, for the message.
+  const targets = new Map();
+  // One decision: each folder is observed once for every path, and each call (a recheck too) observes afresh (#109).
+  const pass = newPass();
+  // A prefix DRS may not inspect is refused below, by lbaZoneIn, for the same path.
+  const addTargets = async (path, what) => {
+    for (const candidate of (await canonicalCandidatesOf(path, pass)).candidates) if (!targets.has(candidate)) targets.set(candidate, what);
+  };
+  await addTargets(absolute, 'the run');
+  const zonePaths = [{ path: absolute, what: 'the run' }];
   let runPaths = [];
   if (runDir !== undefined) {
     const runAbsolute = resolve(runDir);
-    runPaths = [runAbsolute, await realpathOfExisting(runAbsolute)];
+    runPaths = [runAbsolute, await resolveExistingPath(runAbsolute, new Set(), pass)];
     const stationRunDir = join(absolute, basename(runAbsolute));
-    targets.push(stationRunDir, await realpathOfExisting(stationRunDir));
+    // The destination's canonical candidates too, so a link through a captures\run-* folder and back out is caught.
+    await addTargets(stationRunDir, 'the run');
+    zonePaths.push({ path: stationRunDir, what: 'the run' });
   }
-  for (const path of new Set(targets)) {
+  for (const output of outputs) {
+    const path = resolve(output);
+    await addTargets(path, path);
+    zonePaths.push({ path, what: path });
+  }
+  for (const [path, what] of targets) {
     if (insideCapturesRun(path)) {
-      refuse('root-in-run', `the station root ${stationRoot} puts the run inside a captures${'\\'}run-* folder (${path}); the converter never writes there (ADR-0002)`);
+      refuse('root-in-run', `the station root ${stationRoot} puts ${what} inside a captures${'\\'}run-* folder (${path}); the converter never writes there (ADR-0002)`);
     }
     if (runPaths.some((run) => isWithin(path, run))) {
-      refuse('root-in-run', `the station root ${stationRoot} puts the run inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
-    }
-    const run = await enclosingLbaRun(path);
-    if (run !== null) {
-      refuse('root-in-run', `the station root ${stationRoot} puts the run inside the LBA run folder ${run.dir} (it holds ${run.marker}); the converter never writes inside a run (DRS-REQ-014)`);
+      refuse('root-in-run', `the station root ${stationRoot} puts ${what} inside the run folder ${runDir}; the converter never writes there (DRS-REQ-014)`);
     }
   }
-  return absolute;
+  const lockAt = lock === undefined ? undefined : resolve(lock);
+  let lockFinding = null;
+  for (const { path, what } of zonePaths) {
+    const run = await lbaZoneIn(path, pass);
+    if (path === lockAt && run?.unverified) {
+      lockFinding = run;
+      continue;
+    }
+    if (run !== null) refuseZone(stationRoot, what, run);
+  }
+  if (lockFinding === null) return { root: absolute, lockUnverified: null };
+  const spellings = await lockSpellings(lockAt, pass);
+  const other = pass.uncertain.find((call) => !lockOnly(call, spellings));
+  if (pass.uncertain.length > 0 && other === undefined) return { root: absolute, lockUnverified: lockFinding };
+  return refuseZone(stationRoot, lockAt, lockFinding, other);
+}
+
+/** The lock path's own calls that may give EPERM while another writer creates or removes it (stationRootCheck). */
+const LOCK_CALLS = new Set(['lstat', 'realpath', 'readlink', 'readdir']);
+
+/**
+ * Whether the failed call `{ op, path, code }` is one a lock another writer creates or removes gives on one of the lock
+ * path's `spellings`: EPERM from LOCK_CALLS, or DELETE_PENDING from realpath (stationRootCheck, #109).
+ */
+const lockOnly = ({ op, path, code }, spellings) => spellings.has(path)
+  && ((code === 'EPERM' && LOCK_CALLS.has(op)) || (code === DELETE_PENDING && op === 'realpath'));
+
+/** Refuse `what`, which the station root `stationRoot` puts in or under the finding `run`; `other`: another failed call. */
+function refuseZone(stationRoot, what, run, other) {
+  if (run.unverified) {
+    const also = other === undefined ? '' : `; DRS could not ${other.op} ${other.path} either (${other.code})`;
+    refuse('root-in-run', `the station root ${stationRoot} puts ${what} under ${describeLbaRun(run)}${also}, so DRS cannot verify that LBA owns none of it; the converter writes only where it can (DRS-REQ-014)`);
+  }
+  refuse('root-in-run', `the station root ${stationRoot} puts ${what} inside ${describeLbaRun(run)}; the converter never writes inside a run (DRS-REQ-014)`);
+}
+
+/** The lock path `lock` as given and by its parent's real path, as resolved within `pass` (stationRootCheck). */
+async function lockSpellings(lock, pass) {
+  const parent = await resolveExistingPath(dirname(lock), new Set(), pass).catch(() => null);
+  return new Set(parent === null ? [lock] : [lock, join(parent, basename(lock))]);
 }
 
 async function readText(file) {
@@ -903,8 +1456,8 @@ function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
 }
 
 // Windows refuses a rename onto a file that another rename is replacing at that moment; that is transient.
-// `check` runs right before each attempt, so the station root is checked again after every wait.
-async function renameReplacing(from, to, renameFile = rename, check = async () => {}) {
+// `check` runs right before each attempt, so the station root is checked again after every wait; every caller gives one.
+async function renameReplacing(from, to, renameFile, check) {
   for (let attempt = 0; ; attempt += 1) {
     await check();
     try {
@@ -1307,15 +1860,18 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const bytes = encodeTdms(file);
 
   const stationRunDir = join(root, lbaRun);
-  // The station root may have become a link into a run while the inputs were read: check before creating anything,
-  // and again once the destination exists.
-  await checkStationRoot(stationRoot, runDir);
-  await mkdir(stationRunDir, { recursive: true });
-  await checkStationRoot(stationRoot, runDir);
   const tdmsPath = join(stationRunDir, RUN_FILE);
   // An unguessable name, so a file of a run folder is never taken for it if the root is redirected (defence in depth).
   const stagingBase = stagingName ?? `.${RUN_FILE}.${randomBytes(8).toString('hex')}.staging`;
   const staging = join(stationRunDir, stagingBase);
+  // The files written are checked by the rule of the root too, so a NITraces link that leads to one of them, dangling
+  // or not, is refused before it is made (#109).
+  const check = () => checkStationRoot(stationRoot, runDir, [tdmsPath, staging]);
+  // The station root may have become a link into a run while the inputs were read: check before creating anything,
+  // and again once the destination exists.
+  await check();
+  await mkdir(stationRunDir, { recursive: true });
+  await check();
   // The staging file is known by the identity of the file this call created (dev and ino from its handle), not by its
   // path: a root swapped before the write puts it inside a run, and one swapped after makes the path name another file.
   let created = false;
@@ -1334,14 +1890,13 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
     // after each retry's wait. The root is checked last, so nothing that is awaited lies between it and the rename.
     await renameReplacing(staging, tdmsPath, fs.rename, async () => {
       await checkSource();
-      await checkStationRoot(stationRoot, runDir);
+      await check();
     });
   } catch (error) {
     // EEXIST from the exclusive create means the file is someone else's. Otherwise remove the staging file only if
     // the path still names the very file this call created; else leave it and say where it may be. A root swapped
     // between the identity check and the removal cannot cost a run file: the random staging name means the only file
     // with that name in a run is this call's own (handle-relative removal, closing that window too, is DRS#22).
-    const check = () => checkStationRoot(stationRoot, runDir);
     if (created && !(await removeIfOurs(staging, identity, fs.rm ?? rm, check))) {
       error.abandonedStaging = staging;
       error.message += `. The staged run.tdms may be left: it was written as ${staging}, which may now resolve into the moved station folder or into an LBA run folder; if it is there, remove it`;
@@ -1384,7 +1939,9 @@ async function removeIfOurs(path, identity, remove, check) {
  * The read, append and write run under an exclusive lock, `markers.station.json.lock` beside the sidecar, created
  * with `wx` and holding the writer's pid, time and token, so two writers never lose each other's marker. A lock
  * held by another writer is retried for `lockTimeoutMs`, then refused with code `busy`; it is never removed here,
- * even when stale (the README says how to clear one by hand).
+ * even when stale (the README says how to clear one by hand). So is a lock path DRS may not inspect for EPERM alone,
+ * or whose real path Windows gives in `$Extend\$Deleted` (DELETE_PENDING): another writer's lock being created or
+ * removed, on Windows. No lock is made until a check passes cleanly (#109).
  *
  * `whileLocked({ path, marker, markers })`, when given, runs once the sidecar is saved and before the lock is released,
  * so work that must see this marker set and no later one, such as converting the run again and publishing run.tdms
@@ -1432,13 +1989,21 @@ async function editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs, whil
   if (!RUN_DIRECTORY.test(lbaRun)) refuse('bad-run-folder', `${runDir} is not an LBA run folder (run-<uuid>)`);
   const stationRunDir = join(root, lbaRun);
   const path = join(stationRunDir, STATION_MARKERS_FILE);
-  await checkStationRoot(stationRoot, runDir);
-  await mkdir(stationRunDir, { recursive: true });
-  await checkStationRoot(stationRoot, runDir);
+  const lockPath = `${path}${LOCK_SUFFIX}`;
   // The station root is checked again before each lock attempt, once the lock is held and before the rename: the
   // wait can take seconds, and a folder swapped for a link into a run meanwhile must not get the lock or the sidecar.
-  const recheck = () => checkStationRoot(stationRoot, runDir);
-  const lock = await acquireLock(`${path}${LOCK_SUFFIX}`, lockTimeoutMs, recheck, fs.open ?? open);
+  // The sidecar, its lock and its staging file (`files`) are checked by the rule of the root too, so a NITraces link
+  // that leads to one of them, dangling or not, is refused before it is made (#109).
+  const recheck = (...files) => checkStationRoot(stationRoot, runDir, [path, lockPath, ...files]);
+  // Before the lock is held, a check in which the only calls that failed are EPERM on the lock path itself, or
+  // DELETE_PENDING from its realpath, refuses nothing: another writer's lock may be being created or removed (Windows).
+  // acquireLock then waits and checks again, and creates the lock only after a clean check (#109); any other finding
+  // is refused as by recheck.
+  const lockCheck = async () => (await stationRootCheck(stationRoot, runDir, [path, lockPath], lockPath)).lockUnverified;
+  await lockCheck();
+  await mkdir(stationRunDir, { recursive: true });
+  await lockCheck();
+  const lock = await acquireLock(lockPath, lockTimeoutMs, lockCheck, fs.open ?? open);
   try {
     await recheck();
     const { marker, markers } = edit((await readStationMarkers(stationRunDir)) ?? []);
@@ -1456,16 +2021,29 @@ const LOCK_SUFFIX = '.lock';
 
 /**
  * Create `lockPath` exclusively, retrying while another writer holds it; refuse with `busy` after `timeoutMs`.
- * `check` runs before each attempt. The lock is created with an exclusive handle and its body written through it;
- * when that write or the close fails, the lock is removed only while it is provably ours (isOurLock), and the error
- * is rethrown; a lock not provably ours, an empty one included, is left. `openFile` replaces node:fs/promises' open in tests.
+ * `check` runs before each attempt; when it returns a finding (`unverified`: its error code) that DRS could not inspect
+ * the lock path itself, another writer's lock may be held or being released there, so no lock is attempted: it waits
+ * and runs `check` again, a full check of its own, and at the deadline refuses `busy` without opening, reading,
+ * removing or replacing anything (#109). The lock is created with an exclusive handle and its
+ * body written through it; when that write or the close fails, the lock is removed only while it is provably ours
+ * (isOurLock), and the error is rethrown; a lock not provably ours, an empty one included, is left. `openFile`
+ * replaces node:fs/promises' open in tests.
  */
 export async function acquireLock(lockPath, timeoutMs, check, openFile) {
   const token = randomBytes(16).toString('hex');
   const body = `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString(), token })}\n`;
   const deadline = Date.now() + timeoutMs;
+  const wait = (attempt) => new Promise((done) => setTimeout(done, Math.min(20 + attempt * 10, 100)));
   for (let attempt = 0; ; attempt += 1) {
-    await check();
+    const uninspected = await check();
+    if (uninspected?.unverified) {
+      // Nothing is opened, read, removed or replaced while the lock path cannot be inspected.
+      if (Date.now() >= deadline) {
+        refuse('busy', `DRS could not inspect the lock ${lockPath} (${uninspected.unverified}): another writer may be holding or releasing it; try again`);
+      }
+      await wait(attempt);
+      continue;
+    }
     let handle;
     try {
       handle = await openFile(lockPath, 'wx');
@@ -1477,7 +2055,7 @@ export async function acquireLock(lockPath, timeoutMs, check, openFile) {
         if (holder === undefined && error.code === 'EPERM') throw error;
         refuse('busy', `${lockPath} is held by another writer (${holder ?? 'unreadable'}); try again. If no writer is running, the lock is stale: delete ${lockPath} by hand`);
       }
-      await new Promise((done) => setTimeout(done, Math.min(20 + attempt * 10, 100)));
+      await wait(attempt);
       continue;
     }
     let identity = null;
@@ -1515,14 +2093,14 @@ export async function releaseLock({ lockPath, body }) {
 }
 
 /**
- * The staged write-and-rename of a station marker: `check` runs right before the staging file is created and again
- * before the rename. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
+ * The staged write-and-rename of a station marker: `check(staging)`, given the staging file's path, runs right before
+ * the staging file is created and again before each rename attempt. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
  * included, it is removed only while the path still names that same file, else it is left and the error names it.
  * A swap between the check and the create is the known limit of ADR-0008 (DRS#22).
  */
 async function writeStagedOwned(path, bytes, openFile, renameFile, check) {
   const staging = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
-  await check();
+  await check(staging);
   // EEXIST from the exclusive create means the file is someone else's: nothing of ours to remove.
   const handle = await openFile(staging, 'wx');
   let identity = null;
@@ -1530,8 +2108,8 @@ async function writeStagedOwned(path, bytes, openFile, renameFile, check) {
     identity = typeof handle.stat === 'function' ? await handle.stat({ bigint: true }) : null;
     await handle.writeFile(bytes);
     await handle.close();
-    await check();
-    await renameReplacing(staging, path, renameFile);
+    // The check runs again right before each rename attempt, a retry after a transient refusal included.
+    await renameReplacing(staging, path, renameFile, () => check(staging));
   } catch (error) {
     await handle.close().catch(() => {});
     if (sameFile(identity, await lstat(staging, { bigint: true }).catch(() => null))) {

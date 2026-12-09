@@ -324,6 +324,8 @@ class PackageReleaseTest(unittest.TestCase):
             ("tools/drs-entry.ps1", "tools/drs-entry.mjs"), ("tools/drs-entry.ps1", "diadem/launch.vbs"),
             ("tools/diadem-agent.ps1", "diadem/agent-bridge.vbs"), ("diadem/launch.vbs", "diadem/review.vbs"),
             ("diadem/review.vbs", "tools/station-marker.mjs"),
+            ("diadem/report.vbs", "tools/check-report-target.mjs"),
+            ("tools/check-report-target.mjs", "src/convert.mjs"),
         }, refs)
         self.assertEqual(stubs, STUB_REFERENCES)
         self.assertEqual(TOOL_ONLY & packaged, set())

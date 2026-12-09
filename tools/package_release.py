@@ -59,6 +59,7 @@ FILES = (
     "src/trace-check.mjs",
     "src/uniform.mjs",
     "tools/check-traces.ps1",
+    "tools/check-report-target.mjs",
     "tools/diadem-agent.ps1",
     "tools/diadem-registration.ps1",
     "tools/draft-findings.ps1",

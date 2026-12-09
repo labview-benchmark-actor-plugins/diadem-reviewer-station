@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, link, mkdir, mkdtemp, open, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
@@ -10,7 +10,7 @@ import { convertRun, readStationMarkers, RUN_FILE, STATION_MARKERS_FILE, UNREADA
 import { placeholderPng, writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { readTdms, tdmsTimeToUnixNs } from '../src/tdms-reader.mjs';
 import { agentFixture, treeDigest } from './helpers/agent-fixture.mjs';
-import { RESULT_EXIT, stationMarkerStep } from '../tools/station-marker.mjs';
+import { RESULT_EXIT, resultTarget, stationMarkerStep } from '../tools/station-marker.mjs';
 
 const TOOL = fileURLToPath(new URL('../tools/station-marker.mjs', import.meta.url));
 const TOOLS = dirname(TOOL);
@@ -1222,4 +1222,218 @@ test('E3: a run without a median written interval gets the timing sheet without 
   assert.deepEqual(timing.slice(0, 3), ['T', 'drs-review/timing@1', '']);
   assert.equal(unhex(timing[3]), 'No interval histogram: the run has no median written-frame interval; it needs two written frames.'
     + '\r\nGaps: 1 unwritten packets, 0 slow written frames. Step through them with Previous gap and Next gap in the DRS Review context menu.');
+});
+
+test('T-023 P4: --result through a junction into the target of a NITraces junction and back out is refused, beside the inbox accepted (#108)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-inbox-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const profile = join(base, 'profile');
+  const store = join(profile, 'trace-store');
+  const outside = join(base, 'outside');
+  await mkdir(join(profile, 'Documents'), { recursive: true });
+  await mkdir(store, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  await symlink(store, join(profile, 'NITraces'), kind);
+  await symlink(store, join(profile, 'Documents', 'alias'), kind);
+  await symlink(outside, join(store, 'outbound'), kind);
+  const refused = await resultTarget([`--result=${join(profile, 'Documents', 'alias', 'outbound', 'result.txt')}`]);
+  assert.equal(refused.reason, 'lba-run', JSON.stringify(refused));
+  assert.match(refused.refusal, /the target of the trace inbox link/);
+  const accepted = await resultTarget([`--result=${join(profile, 'Documents', 'result.txt')}`]);
+  assert.equal(accepted.reason, undefined, JSON.stringify(accepted));
+  // C3: through an ordinary mid-path junction and back out.
+  const plain = join(base, 'plain');
+  await mkdir(plain, { recursive: true });
+  await symlink(plain, join(profile, 'Documents', 'plainalias'), kind);
+  await symlink(outside, join(plain, 'exit'), kind);
+  const control = await resultTarget([`--result=${join(profile, 'Documents', 'plainalias', 'exit', 'result.txt')}`]);
+  assert.equal(control.reason, undefined, JSON.stringify(control));
+
+  const historicalInbox = join(base, 'historical', 'NITraces');
+  const historicalOutside = join(base, 'historical-outside');
+  await mkdir(historicalInbox, { recursive: true });
+  await mkdir(historicalOutside);
+  await symlink(historicalOutside, join(historicalInbox, 'outbound'), kind);
+  await symlink(join(historicalInbox, 'outbound'), join(base, 'historical-alias'), kind);
+  const throughHiddenInbox = await resultTarget([`--result=${join(base, 'historical-alias', 'result.txt')}`]);
+  assert.equal(throughHiddenInbox.reason, 'lba-run', JSON.stringify(throughHiddenInbox));
+  const historicalControl = await resultTarget([`--result=${join(historicalOutside, 'result.txt')}`]);
+  assert.equal(historicalControl.reason, undefined, JSON.stringify(historicalControl));
+});
+
+test('T-023 P4: --result through a link into the run folder and a link in it back out is refused as in the run folder (#109)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-run-hop-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  // An unmarked run folder outside captures, so only the run-folder rule can refuse a path through it.
+  const runFolder = join(base, 'input-run');
+  const outside = join(base, 'outside');
+  await mkdir(runFolder, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  await symlink(runFolder, join(base, 'alias'), kind);
+  await symlink(outside, join(runFolder, 'outbound'), kind);
+  const refused = await resultTarget(['--run-folder', runFolder, `--result=${join(base, 'alias', 'outbound', 'result.txt')}`]);
+  assert.equal(refused.reason, 'run-folder', JSON.stringify(refused));
+  assert.equal(refused.refusal, 'Give --result outside the LBA run folder');
+  const control = await resultTarget(['--run-folder', runFolder, `--result=${join(outside, 'result.txt')}`]);
+  assert.equal(control.reason, undefined, JSON.stringify(control));
+});
+
+test('T-023 P4: a --result that a dangling NITraces link leads to is refused, and nothing is written there; beside it accepted (#109)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-inbox-file-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const profile = join(base, 'profile');
+  const documents = join(profile, 'Documents');
+  await mkdir(documents, { recursive: true });
+  const result = join(documents, 'result.txt');
+  const inbox = join(profile, 'NITraces');
+  await symlink(result, inbox, process.platform === 'win32' ? 'junction' : 'file');
+  const refused = await resultTarget([`--result=${result}`]);
+  assert.equal(refused.reason, 'lba-run', JSON.stringify(refused));
+  assert.ok(refused.refusal.includes(`the target of the trace inbox link ${inbox}`), refused.refusal);
+  // The step itself: a refused --result writes nothing, so the inbox target is never made.
+  const child = tool(['add', '--instant-ns=0', `--label-hex=${hex('kept out')}`, '--run-folder', join(base, 'run'),
+    '--station-root', join(base, 'station'), `--result=${result}`]);
+  assert.equal(child.status, RESULT_EXIT['lba-run'], child.stderr);
+  assert.match(child.stderr, /the target of the trace inbox link .*; nothing was saved\.$/m);
+  assert.deepEqual(await readdir(documents), [], 'nothing is written beside or at the inbox target');
+  const control = await resultTarget([`--result=${join(documents, 'other.txt')}`]);
+  assert.equal(control.reason, undefined, JSON.stringify(control));
+});
+
+test('T-023 P4: a --result named NITraces, new or an existing regular file, is no NITraces folder; one in a NITraces folder or that a NITraces link leads to is refused (#109)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-nitraces-name-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const fresh = join(base, 'fresh');
+  const existing = join(base, 'existing');
+  const traces = join(base, 'traces', 'NITraces');
+  for (const dir of [fresh, existing, traces]) await mkdir(dir, { recursive: true });
+  await writeFile(join(existing, 'nitraces'), 'earlier result');
+  for (const [result, what] of [[join(fresh, 'NITraces'), 'a new file'], [join(existing, 'nitraces'), 'an existing regular file']]) {
+    const accepted = await resultTarget([`--result=${result}`]);
+    assert.equal(accepted.reason, undefined, `${what}: ${JSON.stringify(accepted)}`);
+    const child = tool(['check-result', `--result=${result}`]);
+    assert.equal(child.status, 0, `${what}: ${child.stderr}`);
+  }
+  assert.deepEqual(await readdir(fresh), [], 'check-result writes nothing');
+  const inFolder = await resultTarget([`--result=${join(traces, 'result.txt')}`]);
+  assert.equal(inFolder.reason, 'lba-run', JSON.stringify(inFolder));
+  // The target of a NITraces link is refused whatever its name, a file named NITraces included.
+  const profile = join(base, 'profile');
+  await mkdir(join(profile, 'Documents'), { recursive: true });
+  const linked = join(profile, 'Documents', 'NITraces');
+  await symlink(linked, join(profile, 'NITraces'), process.platform === 'win32' ? 'junction' : 'file');
+  const refused = await resultTarget([`--result=${linked}`]);
+  assert.equal(refused.reason, 'lba-run', JSON.stringify(refused));
+  assert.ok(refused.refusal.includes('the target of the trace inbox link'), refused.refusal);
+});
+
+test('T-023 P4: a file written beside --result, the staging file or the writability probe, that a NITraces link leads to is refused (#109)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-beside-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const documents = join(base, 'profile', 'Documents');
+  await mkdir(documents, { recursive: true });
+  const result = join(documents, 'result.txt');
+  const staging = `.result.txt.${process.pid}.0123456789ab.tmp`;
+  await symlink(join(documents, staging), join(base, 'profile', 'NITraces'), process.platform === 'win32' ? 'junction' : 'file');
+  assert.equal((await resultTarget([`--result=${result}`])).reason, undefined, 'the result alone is outside the link target');
+  const refused = await resultTarget([`--result=${result}`], [staging]);
+  assert.equal(refused.reason, 'lba-run', JSON.stringify(refused));
+  assert.ok(refused.refusal.includes('the target of the trace inbox link'), refused.refusal);
+  assert.equal((await resultTarget([`--result=${result}`], ['.result.txt.other.tmp'])).reason, undefined, 'another name beside it is accepted');
+});
+
+// A preload for tools/station-marker.mjs that, once its result's staging file is opened or written, makes the result's
+// folder LBA's: DRS_TEST_SWAP names the result, and either a folder to put a capture marker in or a NITraces link to make.
+const SWAP_WHILE_STAGED = `data:text/javascript,${encodeURIComponent(`
+import fsPromises from 'node:fs/promises';
+import { symlinkSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+const swap = JSON.parse(process.env.DRS_TEST_SWAP);
+const prefix = '.' + basename(swap.result) + '.';
+let done = false;
+for (const name of ['open', 'writeFile']) {
+  const original = fsPromises[name];
+  fsPromises[name] = async (path, ...rest) => {
+    const value = await original(path, ...rest);
+    const leaf = basename(String(path));
+    if (!done && leaf.startsWith(prefix) && leaf.endsWith('.tmp')) {
+      done = true;
+      if (swap.marker) writeFileSync(join(swap.marker, 'capture.json'), '{}');
+      else symlinkSync(swap.target, swap.link, swap.type);
+    }
+    return value;
+  };
+}
+syncBuiltinESMExports();
+`)}`;
+
+test('T-023 P4: a --result whose folder becomes LBA\'s while the result is staged is not published; the staged file is removed (#109)', async (t) => {
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-staged-')));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  for (const [what, folder, swapOf] of [
+    ['a capture marker put in its folder', 'marker-parent', (out) => ({ marker: out })],
+    ['a NITraces link made to its folder', 'link-parent', (out) => ({ target: out, link: join(dirname(out), 'NITraces'), type: kind })],
+  ]) {
+    const out = join(parent, folder, 'out');
+    await mkdir(out, { recursive: true });
+    const result = join(out, 'result.txt');
+    const child = spawnSync(process.execPath, ['--import', SWAP_WHILE_STAGED, TOOL, 'add', '--instant-ns=0', `--label-hex=${hex(what)}`,
+      '--run-folder', run.runDir, '--station-root', args.stationRoot, `--result=${result}`],
+    { encoding: 'utf8', env: { ...process.env, DRS_TEST_SWAP: JSON.stringify({ result, ...swapOf(out) }) } });
+    assert.equal(child.status, RESULT_EXIT.changed, `${what}: ${child.stderr}`);
+    assert.match(child.stderr, /^The station marker step ended with ok, but --result changed during it, so no result was written\.$/m, what);
+    assert.deepEqual((await readdir(out)).filter((name) => name !== 'capture.json'), [], `${what}: no result, and no staged file, is left`);
+  }
+});
+
+// A preload for tools/station-marker.mjs that, once its result's staging file is written and closed, moves the result's
+// folder away and makes an ordinary folder in its place, holding another file under the staging file's name.
+const REPLACE_WHILE_STAGED = `data:text/javascript,${encodeURIComponent(`
+import fsPromises from 'node:fs/promises';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+const swap = JSON.parse(process.env.DRS_TEST_SWAP);
+const prefix = '.' + basename(swap.result) + '.';
+const open = fsPromises.open;
+fsPromises.open = async (path, ...rest) => {
+  const handle = await open(path, ...rest);
+  const leaf = basename(String(path));
+  if (leaf.startsWith(prefix) && leaf.endsWith('.tmp')) {
+    const close = handle.close.bind(handle);
+    handle.close = async () => {
+      await close();
+      renameSync(dirname(String(path)), swap.moved);
+      mkdirSync(dirname(String(path)));
+      writeFileSync(String(path), 'another file');
+    };
+  }
+  return handle;
+};
+syncBuiltinESMExports();
+`)}`;
+
+test('T-023 P4: another file under the staging file\'s name, in a --result folder replaced while the result is staged, is neither published nor removed (#109)', async (t) => {
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-replaced-')));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const out = join(parent, 'out');
+  const moved = join(parent, 'moved');
+  await mkdir(out);
+  const result = join(out, 'result.txt');
+  const child = spawnSync(process.execPath, ['--import', REPLACE_WHILE_STAGED, TOOL, 'add', '--instant-ns=0', `--label-hex=${hex('replaced')}`,
+    '--run-folder', run.runDir, '--station-root', args.stationRoot, `--result=${result}`],
+  { encoding: 'utf8', env: { ...process.env, DRS_TEST_SWAP: JSON.stringify({ result, moved }) } });
+  assert.equal(child.status, RESULT_EXIT.changed, child.stderr);
+  assert.match(child.stderr, /^The station marker step ended with ok, but --result changed during it, so no result was written\.$/m);
+  const left = await readdir(out);
+  assert.equal(left.length, 1, `only the other file is in the new folder: ${left}`);
+  assert.match(left[0], /^\.result\.txt\..+\.tmp$/);
+  assert.equal(await readFile(join(out, left[0]), 'utf8'), 'another file', 'the other file is left as it was');
+  assert.ok(!(await readdir(moved)).includes('result.txt'), 'nothing is published in the moved folder either');
 });
