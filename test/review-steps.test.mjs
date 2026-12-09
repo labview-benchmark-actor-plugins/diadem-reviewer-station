@@ -1301,3 +1301,30 @@ test('T-023 P4: a --result that a dangling NITraces link leads to is refused, an
   const control = await resultTarget([`--result=${join(documents, 'other.txt')}`]);
   assert.equal(control.reason, undefined, JSON.stringify(control));
 });
+
+test('T-023 P4: a --result named NITraces, new or an existing regular file, is no NITraces folder; one in a NITraces folder or that a NITraces link leads to is refused (#109)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-nitraces-name-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const fresh = join(base, 'fresh');
+  const existing = join(base, 'existing');
+  const traces = join(base, 'traces', 'NITraces');
+  for (const dir of [fresh, existing, traces]) await mkdir(dir, { recursive: true });
+  await writeFile(join(existing, 'nitraces'), 'earlier result');
+  for (const [result, what] of [[join(fresh, 'NITraces'), 'a new file'], [join(existing, 'nitraces'), 'an existing regular file']]) {
+    const accepted = await resultTarget([`--result=${result}`]);
+    assert.equal(accepted.reason, undefined, `${what}: ${JSON.stringify(accepted)}`);
+    const child = tool(['check-result', `--result=${result}`]);
+    assert.equal(child.status, 0, `${what}: ${child.stderr}`);
+  }
+  assert.deepEqual(await readdir(fresh), [], 'check-result writes nothing');
+  const inFolder = await resultTarget([`--result=${join(traces, 'result.txt')}`]);
+  assert.equal(inFolder.reason, 'lba-run', JSON.stringify(inFolder));
+  // The target of a NITraces link is refused whatever its name, a file named NITraces included.
+  const profile = join(base, 'profile');
+  await mkdir(join(profile, 'Documents'), { recursive: true });
+  const linked = join(profile, 'Documents', 'NITraces');
+  await symlink(linked, join(profile, 'NITraces'), process.platform === 'win32' ? 'junction' : 'file');
+  const refused = await resultTarget([`--result=${linked}`]);
+  assert.equal(refused.reason, 'lba-run', JSON.stringify(refused));
+  assert.ok(refused.refusal.includes('the target of the trace inbox link'), refused.refusal);
+});

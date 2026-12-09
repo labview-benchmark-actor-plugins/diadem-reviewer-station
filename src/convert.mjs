@@ -371,11 +371,20 @@ export async function enclosingLbaRun(path) {
   return enclosingLbaRunIn(path, newPass());
 }
 
-/** enclosingLbaRun within the decision `pass`, which observes each folder once. */
-async function enclosingLbaRunIn(path, pass) {
+/**
+ * enclosingLbaRun within the decision `pass`, which observes each folder once. With `file`, `path` names a file DRS
+ * writes, so its own name is no `NITraces` folder unless a folder or link is there (fileLeafIsFolder); the folders above
+ * it are checked as for any path.
+ */
+async function enclosingLbaRunIn(path, pass, file = false) {
   let unverified = null;
   for (let dir = path; ; dir = dirname(dir)) {
-    if (isNitracesDir(dir)) return { dir, marker: null, reason: "a run's traces or the trace inbox" };
+    const named = isNitracesDir(dir) ? (file && dir === path ? await fileLeafIsFolder(path, pass) : true) : false;
+    if (named?.unverified) {
+      unverified ??= named;
+    } else if (named) {
+      return { dir, marker: null, reason: "a run's traces or the trace inbox" };
+    }
     const marker = await lbaRunMarker(dir, pass);
     if (marker?.unverified) {
       unverified ??= { dir, marker: null, reason: marker.reason, unverified: marker.unverified };
@@ -391,11 +400,28 @@ async function enclosingLbaRunIn(path, pass) {
   return definiteFirst([home, unverified]);
 }
 
+/**
+ * For a file path named `NITraces`: true when a folder or link is there, so it is a `NITraces` folder or inbox after
+ * all; false for a regular file or nothing (a new file); or an unverified finding when DRS cannot tell (#109).
+ */
+function fileLeafIsFolder(path, pass) {
+  return once(pass, 'leaf', path, () => lstat(path).then(
+    (info) => !info.isFile(),
+    (error) => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? false : {
+      dir: dirname(path),
+      marker: null,
+      reason: `DRS cannot tell whether ${path} is a ${NITRACES_DIR} folder: ${error.code ?? error}`,
+      unverified: error.code ?? String(error),
+    }),
+  ));
+}
+
 const isPermissionError = (error) => error?.code === 'EACCES' || error?.code === 'EPERM';
 
 /**
  * canonicalCandidates, and `unverified`: null, or the finding for a path whose links DRS was not permitted to inspect
- * (EACCES, EPERM). Its unresolved part is kept as given, so the folders above it are still checked (#109).
+ * (EACCES, EPERM) or could not resolve for a link cycle (ELOOP). Its unresolved part is kept as given, so the folders
+ * above it are still checked (#109).
  */
 async function canonicalCandidatesOf(path) {
   const candidates = new Set([path]);
@@ -404,9 +430,10 @@ async function canonicalCandidatesOf(path) {
     try {
       candidates.add(await resolveExistingPath(prefix, candidates));
     } catch (error) {
-      if (!isPermissionError(error)) throw error;
+      if (!isPermissionError(error) && error?.code !== 'ELOOP') throw error;
       const at = typeof error.path === 'string' ? error.path : prefix;
-      unverified ??= { dir: dirname(at), marker: null, reason: `DRS cannot inspect ${at} to resolve its links: ${error.code}`, unverified: error.code };
+      const why = error.code === 'ELOOP' ? `DRS cannot resolve the links of ${at}, which form a cycle` : `DRS cannot inspect ${at} to resolve its links`;
+      unverified ??= { dir: dirname(at), marker: null, reason: `${why}: ${error.code}`, unverified: error.code };
     }
   };
   await add(path);
@@ -440,8 +467,20 @@ export async function lbaZone(path) {
   return lbaZoneIn(path, newPass());
 }
 
-/** lbaZone within the decision `pass`, so several paths of one decision observe each folder once. */
-async function lbaZoneIn(path, pass) {
+/**
+ * lbaZone for a file DRS writes, such as a --result or a report PDF: a regular file named `NITraces`, or a new one, is
+ * no `NITraces` folder, while the folders above it, and the target of every `NITraces` link, are checked as by lbaZone
+ * (#109). It takes the path only.
+ */
+export async function lbaZoneOfFile(path) {
+  return lbaZoneIn(path, newPass(), true);
+}
+
+/**
+ * lbaZone within the decision `pass`, so several paths of one decision observe each folder once; with `file`, as
+ * lbaZoneOfFile.
+ */
+async function lbaZoneIn(path, pass, file = false) {
   const { candidates, unverified: unresolved } = await canonicalCandidatesOf(path);
   const inboxes = [];
   for (const candidate of candidates) {
@@ -453,7 +492,7 @@ async function lbaZoneIn(path, pass) {
   if (process.platform === 'win32') inboxes.push(...(await redirectedInboxes(homedir(), pass)));
   let unverified = unresolved;
   for (const candidate of candidates) {
-    for (const found of [await enclosingLbaRunIn(candidate, pass), insideRedirectedInboxes(candidate, inboxes)]) {
+    for (const found of [await enclosingLbaRunIn(candidate, pass, file), insideRedirectedInboxes(candidate, inboxes)]) {
       if (found !== null && !found.unverified) return found;
       unverified ??= found;
     }

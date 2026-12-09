@@ -715,6 +715,11 @@ syncBuiltinESMExports();
 
 const REPORT_TARGET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'check-report-target.mjs');
 
+const utf16Hex = (path) => Array.from({ length: path.length }, (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join('');
+
+/** tools/check-report-target.mjs for a reports folder and the report's files in it. */
+const checkReport = (...paths) => spawnSync(process.execPath, [REPORT_TARGET, ...paths.map(utf16Hex)], { encoding: 'utf8' });
+
 /** tools/check-report-target.mjs for `path`, with the calls that `rules` deny failing (deniedBy). */
 function reportTarget(path, rules = []) {
   const hex = Array.from({ length: path.length }, (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join('');
@@ -876,14 +881,46 @@ test('T-014.3: check-report-target checks the report\'s files with the reports f
   mkdirSync(reports, { recursive: true });
   const pdf = join(reports, 'cursor.pdf');
   if (!mustLink(pdf, join(profile, 'NITraces'))) return;
-  const check = (...paths) => spawnSync(process.execPath, [REPORT_TARGET, ...paths.map((path) => Array.from({ length: path.length },
-    (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join(''))], { encoding: 'utf8' });
+  const check = checkReport;
   assert.equal(check(reports).status, 0, 'the folder alone is allowed');
   const refused = check(reports, join(reports, 'other.pdf'), pdf);
   assert.equal(refused.status, 3, refused.stderr);
   assert.match(refused.stderr, /the target of the trace inbox link/);
   assert.equal(check(reports, join(reports, 'other.pdf')).status, 0, 'another file beside it is allowed');
   assert.equal(existsSync(pdf), false, 'the inbox target stays absent');
+});
+
+test('T-014.3: check-report-target takes a report file named NITraces, new or an existing regular file, for no NITraces folder, while a reports folder of that name or a file in one exits 3 (#109)', (t) => {
+  const base = tempTree(t, 'report-file-name');
+  const reports = join(base, 'station', 'reports');
+  mkdirSync(reports, { recursive: true });
+  const fresh = checkReport(reports, join(reports, 'NITraces'));
+  assert.equal(fresh.status, 0, `a new file: ${fresh.stderr}`);
+  writeFileSync(join(reports, 'nitraces'), 'earlier report');
+  const existing = checkReport(reports, join(reports, 'nitraces'));
+  assert.equal(existing.status, 0, `an existing regular file: ${existing.stderr}`);
+  const traces = join(base, 'station', 'NITraces');
+  assert.equal(checkReport(traces).status, 3, 'a reports folder named NITraces');
+  assert.equal(checkReport(reports, join(traces, 'report.pdf')).status, 3, 'a file in a NITraces folder');
+});
+
+test('T-014.3: a link cycle on a report path gives exit 4 (unverified), not an uncaught error (1), a later LBA-owned path still 3, and a station root there is refused (#109)', async (t) => {
+  const base = tempTree(t, 'report-cycle');
+  const first = join(base, 'first');
+  const second = join(base, 'second');
+  if (!mustLink(second, first) || !mustLink(first, second)) return;
+  const owned = join(base, 'capture');
+  mkdirSync(owned, { recursive: true });
+  writeFileSync(join(owned, 'capture.json'), '{}');
+  const cyclic = join(first, 'reports');
+  const alone = checkReport(cyclic);
+  assert.equal(alone.status, 4, alone.stderr);
+  assert.match(alone.stderr, /which form a cycle: ELOOP/);
+  const both = checkReport(cyclic, join(owned, 'report.pdf'));
+  assert.equal(both.status, 3, both.stderr);
+  assert.match(both.stderr, /holds capture\.json/);
+  assert.equal((await lbaZone(cyclic))?.unverified, 'ELOOP');
+  await refusedRoot(join(first, 'station'), undefined, 'which form a cycle', 'a station root through a link cycle');
 });
 
 test('T-014.5: a dangling NITraces link cycle fails closed (#108)', async (t) => {
