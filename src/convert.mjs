@@ -664,13 +664,14 @@ export async function checkStationRoot(stationRoot, runDir, outputs = []) {
  * checkStationRoot, as `{ root, lockUnverified }`. With `lock`, one of `outputs` that names a lock DRS does not hold
  * yet, the lock path's finding is decided once every path has been checked: when it is unverified, and every call that
  * failed in the whole check (pass.uncertain: operation, path and code) is a lock-only uncertainty (lockOnly) of the
- * lock path itself (as given, or under its parent's real path): an lstat, realpath, readlink or readdir that gave
- * EPERM, or a realpath that gave DELETE_PENDING. It is not refused but returned as `lockUnverified`: on Windows,
- * another writer's lock being created or removed gives EPERM there, and a lock deleted while realpath holds it open
- * resolves into `$Extend\$Deleted`, so the lock may be held or being released (#109). The caller must not create the
- * lock until a check passes cleanly. A finding that shows ownership, any other failed call (another code such as
- * EACCES, a link cycle, or another path: inside the lock, an ancestor, the sidecar, DELETE_PENDING there too), and any
- * finding for another path, is refused as by checkStationRoot.
+ * lock path itself (as given, or under its parent's real path) or of a path directly beneath it: an lstat, realpath,
+ * readlink or readdir that gave EPERM or EBADF, or a realpath that gave DELETE_PENDING. It is not refused but returned
+ * as `lockUnverified`: on Windows, another writer's lock being created or removed gives EPERM or EBADF there, and a
+ * lock deleted while realpath holds it open resolves into `$Extend\$Deleted`, so the lock may be held or being
+ * released (#109, #116). The caller must not create the lock until a check passes cleanly. A finding that shows
+ * ownership, any other failed call (another code such as EACCES or EIO, a link cycle, or another path: deeper inside
+ * the lock, an ancestor, the sidecar, DELETE_PENDING there too), and any finding for another path, is refused as by
+ * checkStationRoot.
  */
 async function stationRootCheck(stationRoot, runDir, outputs, lock) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
@@ -725,15 +726,19 @@ async function stationRootCheck(stationRoot, runDir, outputs, lock) {
   return refuseZone(stationRoot, lockAt, lockFinding, other);
 }
 
-/** The lock path's own calls that may give EPERM while another writer creates or removes it (stationRootCheck). */
+/** The lock path's own calls that may give EPERM or EBADF while another writer creates or removes it (stationRootCheck). */
 const LOCK_CALLS = new Set(['lstat', 'realpath', 'readlink', 'readdir']);
+
+/** The codes LOCK_CALLS give on Windows for a lock another writer creates or removes at that moment (#109, #116). */
+const LOCK_CODES = new Set(['EPERM', 'EBADF']);
 
 /**
  * Whether the failed call `{ op, path, code }` is one a lock another writer creates or removes gives on one of the lock
- * path's `spellings`: EPERM from LOCK_CALLS, or DELETE_PENDING from realpath (stationRootCheck, #109).
+ * path's `spellings`, or on a path directly beneath one, such as `<lock>\resources.jsonl` of the run-folder probe:
+ * EPERM or EBADF from LOCK_CALLS, or DELETE_PENDING from realpath (stationRootCheck, #109, #116).
  */
-const lockOnly = ({ op, path, code }, spellings) => spellings.has(path)
-  && ((code === 'EPERM' && LOCK_CALLS.has(op)) || (code === DELETE_PENDING && op === 'realpath'));
+const lockOnly = ({ op, path, code }, spellings) => (spellings.has(path) || spellings.has(dirname(path)))
+  && ((LOCK_CODES.has(code) && LOCK_CALLS.has(op)) || (code === DELETE_PENDING && op === 'realpath'));
 
 /** Refuse `what`, which the station root `stationRoot` puts in or under the finding `run`; `other`: another failed call. */
 function refuseZone(stationRoot, what, run, other) {
@@ -1939,9 +1944,10 @@ async function removeIfOurs(path, identity, remove, check) {
  * The read, append and write run under an exclusive lock, `markers.station.json.lock` beside the sidecar, created
  * with `wx` and holding the writer's pid, time and token, so two writers never lose each other's marker. A lock
  * held by another writer is retried for `lockTimeoutMs`, then refused with code `busy`; it is never removed here,
- * even when stale (the README says how to clear one by hand). So is a lock path DRS may not inspect for EPERM alone,
- * or whose real path Windows gives in `$Extend\$Deleted` (DELETE_PENDING): another writer's lock being created or
- * removed, on Windows. No lock is made until a check passes cleanly (#109).
+ * even when stale (the README says how to clear one by hand). So is a lock path DRS may not inspect for EPERM or EBADF
+ * alone, on the lock or directly beneath it, or whose real path Windows gives in `$Extend\$Deleted` (DELETE_PENDING):
+ * another writer's lock being created or removed, on Windows. No lock is made until a check passes cleanly (#109,
+ * #116).
  *
  * `whileLocked({ path, marker, markers })`, when given, runs once the sidecar is saved and before the lock is released,
  * so work that must see this marker set and no later one, such as converting the run again and publishing run.tdms
@@ -1995,10 +2001,11 @@ async function editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs, whil
   // The sidecar, its lock and its staging file (`files`) are checked by the rule of the root too, so a NITraces link
   // that leads to one of them, dangling or not, is refused before it is made (#109).
   const recheck = (...files) => checkStationRoot(stationRoot, runDir, [path, lockPath, ...files]);
-  // Before the lock is held, a check in which the only calls that failed are EPERM on the lock path itself, or
-  // DELETE_PENDING from its realpath, refuses nothing: another writer's lock may be being created or removed (Windows).
-  // acquireLock then waits and checks again, and creates the lock only after a clean check (#109); any other finding
-  // is refused as by recheck.
+  // Before the lock is held, a check in which the only calls that failed are EPERM or EBADF on the lock path itself or
+  // directly beneath it, or DELETE_PENDING from a realpath there, refuses nothing: another writer's lock may be being
+  // created or removed (Windows).
+  // acquireLock then waits and checks again, and creates the lock only after a clean check (#109, #116); any other
+  // finding is refused as by recheck.
   const lockCheck = async () => (await stationRootCheck(stationRoot, runDir, [path, lockPath], lockPath)).lockUnverified;
   await lockCheck();
   await mkdir(stationRunDir, { recursive: true });
@@ -2024,7 +2031,10 @@ const LOCK_SUFFIX = '.lock';
  * `check` runs before each attempt; when it returns a finding (`unverified`: its error code) that DRS could not inspect
  * the lock path itself, another writer's lock may be held or being released there, so no lock is attempted: it waits
  * and runs `check` again, a full check of its own, and at the deadline refuses `busy` without opening, reading,
- * removing or replacing anything (#109). The lock is created with an exclusive handle and its
+ * removing or replacing anything (#109). An open that gives EEXIST, or EPERM (a lock being deleted, on Windows), is
+ * retried until the deadline and then refused `busy`; when the open gave EPERM and no lock can be read, the refusal
+ * names both causes it may have: another writer releasing the lock, or a folder that denies writes (#116). The lock is
+ * created with an exclusive handle and its
  * body written through it; when that write or the close fails, the lock is removed only while it is provably ours
  * (isOurLock), and the error is rethrown; a lock not provably ours, an empty one included, is left. `openFile`
  * replaces node:fs/promises' open in tests.
@@ -2052,8 +2062,13 @@ export async function acquireLock(lockPath, timeoutMs, check, openFile) {
       if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error;
       if (Date.now() >= deadline) {
         const holder = (await readText(lockPath).catch(() => null))?.trim();
-        if (holder === undefined && error.code === 'EPERM') throw error;
-        refuse('busy', `${lockPath} is held by another writer (${holder ?? 'unreadable'}); try again. If no writer is running, the lock is stale: delete ${lockPath} by hand`);
+        // EPERM with no lock to read is either a lock still being deleted or a folder that denies writes; DRS cannot
+        // tell which, so it refuses busy and names both (#116).
+        if (holder === undefined && error.code === 'EPERM') {
+          refuse('busy', `DRS could not create the lock ${lockPath} (EPERM) nor read it: another writer may be releasing it, or the folder ${dirname(lockPath)} may deny writes; try again, and if it persists, check that DRS may write there`);
+        }
+        // Only this refusal saw a lock there (EEXIST, or a body read): `lockHeld` lets a caller say so (#116).
+        refuse('busy', `${lockPath} is held by another writer (${holder ?? 'unreadable'}); try again. If no writer is running, the lock is stale: delete ${lockPath} by hand`, { lockHeld: true });
       }
       await wait(attempt);
       continue;
