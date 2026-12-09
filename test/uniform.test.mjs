@@ -233,7 +233,11 @@ const T0_NS = 1_000_000_000_000_000_000n;
 const timeChannel = (ns) => ({ name: 'Time', type: 'timestamp', values: ns.map((n) => T0_NS + n) });
 const cpuOnly = (ns) => ({ name: 'Resources', channels: [timeChannel(ns), { name: 'CpuPct', type: 'float64', values: ns.map((_, i) => i + 1), properties: {} }] });
 const dettAt = (ns) => ({ name: 'DettEvents', channels: [timeChannel(ns), { name: 'EventType', type: 'int32', values: ns.map(() => 25) }] });
-const build = (inputs, maxMib) => uniformGroup({ t0Ns: T0_NS, resources: null, gpu: null, dett: null, visa: null, ...inputs, maxBytes: maxMib * MIB });
+// A limit of Infinity MiB is the largest whole number of bytes, so no grid is limited by its size.
+const build = (inputs, maxMib) => uniformGroup({
+  t0Ns: T0_NS, resources: null, gpu: null, dett: null, visa: null, ...inputs,
+  maxBytes: maxMib === Infinity ? Number.MAX_SAFE_INTEGER : Math.floor(maxMib * MIB),
+});
 const refusedFor = (reason) => (error) => {
   assert.ok(error instanceof UniformLimitError, String(error));
   assert.equal(error.reason, reason, error.message);
@@ -272,11 +276,11 @@ test('a grid of 2^53 ns or more, or of more than 2^31 - 1 points, is refused wha
   assert.throws(() => build({ dett: dettAt([0n, 2n ** 53n]) }, Infinity), refusedFor('uniform-span'), 'events only');
 });
 
-test('a group with instants but no channels holds 0 bytes, and a limit that is not a number refuses', () => {
+test('a group with instants but no channels holds 0 bytes, and a limit that is not a whole number of bytes is refused', () => {
   const timeOnly = { name: 'Gpu', channels: [timeChannel([0n, 10_000_000_000n])] };
-  const group = build({ gpu: timeOnly }, 1e-9);
+  const group = build({ gpu: timeOnly }, 1 / MIB);
   assert.deepEqual([group.channels.length, group.properties.grid_points.value, group.properties.drs_t0_offset_s], [0, 101, 0]);
-  assert.throws(() => build({ gpu: timeOnly }, Number.NaN), refusedFor('uniform-size'));
-  assert.throws(() => build({ resources: cpuOnly([0n, 1n]) }, Number.NaN), refusedFor('uniform-size'));
+  assert.throws(() => build({ gpu: timeOnly }, Number.NaN), RangeError);
+  assert.throws(() => build({ resources: cpuOnly([0n, 1n]) }, Number.NaN), RangeError);
   assert.throws(() => build({ gpu: { name: 'Gpu', channels: [timeChannel([0n, 2n ** 53n])] } }, Infinity), refusedFor('uniform-span'), 'no channels, still exact');
 });

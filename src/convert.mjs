@@ -31,7 +31,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants, existsSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { dettLimits as resolveDettLimits, readDettFile } from './dett.mjs';
+import { mibAsBytes, wholeBytes } from './bounded-read.mjs';
+import { dettLimits as resolveDettLimits, dettOptions, readDettFile } from './dett.mjs';
 import { correlate } from './correlate.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 import { encodeTdms, unixMsToNs } from './tdms-writer.mjs';
@@ -80,15 +81,17 @@ function checkTraceKinds(nitracesDir, nitraceFiles) {
 
 /**
  * The default DETT source: the one `.det` in the run's `NITraces` folder, read with the reader limits of ADR-0003.
- * The limits are checked here, and the source declares its input limit as `readLimits.det` (ADR-0023 decision 1).
+ * The limits are checked and copied here (dettOptions), so the source reads with the limits it declares as
+ * `readLimits.det` (ADR-0023 decision 1), whatever the caller's object gives later.
  */
 export function detFileDettSource(limits = {}) {
-  const { maxInputBytes } = resolveDettLimits(limits);
+  const options = dettOptions(limits);
+  const { maxInputBytes } = resolveDettLimits(options);
   const source = async ({ nitracesDir, nitraceFiles }) => {
     const dets = nitraceFiles.filter((name) => /\.det$/i.test(name));
     if (dets.length === 0) return null;
     if (dets.length > 1) refuse('two-traces', `${nitracesDir} holds two .det files: ${dets.join(', ')} (ADR-0014)`);
-    return { trace: await readDettFile(join(nitracesDir, dets[0]), limits), file: dets[0] };
+    return { trace: await readDettFile(join(nitracesDir, dets[0]), options), file: dets[0] };
   };
   source.readLimits = Object.freeze({ det: maxInputBytes });
   return source;
@@ -217,27 +220,12 @@ const SOURCE_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
 const SOURCE_CHUNK_BYTES = 1 << 20;
 
 /**
- * `value` when it is a whole number of bytes, a safe integer of at least `min`; anything else (a fraction, NaN,
- * Infinity, a number past Number.MAX_SAFE_INTEGER) is refused with a RangeError before anything is read.
- */
-function byteCount(value, name, min = 0) {
-  if (!(Number.isSafeInteger(value) && value >= min)) {
-    throw new RangeError(`${name} must be a ${min > 0 ? 'positive' : 'nonnegative'} whole number of bytes`);
-  }
-  return value;
-}
-
-/**
- * A verification budget in MiB as a whole number of bytes, rounded down once here. A budget that does not give a
- * positive safe integer of bytes (zero or less, NaN, Infinity, less than one byte, too many to count exactly) is
- * refused before anything is read.
+ * A verification budget in MiB as a whole number of bytes, rounded down once here (mibAsBytes). A budget that does
+ * not give a positive safe integer of bytes (zero or less, NaN, Infinity, less than one byte, too many to count
+ * exactly) is refused before anything is read.
  */
 export function sourceDigestBudget(maxMib = SOURCE_DIGEST_MAX_MIB) {
-  const bytes = typeof maxMib === 'number' ? Math.floor(maxMib * MIB) : Number.NaN;
-  if (!(Number.isSafeInteger(bytes) && bytes > 0)) {
-    throw new RangeError('digestMaxMib must be a positive number of MiB, at least one byte and a safe integer of bytes');
-  }
-  return bytes;
+  return mibAsBytes(maxMib, 'digestMaxMib');
 }
 
 const statOrAbsent = (path) => stat(path, { bigint: true })
@@ -410,15 +398,21 @@ async function sourceDigestPass(runDir, readLimits, maxBytes, beforeRead = () =>
  * what its reader reads is then not read, and gives `<name>\0-\0over-limit\n`, so the reader refuses it unread; one
  * that grows past it while it is read refuses with limit-input. `maxBytes` is the verification budget (default
  * SOURCE_DIGEST_MAX_MIB): files to hash that hold more refuse with limit-digest, before any is opened when their sizes
- * show it. Both are whole numbers of bytes, checked before anything is listed or read (RangeError).
+ * show it. Both are whole numbers of bytes (a per-kind limit may be 0, the budget may not), checked before anything
+ * is listed or read (RangeError). Each is read once, into a frozen copy that the pass uses alone, so a getter or a
+ * change to the caller's objects after the call cannot change the limits it applies.
  */
-export async function runSourceDigest(runDir, readLimits = {}, { maxBytes = SOURCE_DIGEST_MAX_MIB * MIB } = {}) {
-  byteCount(maxBytes, 'maxBytes', 1);
+export async function runSourceDigest(runDir, readLimits = {}, options = {}) {
+  if (options === null || typeof options !== 'object') throw new RangeError('the source-digest options must be an object { maxBytes }');
+  const { maxBytes = SOURCE_DIGEST_MAX_MIB * MIB } = options;
+  const budget = wholeBytes(maxBytes, 'maxBytes', 1);
   if (readLimits === null || typeof readLimits !== 'object') throw new RangeError('readLimits must be an object of byte limits');
+  const limits = {};
   for (const kind of ['det', 'txt', 'xml', 'csv']) {
-    if (readLimits[kind] !== undefined) byteCount(readLimits[kind], `readLimits.${kind}`);
+    const value = readLimits[kind];
+    if (value !== undefined) limits[kind] = wholeBytes(value, `readLimits.${kind}`);
   }
-  return (await sourceDigestPass(runDir, readLimits, maxBytes)).digest;
+  return (await sourceDigestPass(runDir, Object.freeze(limits), budget)).digest;
 }
 
 /**
@@ -433,9 +427,9 @@ function declaredReadLimits(source, kinds, option) {
   for (const kind of kinds) {
     const value = declared[kind];
     if (value === undefined) continue;
-    limits[kind] = byteCount(value, `${option}.readLimits.${kind}`);
+    limits[kind] = wholeBytes(value, `${option}.readLimits.${kind}`);
   }
-  return limits;
+  return Object.freeze(limits);
 }
 
 /**
@@ -448,12 +442,12 @@ function converterReadLimits(dettSource, visaSource, dettLimits) {
   const dett = declaredReadLimits(dettSource, ['det'], 'dett') ?? {};
   const visa = declaredReadLimits(visaSource, ['xml', 'csv'], 'visa') ?? {};
   return {
-    limits: {
+    limits: Object.freeze({
       txt: textLimit,
       det: dett.det ?? resolveDettLimits(dettLimits).maxInputBytes,
       xml: visa.xml ?? textLimit,
       csv: visa.csv ?? textLimit,
-    },
+    }),
     opaque: new Set([
       ...(dett.det === undefined ? ['.det'] : []),
       ...(visa.xml === undefined ? ['.xml'] : []),
@@ -972,7 +966,9 @@ function utcOffsetOf(pairOffset, utcOffset, pair, source = 'operator') {
  * @param {string} options.runPath the resolved LBA run folder
  * @param {bigint} options.t0Ns T0 in Unix nanoseconds, which dates the I/O Trace times of day
  * @param {Function} [options.dett] the DETT source (default detFileDettSource(dettLimits))
- * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
+ * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords }: the default DETT source's limits and, for a
+ *   text-only DETT export, its record limit; checked and copied (dettOptions) before anything is read, also when
+ *   `dett` is given. A direct call takes no source digest and has no opaque-reader guard: those are convertRun's.
  * @param {Function} [options.visa] the NI I/O Trace source (default ioTraceExportSource())
  * @param {number} [options.utcOffset] the operator's UTC offset in minutes east of UTC
  * @param {number} [options.captureUtcOffset] LBA's UTC offset at capture start, in minutes east of UTC
@@ -983,6 +979,9 @@ export async function inspectTraces({
   runPath, t0Ns, dett, dettLimits = {}, visa = ioTraceExportSource(), utcOffset,
   captureUtcOffset, stopUtcOffset, progress = {},
 }) {
+  const dettOpts = dettOptions(dettLimits);
+  const { maxRecords } = resolveDettLimits(dettOpts);
+  const dettReader = dett ?? detFileDettSource(dettOpts);
   const textEvent = (row, epochUs, epochNs) => ({
     index: row.number,
     eventType: -1,
@@ -1004,7 +1003,7 @@ export async function inspectTraces({
   const absent = [];
   checkTraceKinds(nitracesDir, nitraceFiles);
   progress.stage = 'dett-det';
-  let dettSource = await (dett ?? detFileDettSource(dettLimits))(context);
+  let dettSource = await dettReader(context);
   progress.dettSource = dettSource;
   let textOnlyRows = null;
   if (dettSource === null) absent.push('dett-det');
@@ -1016,7 +1015,6 @@ export async function inspectTraces({
   } else {
     progress.stage = 'dett-txt';
     if (dettSource === null) {
-      const maxRecords = resolveDettLimits(dettLimits).maxRecords;
       const parsed = await readDettText(nitracesDir, txtFile, { maxRows: maxRecords });
       for (let i = 0; i < parsed.rows.length; i += 1) {
         if (parsed.rows[i].number !== i) {
@@ -1105,9 +1103,11 @@ export async function inspectTraces({
  * @param {string} options.runPath the resolved LBA run folder
  * @param {object} options.capture capture.json as readCapture gives it, with its meta
  * @param {object} options.traces what inspectTraces returned for the run
- * @param {number} [options.uniformMaxMib] the most channel data of the Uniform group, in MiB (default 512)
+ * @param {number} [options.uniformMaxMib] the most channel data of the Uniform group, in MiB (default 512), rounded
+ *   down to whole bytes and checked (mibAsBytes) before anything is read
  */
 export async function traceUniformLimit({ runPath, capture: { capture, meta }, traces, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB }) {
+  const uniformMaxBytes = mibAsBytes(uniformMaxMib, '--uniform-max-mib');
   const startMs = capture.startMs;
   const t0Ns = unixMsToNs(startMs);
   let resources = null;
@@ -1128,7 +1128,8 @@ export async function traceUniformLimit({ runPath, capture: { capture, meta }, t
     gpu,
     dett: withTraces && traces.dettSource !== null ? dettGroup(traces.dettSource, t0Ns, 0) : null,
     visa: withTraces && traces.visaSource !== null ? visaGroup(traces.visaSource, t0Ns, 0) : null,
-    maxBytes: uniformMaxMib * MIB,
+    maxBytes: uniformMaxBytes,
+    limitMib: uniformMaxMib,
   });
   try {
     grid(true);
@@ -1162,15 +1163,13 @@ export async function traceUniformLimit({ runPath, capture: { capture, meta }, t
  * @param {string} [options.stagingName] the staging file's name in the station run folder, for tests (default random)
  */
 export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, visa, utcOffset, uniformMaxMib = UNIFORM_DEFAULT_MAX_MIB, digestMaxMib = SOURCE_DIGEST_MAX_MIB, fs = { open, rename }, stagingName }) {
-  if (!(typeof uniformMaxMib === 'number' && Number.isFinite(uniformMaxMib) && uniformMaxMib > 0)) {
-    throw new RangeError('--uniform-max-mib must be a positive number of MiB');
-  }
-  // Every reader option is checked before any input is read or hashed (ADR-0023 decision 1).
-  resolveDettLimits(dettLimits);
+  // Every reader option is checked, and copied once, before any input is read or hashed (ADR-0023 decision 1).
+  const uniformMaxBytes = mibAsBytes(uniformMaxMib, '--uniform-max-mib');
+  const dettOpts = dettOptions(dettLimits);
   const digestMaxBytes = sourceDigestBudget(digestMaxMib);
-  const dettReader = dett ?? detFileDettSource(dettLimits);
+  const dettReader = dett ?? detFileDettSource(dettOpts);
   const visaReader = visa ?? ioTraceExportSource();
-  const sourceReadLimits = converterReadLimits(dettReader, visaReader, dettLimits);
+  const sourceReadLimits = converterReadLimits(dettReader, visaReader, dettOpts);
   if (utcOffset !== undefined) checkUtcOffset(utcOffset);
   if (stagingName !== undefined && (typeof stagingName !== 'string' || basename(stagingName) !== stagingName || stagingName === RUN_FILE || /^\.*$/.test(stagingName))) {
     throw new RangeError('stagingName must be a plain file name other than run.tdms');
@@ -1236,7 +1235,7 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   if (!gpu.present) absent.add('gpu.jsonl');
 
   const traces = await inspectTraces({
-    runPath, t0Ns, dett: dettReader, dettLimits, visa: visaReader, utcOffset, captureUtcOffset: meta.utcOffsetMinutes,
+    runPath, t0Ns, dett: dettReader, dettLimits: dettOpts, visa: visaReader, utcOffset, captureUtcOffset: meta.utcOffsetMinutes,
     stopUtcOffset: meta.stopUtcOffsetMinutes,
   });
   for (const name of traces.absent) absent.add(name);
@@ -1264,7 +1263,8 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
       gpu: gpu.present ? gpu.group : null,
       dett: dettSource === null ? null : dettEvents,
       visa: visaSource === null ? null : visaCalls,
-      maxBytes: uniformMaxMib * MIB,
+      maxBytes: uniformMaxBytes,
+      limitMib: uniformMaxMib,
     });
   } catch (error) {
     if (error instanceof UniformLimitError) {

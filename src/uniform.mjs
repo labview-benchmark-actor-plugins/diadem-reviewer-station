@@ -19,6 +19,8 @@
 // grid of more than 2^31 - 1 points or a span of 2^53 ns or more (instants stay exact integers as doubles), and, when
 // there are event-rate channels, more than 2^31 - 1 bins.
 
+import { wholeBytes } from './bounded-read.mjs';
+
 export const CURVE_INCREMENT_S = 0.1;
 export const BIN_INCREMENT_S = 0.001;
 export const BINS_PER_POINT = 100;
@@ -82,9 +84,11 @@ function resample(time, values, startNs, points) {
 /**
  * The Uniform group's grid for these inputs, checked against the group's limits without allocating it: null when no
  * input has a sample, event or call, else { curves, dettTypes, startIndex, startS, points }. A grid over a limit is
- * refused with a UniformLimitError, as uniformGroup refuses it. The options are uniformGroup's.
+ * refused with a UniformLimitError, as uniformGroup refuses it. The options are uniformGroup's; `maxBytes` must be a
+ * positive whole number of bytes, or it is refused with a RangeError before anything else.
  */
-export function uniformGrid({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIFORM_DEFAULT_MAX_MIB * MIB }) {
+export function uniformGrid({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIFORM_DEFAULT_MAX_MIB * MIB, limitMib }) {
+  wholeBytes(maxBytes, 'maxBytes', 1);
   const curves = [];
   for (const group of [resources, gpu]) {
     if (!group) continue;
@@ -126,9 +130,10 @@ export function uniformGrid({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIFO
   const bytes = Number(bytesBig);
   if (!(bytes <= maxBytes)) {
     const mib = (n) => `${Number((n / MIB).toPrecision(4))} MiB`;
+    const limit = typeof limitMib === 'number' ? `${Number(limitMib.toPrecision(4))} MiB` : mib(maxBytes);
     throw new UniformLimitError(
       `the Uniform group would hold ${mib(bytes)}: ${span}, ` +
-        `${curves.length} curves and ${eventChannels} event-rate channels in 1 ms bins; the limit is ${mib(maxBytes)} (ADR-0010). ` +
+        `${curves.length} curves and ${eventChannels} event-rate channels in 1 ms bins; the limit is ${limit} (ADR-0010). ` +
         `${remedy.slice(0, -1)}, or pass --uniform-max-mib with a higher limit.`,
     );
   }
@@ -144,7 +149,8 @@ export function uniformGrid({ t0Ns, resources, gpu, dett, visa, maxBytes = UNIFO
  * @param {object|null} options.gpu the Gpu group, or null when the run has no GPU samples
  * @param {object|null} options.dett the DettEvents group, or null when the run has no DETT trace
  * @param {object|null} options.visa the VisaCalls group, or null when the run has no NI I/O Trace export
- * @param {number} [options.maxBytes] the most channel data the group may hold
+ * @param {number} [options.maxBytes] the most channel data the group may hold, a positive whole number of bytes
+ * @param {number} [options.limitMib] the limit as the operator gave it in MiB, for the refusal's text
  */
 export function uniformGroup(options) {
   const { t0Ns, dett, visa } = options;

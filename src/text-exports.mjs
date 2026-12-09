@@ -9,7 +9,7 @@
 
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { readBounded } from './bounded-read.mjs';
+import { readBounded, wholeBytes } from './bounded-read.mjs';
 import { ConvertRefusal, refuse } from './refusal.mjs';
 
 /** The largest text export the converter reads. No requirement sizes it; it is the .det input limit (ADR-0003). */
@@ -105,9 +105,11 @@ const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 /**
  * Read a text export of at most `maxBytes` (stat first, then a bounded read) and decode it: UTF-8 with or without a
  * BOM, or Windows-1252 when `windows1252` allows it and the bytes are not UTF-8. A file over the limit is refused
- * with `limit-input`, naming it. `fs` replaces node:fs/promises' stat and open in tests.
+ * with `limit-input`, naming it; a `maxBytes` that is not a nonnegative whole number of bytes is refused with a
+ * RangeError before the file is stat'ed. `fs` replaces node:fs/promises' stat and open in tests.
  */
 export async function readTextExport(path, { windows1252 = false, maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 1024, fs } = {}) {
+  wholeBytes(maxBytes, 'maxBytes');
   const bytes = await readBounded(path, maxBytes, {
     fs,
     tooLarge: (detail) => new ConvertRefusal('limit-input', `${path}: the text export is ${detail}; the converter reads text exports of at most ${maxBytes} bytes`),
@@ -127,15 +129,26 @@ const ROW_NUMBER = /^\d{1,15}$/;
 const CPU_ID = /^\d{1,9}$/;
 
 /**
+ * `maxRows` when it is a row limit, a nonnegative safe integer, or Infinity when it is undefined (no limit); anything
+ * else is refused with a RangeError.
+ */
+function rowLimit(maxRows) {
+  if (maxRows === undefined) return Number.POSITIVE_INFINITY;
+  if (!(Number.isSafeInteger(maxRows) && maxRows >= 0)) throw new RangeError('maxRows must be a nonnegative whole number of rows');
+  return maxRows;
+}
+
+/**
  * Parse a DETT text export with the default columns, tab-separated and with no header (ADR-0014): number, time of
  * day, VI, event, thread ID, CPU ID and details. A time that is not an absolute time of day is refused (ADR-0005).
  * The text is scanned line by line, without splitting it. Parsing stops at the first row that does not parse, which
  * is returned as `pending` ({ index, refusal }) rather than thrown, so that joinDettText refuses the first bad row
  * whether it is bad to parse or to pair (DRS-REQ-009); it also stops after `maxRows` rows (joinDettText needs one more
- * than the .det's events). The rest is only counted:
+ * than the .det's events; omitted, no limit). The rest is only counted:
  * rowCount is every row of the export.
  */
-export function parseDettText(text, file, { maxRows = Number.POSITIVE_INFINITY } = {}) {
+export function parseDettText(text, file, { maxRows: rowsGiven } = {}) {
+  const maxRows = rowLimit(rowsGiven);
   const rows = [];
   let pending = null;
   let rowCount = 0;
@@ -849,9 +862,7 @@ function orderedIoTraceXmlFiles(nitracesDir, nitraceFiles) {
  * (ADR-0023 decision 1); a `maxBytes` that is not a nonnegative whole number of bytes (a safe integer) is refused here.
  */
 export function ioTraceExportSource({ maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 1024, fs } = {}) {
-  if (!(Number.isSafeInteger(maxBytes) && maxBytes >= 0)) {
-    throw new RangeError('maxBytes must be a nonnegative whole number of bytes');
-  }
+  wholeBytes(maxBytes, 'maxBytes');
   const source = async ({ nitracesDir, nitraceFiles }) => {
     const xmlFiles = orderedIoTraceXmlFiles(nitracesDir, nitraceFiles);
     if (xmlFiles.length > 0) {
@@ -883,7 +894,12 @@ export function ioTraceExportSource({ maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 10
   return source;
 }
 
-/** Read and parse the DETT text export `name` in `nitracesDir`. */
+/**
+ * Read and parse the DETT text export `name` in `nitracesDir`: at most `maxBytes` (default the text-export limit) and
+ * `maxRows` rows (default all), each checked as readTextExport and parseDettText check them before the file is stat'ed.
+ */
 export async function readDettText(nitracesDir, name, { maxBytes, maxRows } = {}) {
+  if (maxBytes !== undefined) wholeBytes(maxBytes, 'maxBytes');
+  rowLimit(maxRows);
   return parseDettText(await readTextExport(join(nitracesDir, name), { windows1252: true, maxBytes }), name, { maxRows });
 }

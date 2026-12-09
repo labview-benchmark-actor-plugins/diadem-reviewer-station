@@ -16,6 +16,7 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { summarizeDett } from '../vendor/lba-dett/dett-events.mjs';
+import { mibAsBytes } from '../src/bounded-read.mjs';
 import { ConvertRefusal, convertRun } from '../src/convert.mjs';
 import { UNIFORM_DEFAULT_MAX_MIB } from '../src/uniform.mjs';
 import { DETT_DEFAULT_MAX_MIB, DETT_DEFAULT_MAX_RECORDS, DettLimitError, readDettFile } from '../src/dett.mjs';
@@ -37,11 +38,20 @@ const USAGE = `usage: drs-convert --read-det <trace.det> [--dett-max-mib <n>] [-
 
 class UsageError extends Error {}
 
+// A record limit is a positive safe integer; a MiB limit is a positive number that is at least one byte and a safe
+// integer of bytes once rounded down (mibAsBytes), so the converter refuses no option the command line accepted.
 function positiveNumber(text, option, integer) {
   if (text === undefined) return undefined;
   const value = Number(text);
-  const ok = /^\d+(\.\d+)?$/.test(text) && value > 0 && (integer ? Number.isSafeInteger(value) : Number.isFinite(value));
-  if (!ok) throw new UsageError(`${option} needs a positive ${integer ? 'integer' : 'number'}, not '${text}'`);
+  let ok = /^\d+(\.\d+)?$/.test(text) && value > 0 && (integer ? Number.isSafeInteger(value) : Number.isFinite(value));
+  if (ok && !integer) {
+    try {
+      mibAsBytes(value, option);
+    } catch {
+      ok = false;
+    }
+  }
+  if (!ok) throw new UsageError(`${option} needs a positive ${integer ? 'integer' : 'number of MiB, at least one byte'}, not '${text}'`);
   return value;
 }
 

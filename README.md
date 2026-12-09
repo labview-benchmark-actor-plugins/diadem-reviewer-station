@@ -100,11 +100,13 @@ later, as CI runs.
   `run.tdms` whose run changed after conversion. The converter takes it before reading the inputs and again right
   before it replaces `run.tdms`; a run whose inputs changed meanwhile is refused with `source-changed`, keeping the
   previous `run.tdms` and leaving no staging file; a retried rename compares the inputs' stat only, so each input
-  is hashed at most twice. Reader options are checked before any input is read, and byte limits must be whole
-  numbers of bytes. A trace file over its reader's limit (the limit its source declares as `readLimits`, or the
-  default reader's for a programmatic source that declares none) is refused by its size without being read for the
-  digest; one that grows past it while the digest reads it is refused at once, before any reader runs, and the NI
-  I/O Trace XML exports are hashed no further than their shared limit together. An input that is not a regular file
+  is hashed at most twice. Reader options are checked before any input is read, at every exported entry that takes a
+  byte, record, row or MiB limit (each read once into a private copy), and must be whole numbers: a per-kind byte cap
+  may be 0, a verification budget may not. A trace file over its reader's limit (the limit its source declares as
+  `readLimits`, or the default reader's for a programmatic source that declares none) is refused by its size without
+  being read for the digest; one that grows past it while the digest reads it is refused at once, before any reader
+  runs, and the NI I/O Trace XML exports are hashed no further than their shared limit together. A declared source
+  that does not refuse a file listed over its limit runs once and is refused before `run.tdms` is replaced. An input that is not a regular file
   (a named pipe) is never opened. Each digest pass hashes at most 1024 MiB of the run's files, plus one probe byte
   that shows a file grew, counting those the converter does not otherwise read (a CSV shadowed by an XML export,
   notes in `NITraces`); a run over that budget is refused with `limit-digest`, never compared by part of its digest.

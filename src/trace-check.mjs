@@ -11,6 +11,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { ConvertRefusal, RUN_DIRECTORY, inspectTraces, readCapture, traceKindOf, traceUniformLimit } from './convert.mjs';
+import { dettOptions } from './dett.mjs';
 import { refuse } from './refusal.mjs';
 import { unixMsToNs } from './tdms-writer.mjs';
 import { checkUtcOffset, formatUtcOffset } from './text-exports.mjs';
@@ -216,7 +217,10 @@ async function readCaptureOf(runPath) {
  * @param {string} options.runDir the LBA run folder, named run-<uuid>
  * @param {number} [options.expectUtcOffset] expected UTC offset, in minutes east of UTC
  * @param {Function} [options.dett] the DETT source, as convertRun's
- * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source
+ * @param {object} [options.dettLimits] { dettMaxMib, dettMaxRecords } for the default DETT source and a text-only
+ *   DETT export's record limit; checked and copied (dettOptions) before anything is read, also when `dett` is given,
+ *   so an invalid limit is refused with a RangeError and opens nothing. The check takes no source digest and has no
+ *   opaque-reader guard: those are convertRun's (ADR-0023 decision 1).
  * @param {Function} [options.visa] the NI I/O Trace source, as convertRun's
  */
 export async function checkTraces(options) {
@@ -230,6 +234,7 @@ export async function checkTraces(options) {
  * drs-trace-check@1.
  */
 export async function traceCheckDetails({ runDir, expectUtcOffset, dett, dettLimits = {}, visa }) {
+  const dettOpts = dettOptions(dettLimits);
   if (expectUtcOffset !== undefined) checkUtcOffset(expectUtcOffset, 'expectUtcOffset');
   const runPath = resolve(runDir);
   if (!RUN_DIRECTORY.test(basename(runPath))) refuse('bad-run-folder', 'the folder is not an LBA run folder (run-<uuid>)');
@@ -244,7 +249,7 @@ export async function traceCheckDetails({ runDir, expectUtcOffset, dett, dettLim
   let refusal = null;
   try {
     traces = await inspectTraces({
-      runPath, t0Ns, dett, dettLimits, ...(visa ? { visa } : {}),
+      runPath, t0Ns, dett, dettLimits: dettOpts, ...(visa ? { visa } : {}),
       captureUtcOffset: capture.meta.utcOffsetMinutes, stopUtcOffset: capture.meta.stopUtcOffsetMinutes, progress,
     });
   } catch (error) {

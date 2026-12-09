@@ -44,15 +44,35 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    and again on the open handle, so a named pipe or device is never opened (on
    POSIX, opening a pipe for reading waits for a writer).
 
-   Every reader option (`--dett-max-mib`, `--dett-max-records`, a reader's
-   byte limit, the verification budget) is checked before any input is
-   listed or read. Byte limits are whole numbers of bytes: a MiB option is
-   rounded down to bytes once, and one that then is not a positive safe
-   integer (less than one byte, NaN, Infinity, too large to count exactly)
-   is refused with a `RangeError`, as is a byte argument that is not a
-   nonnegative safe integer (`maxBytes` and `readLimits` of
-   `runSourceDigest`, a source's `readLimits`, `ioTraceExportSource`'s
-   `maxBytes`), before any file is opened. The converter reads a trace file
+   Every reader option (`--dett-max-mib`, `--dett-max-records`,
+   `--uniform-max-mib`, a reader's byte or row limit, the verification
+   budget) is checked before any input is listed or read, at every exported
+   entry that takes one, not only by the converter. A MiB option is rounded
+   down to bytes once, and one that then is not a positive safe integer of
+   bytes (less than one byte, NaN, Infinity, too large to count exactly) is
+   refused. A byte, record or row argument must be a nonnegative safe
+   integer, and a positive one where zero would allow nothing: the raw
+   whole-pass budget (`maxBytes` of `runSourceDigest`), the `maxBytes` of
+   `uniformGrid` and `uniformGroup`, and `--dett-max-records`. So zero
+   differs by kind: a per-kind cap may be 0 (`readLimits: { xml: 0 }` lists
+   every non-empty XML export `over-limit`, unread), while the raw budget
+   may not. The entries are `readBounded` and `readTextExport`
+   (`maxBytes`), `readDettText` (`maxBytes`, `maxRows`), `parseDettText`
+   (`maxRows`), `ioTraceExportSource` and any source's `readLimits`,
+   `runSourceDigest`, `sourceDigestBudget`, `dettLimits`, `dettOptions`,
+   `readDett`, `readDettFile`, `detFileDettSource`, `inspectTraces`,
+   `checkTraces`, `traceCheckDetails`, `traceUniformLimit`, `uniformGrid`,
+   `uniformGroup`, `convertRun`, `draftFindings` and the options of
+   `drs-convert`. Each
+   refuses an invalid value with a `RangeError` (`drs-convert` with exit
+   code 2) before any file-system call. Each reads a limit from the
+   caller's object once, at entry, into a private frozen copy that alone
+   governs its reads, so a getter or a later change to the caller's object
+   changes nothing it reads. The direct trace entries (`inspectTraces`,
+   `checkTraces`, `traceCheckDetails`) check their DETT options even when an
+   injected DETT source leaves them unused, but they take no source digest
+   and do not apply the guard below for a source that declares no
+   `readLimits`; only `convertRun` does. The converter reads a trace file
    no further than its reader would. A DETT or NI I/O Trace source may
    declare `readLimits`, the most bytes it reads of each kind (`{ det }` for
    DETT; `{ xml, csv }` for NI I/O Trace, the XML exports together), and
@@ -64,16 +84,23 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    for the `.det`, the text-export limit for the exports): a file listed
    over them refuses the conversion with `limit-input` before any input is
    opened. A file listed over its bound gives `<name>\0-\0over-limit\n`
-   without being read, and its reader then refuses it; a declared source
-   that does not refuse it is refused with `limit-input` before `run.tdms`
-   is replaced, so a published digest never holds such a line. The XML
-   exports share their limit while they are hashed too: each export's bytes
-   are debited from one allowance of it as they are read, so the exports
-   are never hashed past it together, whatever their lengths were when
-   listed. A file that grows past its bound (or past the XML allowance
-   left) while a pass reads it refuses that pass with `limit-input` at once,
-   whatever its source declares, so no reader runs on a run the first pass
-   found over a limit.
+   without being read, and its reader then refuses it. A declared source
+   that returns normally instead, for a file listed over its bound and
+   unchanged since, has run once, and the converter has opened and written
+   its one staging file, when the converter refuses with `limit-input` at
+   its check before the first rename: there is no rename, the staging file
+   is removed and the previous `run.tdms` is left byte for byte, so a
+   published digest never holds such a line. The XML exports share their
+   limit while they are hashed too: each export's bytes are debited from one
+   allowance of it as they are read, so the exports are never hashed past it
+   together, whatever their lengths were when listed. A file that grows past
+   its bound (or past the XML allowance left) while a pass reads it refuses
+   that pass with `limit-input` at once, whatever its source declares. No
+   reader runs and nothing is staged in exactly two over-limit cases: (a) an
+   overrun the first pass discovers while hashing, as such a growth, and (b)
+   a file listed over the default limits for a source that declares no
+   `readLimits`. A file listed over a declared source's bound is that
+   source's to refuse, as above.
 
    Each source-digest pass hashes at most the verification budget of the
    run's source bytes: 1024 MiB (`SOURCE_DIGEST_MAX_MIB`), the same for the
@@ -100,12 +127,15 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
 
    A refused conversion never publishes: it does not replace `run.tdms`.
    That is not the same as never writing. A refusal of an option, of the
-   first pass or of an input comes before the converter writes anything. A
-   refusal at the second pass or at a rename retry (`source-changed`,
-   `limit-input`, `limit-digest`) comes after the converter has created the
-   station run folder if it was absent and written one temporary staging
-   file in it; the staging file is removed and the previous `run.tdms` is
-   left byte for byte. The command never writes.
+   first pass (cases (a) and (b) above included) or of an input by its
+   reader comes before the converter writes anything. A refusal at the
+   second pass or at a rename retry (`source-changed`, `limit-input`,
+   `limit-digest`), including the `limit-input` for a file listed over a
+   declared source's bound that the source did not refuse, comes after the
+   converter has created the station run folder if it was absent and
+   written one temporary staging file in it; the staging file is removed
+   and the previous `run.tdms` is left byte for byte. The command never
+   writes.
 
    The converter takes a whole digest pass before it reads any input and a
    second right before its first attempt to rename its staging file over

@@ -2,7 +2,7 @@
 
 import { readDettTrace as lbaReadDettTrace } from '../vendor/lba-dett/dett-events.mjs';
 import { NrbfError } from '../vendor/lba-dett/nrbf.mjs';
-import { readBounded } from './bounded-read.mjs';
+import { mibAsBytes, readBounded } from './bounded-read.mjs';
 
 export const MIB = 1024 * 1024;
 export const DETT_DEFAULT_MAX_MIB = 256;
@@ -28,17 +28,14 @@ export class DettLimitError extends Error {
   }
 }
 
-/** The reader limits for one conversion: the defaults of ADR-0003, or --dett-max-mib / --dett-max-records. */
+/**
+ * The reader limits for one conversion: the defaults of ADR-0003, or --dett-max-mib / --dett-max-records. The MiB
+ * limit is rounded down to whole bytes once and must give a positive safe integer; the record limit must be a
+ * positive safe integer. Anything else is refused with a RangeError.
+ */
 export function dettLimits({ dettMaxMib, dettMaxRecords } = {}) {
   const limits = { ...DETT_DEFAULT_LIMITS };
-  if (dettMaxMib !== undefined) {
-    // Rounded down to whole bytes once here; a limit that does not give a positive safe integer of bytes is refused.
-    const bytes = typeof dettMaxMib === 'number' ? Math.floor(dettMaxMib * MIB) : Number.NaN;
-    if (!(Number.isSafeInteger(bytes) && bytes > 0)) {
-      throw new RangeError('--dett-max-mib must be a positive number of MiB, at least one byte and a safe integer of bytes');
-    }
-    limits.maxInputBytes = bytes;
-  }
+  if (dettMaxMib !== undefined) limits.maxInputBytes = mibAsBytes(dettMaxMib, '--dett-max-mib');
   if (dettMaxRecords !== undefined) {
     if (!(Number.isSafeInteger(dettMaxRecords) && dettMaxRecords > 0)) {
       throw new RangeError('--dett-max-records must be a positive integer');
@@ -46,6 +43,19 @@ export function dettLimits({ dettMaxMib, dettMaxRecords } = {}) {
     limits.maxRecords = dettMaxRecords;
   }
   return limits;
+}
+
+/**
+ * The DETT options of `limits` ({ dettMaxMib, dettMaxRecords }, as convertRun, inspectTraces and the trace check take
+ * them), each read once, checked by dettLimits and frozen: the options a conversion or check applies are those it
+ * checked, whatever the caller's object (a getter, a later change) gives afterwards (ADR-0023 decision 1).
+ */
+export function dettOptions(limits = {}) {
+  if (limits === null || typeof limits !== 'object') throw new RangeError('the DETT limits must be an object { dettMaxMib, dettMaxRecords }');
+  const { dettMaxMib, dettMaxRecords } = limits;
+  const options = Object.freeze({ dettMaxMib, dettMaxRecords });
+  dettLimits(options);
+  return options;
 }
 
 /**
