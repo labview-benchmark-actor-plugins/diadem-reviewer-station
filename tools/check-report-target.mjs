@@ -8,13 +8,17 @@ function decodePath(value) {
   return path;
 }
 
-if (process.argv.length !== 3) {
-  process.stderr.write('Supply one UTF-16 hexadecimal report path.\n');
+if (process.argv.length < 3) {
+  process.stderr.write('Supply one or more UTF-16 hexadecimal report paths.\n');
   process.exitCode = 2;
 } else {
-  // 0: allowed; 3: DRS observed that LBA owns a folder on the path; 4: DRS could not list or look inside a folder on the
-  // path, or resolve a link on it, so it cannot verify that LBA owns none of it (#109). Both refuse the path.
-  const zone = await lbaZone(decodePath(process.argv[2]));
+  // The reports folder, then the report's files in it, so a NITraces link that leads to a file is refused too (#109).
+  // 0: every path allowed; 3: DRS observed that LBA owns a folder on a path, or that a path is in the target of a
+  // NITraces link; 4: DRS could not list or look inside a folder on a path, or resolve a link on it, so it cannot verify
+  // that LBA owns none of it (#109). Both refuse; an observed owner wins over a path DRS could not verify.
+  const zones = [];
+  for (const value of process.argv.slice(2)) zones.push(await lbaZone(decodePath(value)));
+  const zone = zones.find((found) => found !== null && !found.unverified) ?? zones.find((found) => found !== null) ?? null;
   if (zone !== null) process.stderr.write(`${zone.reason}\n`);
   process.exitCode = zone === null ? 0 : zone.unverified ? 4 : 3;
 }

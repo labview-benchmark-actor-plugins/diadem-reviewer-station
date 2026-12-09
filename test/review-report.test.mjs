@@ -633,6 +633,49 @@ test('T-023 E5, P7: the reports folder follows the NITraces inbox rule of DRS-RE
   assert.deepEqual(await readdir(join(locked, 'station', runName)), [], 'an unverified path gets no reports folder');
 });
 
+test('T-023 E5, P7: a dangling NITraces link that leads to the report PDF is refused before any page is exported, and nothing is written there (#109)', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'drs-review-report-file-')));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const file = readTdms(await readFile(join(args.stationRoot, basename(run.runDir), RUN_FILE)));
+  const runName = basename(run.runDir);
+  const lbaRun = join(parent, 'lba', runName);
+  await mkdir(lbaRun, { recursive: true });
+  const load = [];
+  for (const [name, value] of Object.entries(file.properties)) {
+    if (typeof value === 'string' || typeof value === 'number') load.push(['P', hex(name), token(name === 'lba_run_dir' ? lbaRun : value)]);
+  }
+  for (const group of ['Frames', 'DettEvents', 'VisaCalls', 'Markers']) {
+    for (const [name, channel] of file.groups.get(group).channels) {
+      if (channel.type !== 'timestamp') load.push(['C', group, name, ...channel.values.map(token)]);
+    }
+  }
+  const pdf = 'cursor-at-+0.300000s.pdf';
+  const stationRun = async (profile) => {
+    await mkdir(join(profile, 'Documents', 'station', runName), { recursive: true });
+    return join(profile, 'Documents', 'station', runName);
+  };
+  // The inbox link leads to the report's file, not to its folder, and its target does not exist yet.
+  const profile = join(parent, 'Users', 'operator');
+  const linked = await stationRun(profile);
+  await symlink(join(linked, 'reports', pdf), join(profile, 'NITraces'), 'junction');
+  const plain = await stationRun(join(parent, 'Users', 'plain'));
+  const account = join(parent, 'Users', 'account');
+  await mkdir(account, { recursive: true });
+  const lines = [...load];
+  for (const place of [linked, plain]) lines.push(['REVIEW', hex(join(place, RUN_FILE))], ['X', 'set', token(0.3)], ['X', 'cursor']);
+  // Each X line gives a result: the set, then the report.
+  const [, refused, , control] = runScript(lines, { ...process.env, USERPROFILE: account });
+  assert.equal(refused.status, 'error', refused.value);
+  assert.match(refused.value, /^\[DRS-REPORT:report-target\] DRS will not write the report under /);
+  assert.ok(refused.value.includes('the target of a NITraces inbox link'), refused.value);
+  assert.deepEqual(await readdir(join(linked, 'reports')), [], 'no PDF and no partial file at or beside the inbox target');
+  assert.equal(control.status, 'ok', control.value);
+  assert.deepEqual(await readdir(join(plain, 'reports')), [pdf], 'without the link, the same report is saved');
+});
+
 test('P7: a clip has at most 200 pages, and one of more is refused before any page is made', {
   skip: process.platform !== 'win32',
 }, async (t) => {

@@ -869,6 +869,23 @@ test('T-014.5: a dangling NITraces link that leads to a file DRS writes (run.tdm
   }
 });
 
+test('T-014.3: check-report-target checks the report\'s files with the reports folder, so a dangling NITraces link to the PDF is refused (exit 3) (#109)', (t) => {
+  const base = tempTree(t, 'report-file');
+  const profile = join(base, 'Users', 'operator');
+  const reports = join(profile, 'Documents', 'station', 'reports');
+  mkdirSync(reports, { recursive: true });
+  const pdf = join(reports, 'cursor.pdf');
+  if (!mustLink(pdf, join(profile, 'NITraces'))) return;
+  const check = (...paths) => spawnSync(process.execPath, [REPORT_TARGET, ...paths.map((path) => Array.from({ length: path.length },
+    (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join(''))], { encoding: 'utf8' });
+  assert.equal(check(reports).status, 0, 'the folder alone is allowed');
+  const refused = check(reports, join(reports, 'other.pdf'), pdf);
+  assert.equal(refused.status, 3, refused.stderr);
+  assert.match(refused.stderr, /the target of the trace inbox link/);
+  assert.equal(check(reports, join(reports, 'other.pdf')).status, 0, 'another file beside it is allowed');
+  assert.equal(existsSync(pdf), false, 'the inbox target stays absent');
+});
+
 test('T-014.5: a dangling NITraces link cycle fails closed (#108)', async (t) => {
   const base = tempTree(t, 'cyclic-inbox');
   const first = join(base, 'first');
