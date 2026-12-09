@@ -265,7 +265,9 @@ async function draftFindingsAction(request) {
       'The station is incomplete: the findings module could not be loaded. Reinstall the pinned station release and retry.',
     );
   }
-  return draftFindings(request);
+  // Only the operator's fields: the verification budget is the station's (ADR-0023 decision 1), not the request's.
+  const { runFolder, stationRoot, expectUtcOffset } = request;
+  return draftFindings({ runFolder, stationRoot, expectUtcOffset });
 }
 
 async function main() {

@@ -42,39 +42,84 @@ absent or arbitrary, and distinct valid sub-millisecond gaps must not alias.
    `<name>\0-\0not-a-file\n`, and an existing `NITraces/` gives
    `NITraces/\0-\0folder\n`. An input's kind is checked before it is opened,
    and again on the open handle, so a named pipe or device is never opened (on
-   POSIX, opening a pipe for reading waits for a writer). The converter reads a
-   trace file no further than its reader would: a `.det` over `--dett-max-mib`,
-   the DETT text export or the NI I/O Trace CSV export (read only when there
-   is no XML) over the text-export limit, or XML exports over their combined
-   limit give `<name>\0-\0over-limit\n` without being read, and the reader
-   then refuses the conversion by the file's size,
-   so a published digest never holds such a line. The command's digest has no
-   bounds, as it does not know the conversion's limits.
+   POSIX, opening a pipe for reading waits for a writer).
 
-   The converter takes the digest before it reads any input and again right
-   before each attempt to rename its staging file over `run.tdms`. If the two
-   differ it refuses with code `source-changed`: the previous `run.tdms` is
-   left byte for byte and the staging file is removed. A published digest
-   therefore equals the inputs' digest both before the first read and at the
-   last check before the rename. The station-root safety guard runs after
-   that last digest, so it is the last check before each rename attempt and
-   no input is read between it and the rename. The converter does not
-   exclude writers: a change made after the last digest, while the rename
-   completes, is published under the earlier digest and refused by the
-   command as stale, and an input changed and restored between two checks
-   (A, then B while it is read, then A again) is not detected. Convert a run
-   only once LBA has finished writing it; nothing stronger is promised
-   without excluding writers.
+   Every reader option (`--dett-max-mib`, `--dett-max-records`, a reader's
+   byte limit, the verification budget) is checked before any input is
+   listed or read. The converter reads a trace file no further than its
+   reader would. A DETT or NI I/O Trace source may declare `readLimits`, the
+   most bytes it reads of each kind (`{ det }` for DETT; `{ xml, csv }` for
+   NI I/O Trace, the XML exports together), and must then refuse a file over
+   them. The built-in sources declare theirs: `detFileDettSource` its
+   `--dett-max-mib`, `ioTraceExportSource` its `maxBytes`, and the DETT text
+   export is always read by the converter within the text-export limit. A
+   source that declares none (an opaque injected reader) is held to the
+   default source's limits (`--dett-max-mib` for the `.det`, the text-export
+   limit for the exports): a file over them refuses the conversion with
+   `limit-input` before any input is opened. A file over its bound gives
+   `<name>\0-\0over-limit\n` without being read, and its reader then
+   refuses it; a declared source that does not refuse it is refused with
+   `limit-input` before `run.tdms` is replaced, so a published digest never
+   holds such a line.
 
-   The command takes the source digest before reading anything and again
-   after the trace check. It reads `run.tdms` and `markers.station.json` once,
-   drafts from those bytes (a sidecar reordered and restored meanwhile cannot
-   shift a `station-marker:<index>` locator), and before returning drafts
-   checks that both still have the bytes it read (or that the sidecar is
-   still absent). An input, `run.tdms` or sidecar that
-   changed after or during either step, as by a reconversion or a station
-   marker edit while drafting, refuses with code 4 rather than mixing stale
-   TDMS data with current trace-check findings.
+   Each source-digest pass reads at most the verification budget: 1024 MiB
+   (`SOURCE_DIGEST_MAX_MIB`), the same for the converter and the command.
+   Every regular file the digest covers counts toward it, including those
+   the converter does not otherwise read, such as an NI I/O Trace CSV
+   shadowed by an XML export or an operator's notes in `NITraces`; the
+   digest format still covers them all. The pass sums the files' sizes before
+   opening any and refuses when they exceed the budget; it refuses too when
+   they grow past it while they are read, so a digest of part of the files is
+   never computed or compared. The converter refuses with code
+   `limit-digest`, and the command with code 5 and a path-free line; neither
+   writes. The budget is not an operator option: `digestMaxMib` of
+   `convertRun` and `draftFindings` exists for tests, and the draft entry
+   ignores it in a request. Raising `--dett-max-mib` does not raise the
+   budget: a run whose files, its `.det` included, hold more is refused.
+
+   The converter takes a whole digest pass before it reads any input and a
+   second right before its first attempt to rename its staging file over
+   `run.tdms`. If they differ it refuses with code `source-changed`: the
+   previous `run.tdms` is left byte for byte and the staging file is removed.
+   Before each retry of the rename (Windows refuses a replace while another
+   program holds the file), it compares each input's kind, size, inode,
+   device and modification and change times with the second pass's, opening
+   none, and refuses with `source-changed` if any differs. A conversion
+   therefore reads at most twice the budget for its digest, however often the
+   rename is retried. The station-root safety guard runs after that check,
+   so it is the last check before each rename attempt and no input is read
+   between it and the rename.
+
+   The command takes a whole digest pass, with its own budget and without
+   per-file bounds (it does not know the conversion's reader settings),
+   before reading anything else, and a second after the trace check, so it
+   too reads at most twice the budget. A run that converted within the
+   budget drafts within it, as the conversion refused every file over its
+   bound. It reads `run.tdms` and `markers.station.json` once, drafts from
+   those bytes (a sidecar reordered and restored meanwhile cannot shift a
+   `station-marker:<index>` locator), and before returning drafts checks
+   that both still have the bytes it read (or that the sidecar is still
+   absent): each one's length first, then its SHA-256 streamed from the
+   file, so `run.tdms` is read into one buffer per draft. An input,
+   `run.tdms` or sidecar that changed after or during either step, as by a
+   reconversion or a station marker edit while drafting, refuses with code 4
+   rather than mixing stale TDMS data with current trace-check findings.
+
+   Neither the converter nor the command excludes writers, and two
+   sequential digest passes are not a locked snapshot. The guarantee holds
+   for a finished, quiescent run, one LBA has finished writing and nothing
+   changes while it is converted or drafted:
+   - (a) A change after the converter's last check, while the rename
+     completes, is published under the earlier digest. A persistent change
+     makes a later draft refuse it as stale; a conversion's success alone
+     does not show that the producer had stopped.
+   - (b) A change that is restored between two checks (A, then B while it is
+     read, then A again), or between retries in a way that keeps the input's
+     size, inode and times, is not detected. If the conversion consumed the
+     intermediate bytes, a later draft need not refuse, as the restored
+     inputs match the recorded digest.
+   Convert and draft a run only once LBA has finished writing it; nothing
+   stronger is promised without excluding writers.
 2. The command emits one `drs-findings-draft@1` JSON object per finding:
    station markers are not preselected; timing gaps and trace-check findings
    are preselected. Trace-check findings come from the same

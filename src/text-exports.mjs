@@ -844,10 +844,15 @@ function orderedIoTraceXmlFiles(nitracesDir, nitraceFiles) {
  * The default NI I/O Trace source: one XML export or its base file followed by contiguous numbered XML parts, else
  * the `.csv` export (ADR-0014). Parts are independent XML documents and calls remain in file and record order; the
  * parts share one decimal separator before their times' fractions, as they come from one writer.
- * The combined XML input is bounded by `maxBytes`; calls carry local times of day for the converter to date.
+ * The combined XML input is bounded by `maxBytes`; calls carry local times of day for the converter to date. The
+ * source declares that bound as `readLimits` ({ xml, csv }), so the converter's source digest reads no further
+ * (ADR-0023 decision 1); a `maxBytes` that is not a nonnegative number of bytes is refused here.
  */
 export function ioTraceExportSource({ maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 1024, fs } = {}) {
-  return async ({ nitracesDir, nitraceFiles }) => {
+  if (!(typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 0)) {
+    throw new RangeError('maxBytes must be a nonnegative number of bytes');
+  }
+  const source = async ({ nitracesDir, nitraceFiles }) => {
     const xmlFiles = orderedIoTraceXmlFiles(nitracesDir, nitraceFiles);
     if (xmlFiles.length > 0) {
       let totalBytes = 0;
@@ -874,6 +879,8 @@ export function ioTraceExportSource({ maxBytes = TEXT_EXPORT_MAX_MIB * 1024 * 10
     const text = await readTextExport(join(nitracesDir, name), { windows1252: true, maxBytes, fs });
     return { calls: parseIoTraceCsv(text, name), file: name, format: 'csv', timesOfDay: true };
   };
+  source.readLimits = Object.freeze({ xml: maxBytes, csv: maxBytes });
+  return source;
 }
 
 /** Read and parse the DETT text export `name` in `nitracesDir`. */

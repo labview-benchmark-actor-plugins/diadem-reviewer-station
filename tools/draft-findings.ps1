@@ -11,6 +11,7 @@
 #   2 bad or missing arguments / invalid expected UTC offset
 #   3 station-root safety refusal
 #   4 unconverted, stale (source_digest differs) or inconsistent run artifacts, or a draft outside the schema
+#   5 the run's files exceed the verification budget: 1024 MiB hashed in each of the two source-digest passes
 
 $arguments = $args
 try {

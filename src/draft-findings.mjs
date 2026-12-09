@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, open, readFile, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import draftSchema from './drs-findings-draft.schema.json' with { type: 'json' };
 import {
-  RUN_DIRECTORY, RUN_FILE, RUN_SCHEMA, STATION_MARKER_KIND, checkStationRoot, onDiskName, parseStationMarkers,
-  readCapture, runSourceDigest,
+  ConvertRefusal, RUN_DIRECTORY, RUN_FILE, RUN_SCHEMA, SOURCE_DIGEST_MAX_MIB, STATION_MARKER_KIND, checkStationRoot,
+  onDiskName, parseStationMarkers, readCapture, runSourceDigest, sourceDigestBudget,
 } from './convert.mjs';
 import { assertSupportedSchema, validateSchema } from './json-schema.mjs';
 import { parseUtcOffset } from './text-exports.mjs';
@@ -295,8 +296,45 @@ async function readStationFile(path) {
 }
 
 const digestOf = (bytes) => (bytes === null ? 'absent' : createHash('sha256').update(bytes).digest('hex'));
+// O_NONBLOCK and O_NOFOLLOW where the platform has them: a pipe or link put in place of the artifact is not followed.
+const STATION_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0);
 
-export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } = {}) {
+/**
+ * Whether the station artifact at `path` still holds `bytes` with SHA-256 `digest`, or is still absent when `bytes`
+ * is null. Its length is checked first and its hash is then streamed, reading at most one byte more than `bytes`, so
+ * the artifact is not read into a second whole buffer (ADR-0023 decision 1).
+ */
+async function stationFileUnchanged(path, bytes, digest) {
+  const info = await lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (info === null || bytes === null) return info === null && bytes === null;
+  if (!info.isFile() || info.isSymbolicLink() || info.size !== bytes.length) return false;
+  const handle = await open(path, STATION_OPEN_FLAGS);
+  try {
+    if (!(await handle.stat()).isFile()) return false;
+    const hash = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(Math.min(1 << 20, bytes.length + 1));
+    let size = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, bytes.length + 1 - size), null);
+      if (bytesRead === 0) break;
+      size += bytesRead;
+      if (size > bytes.length) return false;
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+    return size === bytes.length && hash.digest('hex') === digest;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Draft findings for an already-converted run (DRS-REQ-027): { code: 0, drafts } or { code, message }. `digestMaxMib`
+ * is the verification budget of each of the two source-digest passes (default SOURCE_DIGEST_MAX_MIB); a run whose
+ * files to hash hold more is refused with code 5, never compared by part of its digest (ADR-0023 decision 1).
+ */
+export async function draftFindings({ runFolder, stationRoot, expectUtcOffset, digestMaxMib = SOURCE_DIGEST_MAX_MIB } = {}) {
+  const digestMaxBytes = sourceDigestBudget(digestMaxMib);
+  const overBudget = `The run's files exceed the ${digestMaxMib} MiB the station verifies in one pass, so no drafts were made. Draft findings only for a run within that budget; nothing was written.`;
   const runPath = typeof runFolder === 'string' ? resolve(runFolder) : '';
   const rootPath = typeof stationRoot === 'string' ? resolve(stationRoot) : '';
   if (typeof runFolder !== 'string' || !isAbsolute(runFolder) || /^[\\/]{2}/.test(runFolder)
@@ -340,7 +378,7 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
     // The run's inputs must be those the conversion read (ADR-0023 decision 1): taken before anything is read and
     // again after the trace check, so a change on either side of the drafting refuses too. It is compared before
     // capture.json is read, so an input that is no longer a regular file is refused without being opened.
-    const sourceDigest = await runSourceDigest(runPath);
+    const sourceDigest = await runSourceDigest(runPath, {}, { maxBytes: digestMaxBytes });
     // The station artifacts are taken once and checked again before the drafts are returned (ADR-0023 decision 1):
     // a run.tdms or markers sidecar replaced while drafting, by a reconversion or a marker edit, refuses too.
     const tdmsBytes = await readStationFile(tdmsPath);
@@ -397,12 +435,13 @@ export async function draftFindings({ runFolder, stationRoot, expectUtcOffset } 
     appendDrafts(drafts, timingDrafts({ runId, groups, target, environment, t0Ns, steps }));
     const { check, instants } = await traceCheckDetails({ runDir: runPath, expectUtcOffset: expectedOffset });
     appendDrafts(drafts, traceDrafts({ runId, check, instants, target, environment, t0Ns, steps }));
-    if (await runSourceDigest(runPath) !== sourceDigest) throw new Error('run changed while drafting');
-    if (digestOf(await readStationFile(tdmsPath)) !== tdmsDigest
-      || digestOf(await readStationFile(sidecarPath)) !== sidecarDigest) {
+    if (await runSourceDigest(runPath, {}, { maxBytes: digestMaxBytes }) !== sourceDigest) throw new Error('run changed while drafting');
+    if (!(await stationFileUnchanged(tdmsPath, tdmsBytes, tdmsDigest))
+      || !(await stationFileUnchanged(sidecarPath, sidecarBytes, sidecarDigest))) {
       throw new Error('station artifacts changed while drafting');
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ConvertRefusal && error.code === 'limit-digest') return { code: 5, message: overBudget };
     return { code: 4, message: refusal };
   }
   if (!draftsConform(drafts)) return { code: 4, message: outOfContract };

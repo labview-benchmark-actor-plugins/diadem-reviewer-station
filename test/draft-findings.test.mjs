@@ -15,6 +15,7 @@ import { readTdms } from '../src/tdms-reader.mjs';
 import { validateSchema, assertSupportedSchema } from '../src/json-schema.mjs';
 import { convertRun, RUN_SCHEMA, STATION_MARKERS_SCHEMA } from '../src/convert.mjs';
 import { ioTraceXmlExport, syntheticVisaCalls, writeSyntheticRun } from '../src/synthetic-run.mjs';
+import { ioTraceExportSource } from '../src/text-exports.mjs';
 import {
   treeDigest, readCalls, runEntry, skipWithoutPowerShell, stationWithout, writeStub,
 } from './helpers/open-review.mjs';
@@ -1056,4 +1057,225 @@ test('DRS-REQ-027 drafts station markers from the sidecar bytes it checks, not f
   const located = result.drafts.filter((draft) => draft.kind === 'marker')
     .map((draft) => [draft.locator, draft.evidence[0].relative_time_s]);
   assert.deepEqual(located, [['station-marker:0', 1], ['station-marker:1', 3]]);
+});
+
+const MIB = 1024 * 1024;
+
+/**
+ * Counts what node:fs/promises reads of each file whose path `match` accepts, until stop(): its opens and the bytes
+ * read through their handles, and its readFile calls and the bytes they returned. `beforeOpen(path)` runs before each
+ * open of such a file.
+ */
+function spyReads(match, { beforeOpen } = {}) {
+  const files = new Map();
+  const counts = (path) => {
+    const key = resolve(String(path));
+    if (!files.has(key)) files.set(key, { opens: 0, readFiles: 0, bytes: 0 });
+    return files.get(key);
+  };
+  const { open: realOpen, readFile: realReadFile } = fsp;
+  fsp.open = async function (path, ...rest) {
+    if (!match(String(path))) return realOpen.call(this, path, ...rest);
+    beforeOpen?.(String(path));
+    const handle = await realOpen.call(this, path, ...rest);
+    const entry = counts(path);
+    entry.opens += 1;
+    const read = handle.read;
+    handle.read = async function (...args) {
+      const result = await read.apply(this, args);
+      entry.bytes += result.bytesRead;
+      return result;
+    };
+    return handle;
+  };
+  fsp.readFile = async function (path, ...rest) {
+    const value = await realReadFile.call(this, path, ...rest);
+    if (typeof path === 'string' && match(path)) {
+      const entry = counts(path);
+      entry.readFiles += 1;
+      entry.bytes += typeof value === 'string' ? Buffer.byteLength(value) : value.length;
+    }
+    return value;
+  };
+  syncBuiltinESMExports();
+  return {
+    of: (path) => ({ opens: 0, readFiles: 0, bytes: 0, ...files.get(resolve(path)) }),
+    total: () => [...files.values()].reduce((sum, entry) => sum + entry.opens + entry.readFiles + entry.bytes, 0),
+    stop() {
+      fsp.open = realOpen;
+      fsp.readFile = realReadFile;
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+/** Runs `step` with `spy` counting, and stops it however the step ends: { value } or { error }. */
+async function spied(spy, step) {
+  try {
+    return { value: await step() };
+  } catch (error) {
+    return { error };
+  } finally {
+    spy.stop();
+  }
+}
+
+test('DRS-REQ-027 conversion holds the source digest to a configured NI I/O Trace reader\'s byte limit', async () => {
+  const s = await convertedRun('xml-reader-limit');
+  const [xmlName] = (await readdir(s.nitraces)).filter((name) => /\.xml$/i.test(name));
+  const xmlPath = join(s.nitraces, xmlName);
+  const { size } = await stat(xmlPath);
+  assert.ok(size > 32, `the XML export holds ${size} bytes`);
+  const previous = await readFile(s.tdmsPath);
+  const isXml = (path) => /\.xml$/i.test(path);
+  // 32 bytes: the reader refuses the export, and the digest reads none of it first.
+  let spy = spyReads(isXml);
+  const over = await spied(spy, () => convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot, visa: ioTraceExportSource({ maxBytes: 32 }) }));
+  assert.equal(over.error?.code, 'limit-input', String(over.error));
+  assert.deepEqual(spy.of(xmlPath), { opens: 0, readFiles: 0, bytes: 0 }, 'the over-limit XML was read for the digest');
+  // A source that declares readLimits and does not refuse a file over them: refused before run.tdms is replaced.
+  const lying = Object.assign(async () => null, { readLimits: { xml: 32, csv: 32 } });
+  spy = spyReads(isXml);
+  const unrefused = await spied(spy, () => convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot, visa: lying }));
+  assert.equal(unrefused.error?.code, 'limit-input', String(unrefused.error));
+  assert.equal(spy.of(xmlPath).bytes, 0);
+  assert.ok((await readFile(s.tdmsPath)).equals(previous), 'the previous run.tdms is kept byte for byte');
+  assert.deepEqual(await readdir(dirname(s.tdmsPath)), ['run.tdms']);
+  // Control: within its limit the export is hashed and read, and the count sees it.
+  spy = spyReads(isXml);
+  const within = await spied(spy, () => convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot, visa: ioTraceExportSource({ maxBytes: size }) }));
+  assert.equal(within.error, undefined, String(within.error));
+  assert.ok(spy.of(xmlPath).bytes >= 2 * size, JSON.stringify(spy.of(xmlPath)));
+});
+
+test('DRS-REQ-027 conversion refuses invalid reader options, and a source without readLimits over the default limit, before hashing', async () => {
+  const parent = join(work.dir, `reader-options-${randomUUID().slice(0, 8)}`);
+  const run = await writeSyntheticRun(parent, {
+    dett: false,
+    gpu: false,
+    markers: [],
+    resources: { atMs: [0, 1, 2, 5, 6, 7], disks: [], counters: [] },
+    iotrace: { format: 'xml', offsetMinutes: 60 },
+    nitraceFiles: { 'invented-trace.det': Buffer.alloc(64, 1) },
+  });
+  const stationRoot = join(parent, 'station');
+  const isTrace = (path) => /\.(det|xml)$/i.test(path);
+  const opaque = async () => null;
+  const cases = {
+    'an invalid DETT record limit': [{ dettLimits: { dettMaxRecords: 0 } }, RangeError],
+    'an invalid verification budget': [{ digestMaxMib: 0 }, RangeError],
+    'readLimits that are not byte counts': [{ visa: Object.assign(async () => null, { readLimits: { xml: -1 } }) }, RangeError],
+    // A DETT source that declares no readLimits is held to --dett-max-mib: 64 bytes over 32 refuse, unread.
+    'a .det over the default limit for a source without readLimits': [{ dett: opaque, dettLimits: { dettMaxMib: 32 / MIB } }, 'limit-input'],
+  };
+  for (const [name, [options, expected]] of Object.entries(cases)) {
+    const spy = spyReads(isTrace);
+    const { error } = await spied(spy, () => convertRun({ runDir: run.runDir, stationRoot, ...options }));
+    if (expected === RangeError) assert.ok(error instanceof RangeError, `${name}: ${error}`);
+    else assert.equal(error?.code, expected, `${name}: ${error}`);
+    assert.equal(spy.total(), 0, `${name}: a trace file was opened or read`);
+  }
+  assert.throws(() => ioTraceExportSource({ maxBytes: -1 }), RangeError);
+  // Control: the same source within the limit is hashed, and the count sees the .det opened.
+  const spy = spyReads(isTrace);
+  await spied(spy, () => convertRun({ runDir: run.runDir, stationRoot, dett: opaque, dettLimits: { dettMaxMib: 1 } }));
+  assert.ok(spy.of(join(run.runDir, 'NITraces', 'invented-trace.det')).bytes > 0);
+});
+
+/** A converted run whose NITraces also holds a 64 KiB CSV, shadowed by the XML, and a 64 KiB notes file. */
+async function unrelatedFilesRun(name) {
+  const s = await convertedRun(name, {
+    nitraceFiles: { 'shadowed.csv': Buffer.alloc(65536, 0x41), 'notes.md': Buffer.alloc(65536, 0x42) },
+  });
+  const unrelated = [join(s.nitraces, 'shadowed.csv'), join(s.nitraces, 'notes.md')];
+  return { ...s, unrelated, isUnrelated: (path) => unrelated.includes(resolve(path)) };
+}
+
+test('DRS-REQ-027 conversion reads each file at most twice for the source digest, however often the rename is retried, and refuses over the budget', async () => {
+  const s = await unrelatedFilesRun('digest-budget-convert');
+  const previous = await readFile(s.tdmsPath);
+  // Three EPERM failures of the rename: the retries compare the inputs' stat, not their bytes.
+  let failures = 0;
+  const held = {
+    open,
+    rename: async (from, to) => {
+      if (failures < 3) {
+        failures += 1;
+        throw Object.assign(new Error('held'), { code: 'EPERM', syscall: 'rename' });
+      }
+      return rename(from, to);
+    },
+  };
+  let spy = spyReads(s.isUnrelated);
+  const converted = await spied(spy, () => convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot, fs: held }));
+  assert.equal(converted.error, undefined, String(converted.error));
+  assert.equal(failures, 3);
+  for (const path of s.unrelated) assert.deepEqual(spy.of(path), { opens: 2, readFiles: 0, bytes: 2 * 65536 }, path);
+  // A budget of 64 KiB is less than the files to hash: refused before any is opened, with run.tdms kept.
+  spy = spyReads(s.isUnrelated);
+  const over = await spied(spy, () => convertRun({ runDir: s.run.runDir, stationRoot: s.stationRoot, digestMaxMib: 65536 / MIB }));
+  assert.equal(over.error?.code, 'limit-digest', String(over.error));
+  assert.equal(spy.total(), 0, 'a file was read over the budget');
+  assert.ok((await readFile(s.tdmsPath)).equals(previous), 'the previous run.tdms is kept byte for byte');
+  assert.deepEqual(await readdir(dirname(s.tdmsPath)), ['run.tdms']);
+});
+
+test('DRS-REQ-027 drafting has its own verification budget, refuses with code 5 over it, and never compares part of a digest', async () => {
+  const s = await unrelatedFilesRun('digest-budget-draft');
+  const request = { runFolder: s.run.runDir, stationRoot: s.stationRoot };
+  // Control: within the default budget each file is read once per pass, twice in all.
+  let spy = spyReads(s.isUnrelated);
+  const drafted = await spied(spy, () => draftFindings(request));
+  assert.equal(drafted.value?.code, 0, drafted.value?.message ?? String(drafted.error));
+  for (const path of s.unrelated) assert.deepEqual(spy.of(path), { opens: 2, readFiles: 0, bytes: 2 * 65536 }, path);
+  // 64 KiB: refused with code 5 before any of the run's or the station's files is read.
+  const everything = (path) => resolve(path).startsWith(resolve(s.parent));
+  spy = spyReads(everything);
+  const over = await spied(spy, () => draftFindings({ ...request, digestMaxMib: 65536 / MIB }));
+  assert.equal(over.value?.code, 5, over.value?.message ?? String(over.error));
+  assert.match(over.value.message, /^The run's files exceed the [^\\/]* MiB the station verifies in one pass, so no drafts were made\. .*nothing was written\.$/);
+  assert.equal(spy.total(), 0, 'a file was read over the budget');
+  // The entry takes the budget from the station, not from the request.
+  const entry = await runNode([drsEntry], { input: JSON.stringify({ action: 'draft-findings', ...request, digestMaxMib: 65536 / MIB }) });
+  assert.equal(entry.status, 0, entry.stderr);
+  // A budget of exactly the files' bytes, and a file that grows by one byte once it is opened: refused with code 5,
+  // as over the budget, not compared by the part of it read.
+  let hashed = 0;
+  for (const name of ['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.json', 'gpu.jsonl']) {
+    hashed += (await stat(join(s.run.runDir, name)).catch(() => ({ size: 0 }))).size;
+  }
+  for (const name of await readdir(s.nitraces)) hashed += (await stat(join(s.nitraces, name))).size;
+  let grown = false;
+  spy = spyReads(s.isUnrelated, {
+    beforeOpen: (path) => {
+      if (!grown && /notes\.md$/.test(path)) {
+        grown = true;
+        fsSync.appendFileSync(path, 'B');
+      }
+    },
+  });
+  const grew = await spied(spy, () => draftFindings({ ...request, digestMaxMib: hashed / MIB }));
+  assert.ok(grown);
+  assert.equal(grew.value?.code, 5, grew.value?.message ?? String(grew.error));
+});
+
+test('DRS-REQ-027 drafting reads run.tdms into one buffer, checking its length and streaming its hash at the end', async () => {
+  const s = await convertedRun('tdms-one-buffer');
+  const { size } = await stat(s.tdmsPath);
+  const isTdms = (path) => resolve(path) === resolve(s.tdmsPath);
+  let spy = spyReads(isTdms);
+  const drafted = await spied(spy, () => draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot }));
+  assert.equal(drafted.value?.code, 0, drafted.value?.message ?? String(drafted.error));
+  assert.deepEqual(spy.of(s.tdmsPath), { opens: 1, readFiles: 1, bytes: 2 * size });
+  // run.tdms one byte longer once the trace check starts: refused by its length, without opening it again.
+  const previous = await readFile(s.tdmsPath);
+  spy = spyReads(isTdms);
+  const replaced = await spied(spy, async () => (await duringTraceCheck(
+    s.run.runDir,
+    () => fsSync.writeFileSync(s.tdmsPath, Buffer.concat([previous, Buffer.from([0])])),
+    () => draftFindings({ runFolder: s.run.runDir, stationRoot: s.stationRoot }),
+  )));
+  assert.ok(replaced.value?.fired, String(replaced.error));
+  assert.deepEqual(replaced.value.result, { code: 4, message: REFUSAL });
+  assert.deepEqual(spy.of(s.tdmsPath), { opens: 0, readFiles: 1, bytes: size });
 });
