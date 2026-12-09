@@ -24,23 +24,26 @@
 //
 // The sidecar's lock is held through the conversion and the publishing of run.tdms, so a step that started later
 // waits (up to TOOL_LOCK_TIMEOUT_MS) and its marker set is the one published. --result is checked before any edit or
-// lock, and again before it is written: outside the run folder, outside any other LBA run (a captures\run-* folder, or
-// a folder at or above it that LBA owns, as checkStationRoot finds one: a NITraces folder or the target of a NITraces
-// link, a folder holding a capture marker or a run-<uuid> folder holding NITraces) and outside the station root,
-// which holds each run's station markers, both as given and once links on its path are resolved; and not itself a link
-// or anything but a file. It is written as a new file renamed over that name, so a link put there meanwhile is
-// replaced, never followed. A refused --result writes nothing and exits with its reason's code in RESULT_EXIT, the
-// reason also on stderr: DIAdem runs the step without a console, so the review names the reason from the code.
+// lock, again once the step has run, and once more after it is staged beside its name, immediately before it is
+// renamed there: outside the run folder, outside any other LBA run (a captures\run-* folder, or a folder at or above it
+// that LBA owns, as checkStationRoot finds one: a NITraces folder or the target of a NITraces link, a folder holding a
+// capture marker or a run-<uuid> folder holding NITraces) and outside the station root, which holds each run's station
+// markers, both as given and once links on its path are resolved; and not itself a link or anything but a file. The
+// staged file, and check-result's probe, are checked as files of their own too. It is written as a new file renamed
+// over that name, so a link put there meanwhile is replaced, never followed. These are checks of path names, not
+// locks: a folder swapped between the last check and the rename is not seen (#109). A refused --result writes nothing
+// and exits with its reason's code in RESULT_EXIT, the reason also on stderr: DIAdem runs the step without a console,
+// so the review names the reason from the code.
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { lstat, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, open, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { validInstant } from '../src/agent-contract.mjs';
 import {
-  addStationMarker, ConvertRefusal, convertRun, canonicalCandidates, describeLbaRun, insideCapturesRun, lbaZone, lbaZoneOfFile, isWithin, realpathOfExisting, removeStationMarker,
+  addStationMarker, ConvertRefusal, convertRun, canonicalCandidates, describeLbaRun, insideCapturesRun, lbaZone, lbaZoneOfFile, isWithin, realpathOfExisting, removeStationMarker, sameFile,
 } from '../src/convert.mjs';
 import { parseUtcOffset } from '../src/text-exports.mjs';
 
@@ -157,9 +160,11 @@ const refuse = (reason, refusal) => ({ reason, refusal });
  * canonical prefix of its folder), in any other LBA run or in the station root (each as given or once links are
  * resolved), in a folder that does not exist, or names a link or anything but a regular file, or is itself the target
  * of a `NITraces` link (lbaZoneOfFile of the result path, so a regular or new file named `NITraces` is no `NITraces`
- * folder). The reason is a key of RESULT_EXIT.
+ * folder). Each name in `siblings`, a file written beside the result (the writability probe, the result's staging
+ * file), is checked as a file of its own by that rule too, so a `NITraces` link that leads to it is refused (#109).
+ * The reason is a key of RESULT_EXIT.
  */
-export async function resultTarget(args) {
+export async function resultTarget(args, siblings = []) {
   const { values } = parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: false });
   if (typeof values.result !== 'string' || values.result === '') return refuse('missing', 'Give --result');
   const given = resolve(values.result);
@@ -202,61 +207,88 @@ export async function resultTarget(args) {
   const leaf = await lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
   if (leaf !== null && !leaf.isFile()) return refuse('not-file', 'Give --result as a new or regular file, not a link or a folder');
   // The result file itself too, so a NITraces link that leads to it, dangling or not, is refused, while its own name is
-  // no NITraces folder (#109).
-  const zone = await lbaZoneOfFile(given);
-  if (zone !== null) {
-    const why = zone.marker !== null ? `${zone.dir} holds ${zone.marker}` : describeLbaRun(zone);
-    return refuse('lba-run', `Give --result outside any LBA run folder (${why})`);
+  // no NITraces folder (#109); and each file written beside it.
+  for (const file of [given, ...siblings.map((name) => join(dirname(given), name))]) {
+    const zone = await lbaZoneOfFile(file);
+    if (zone !== null) {
+      const why = zone.marker !== null ? `${zone.dir} holds ${zone.marker}` : describeLbaRun(zone);
+      return refuse('lba-run', `Give --result outside any LBA run folder (${why})`);
+    }
   }
   return { path, folder };
 }
 
-const besideResult = ({ path, folder }) => join(folder, `.${basename(path)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+/** The name of a new file beside the --result in `args`, such as the writability probe or the result's staging file. */
+function besideName(args) {
+  const { values } = parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: false });
+  return `.${basename(resolve(String(values.result ?? '')))}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+}
 
-// check-result: a new file can be written beside the result; it is removed again.
-async function writable(target) {
-  const temp = besideResult(target);
+// check-result: a new file can be written at `probe`, beside the result; it is removed again.
+async function writable(probe) {
   try {
-    await writeFile(temp, '', { flag: 'wx' });
+    await writeFile(probe, '', { flag: 'wx' });
   } catch {
     return false;
   }
-  await rm(temp, { force: true });
+  await rm(probe, { force: true });
   return true;
 }
 
-// A new file beside the result, renamed over its name: a link at that name is replaced, never followed.
-async function writeResult(target, text) {
-  const { path } = target;
-  const temp = besideResult(target);
-  await writeFile(temp, text, { encoding: 'utf16le', flag: 'wx' });
+/**
+ * A new file `temp` beside the result, renamed over its name: a link at that name is replaced, never followed.
+ * `recheck` checks the result again once that file is written, immediately before the rename; when it refuses, or the
+ * result moved, nothing is published, and the file is removed while it is provably the one written here (sameFile).
+ * Resolves to whether the result was published (#109).
+ */
+async function writeResult({ path }, temp, text, recheck) {
+  let identity = null;
+  let published = false;
   try {
+    const handle = await open(temp, 'wx');
+    try {
+      identity = await handle.stat({ bigint: true }).catch(() => null);
+      await handle.writeFile(text, { encoding: 'utf16le' });
+    } finally {
+      await handle.close();
+    }
+    const now = await recheck();
+    if (now.refusal || now.path !== path) return false;
     await rename(temp, path);
-  } catch (error) {
-    await rm(temp, { force: true });
-    throw error;
+    published = true;
+    return true;
+  } finally {
+    if (!published && identity !== null && sameFile(identity, await lstat(temp, { bigint: true }).catch(() => null))) {
+      await rm(temp, { force: true });
+    }
   }
 }
 
 async function main(args) {
-  const target = await resultTarget(args);
+  // The file written beside the result, named once, is checked with it each time: as the writability probe of
+  // check-result, or as the step's staging file (#109).
+  const beside = besideName(args);
+  const target = await resultTarget(args, [beside]);
   if (target.refusal) {
     process.stderr.write(`${target.refusal}; nothing was saved.\n`);
     return RESULT_EXIT[target.reason];
   }
   if (parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: false }).positionals[0] === 'check-result') {
-    if (await writable(target)) return 0;
+    if (await writable(join(target.folder, beside))) return 0;
     process.stderr.write('Give --result in a folder where a file can be written; nothing was saved.\n');
     return RESULT_EXIT['not-writable'];
   }
   const [status, id, message] = await stationMarkerStep(args);
-  // The result's folder is checked again: one swapped for a link during the step gets no result.
-  const again = await resultTarget(args);
-  if (again.refusal || again.path !== target.path) {
+  const changed = () => {
     process.stderr.write(`The station marker step ended with ${status}, but --result changed during it, so no result was written.\n`);
     return RESULT_EXIT.changed;
-  }
-  await writeResult(target, `\uFEFF${status}\r\n${oneLine(id)}\r\n${oneLine(message)}\r\n`);
+  };
+  // The result's folder is checked again: one swapped for a link during the step gets no result, and so is one
+  // swapped while the result is staged, immediately before the rename.
+  const again = await resultTarget(args, [beside]);
+  if (again.refusal || again.path !== target.path) return changed();
+  const text = `\uFEFF${status}\r\n${oneLine(id)}\r\n${oneLine(message)}\r\n`;
+  if (!(await writeResult(target, join(target.folder, beside), text, () => resultTarget(args, [beside])))) return changed();
   return status === 'ok' ? 0 : 1;
 }
 

@@ -1328,3 +1328,65 @@ test('T-023 P4: a --result named NITraces, new or an existing regular file, is n
   assert.equal(refused.reason, 'lba-run', JSON.stringify(refused));
   assert.ok(refused.refusal.includes('the target of the trace inbox link'), refused.refusal);
 });
+
+test('T-023 P4: a file written beside --result, the staging file or the writability probe, that a NITraces link leads to is refused (#109)', async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-beside-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const documents = join(base, 'profile', 'Documents');
+  await mkdir(documents, { recursive: true });
+  const result = join(documents, 'result.txt');
+  const staging = `.result.txt.${process.pid}.0123456789ab.tmp`;
+  await symlink(join(documents, staging), join(base, 'profile', 'NITraces'), process.platform === 'win32' ? 'junction' : 'file');
+  assert.equal((await resultTarget([`--result=${result}`])).reason, undefined, 'the result alone is outside the link target');
+  const refused = await resultTarget([`--result=${result}`], [staging]);
+  assert.equal(refused.reason, 'lba-run', JSON.stringify(refused));
+  assert.ok(refused.refusal.includes('the target of the trace inbox link'), refused.refusal);
+  assert.equal((await resultTarget([`--result=${result}`], ['.result.txt.other.tmp'])).reason, undefined, 'another name beside it is accepted');
+});
+
+// A preload for tools/station-marker.mjs that, once its result's staging file is opened or written, makes the result's
+// folder LBA's: DRS_TEST_SWAP names the result, and either a folder to put a capture marker in or a NITraces link to make.
+const SWAP_WHILE_STAGED = `data:text/javascript,${encodeURIComponent(`
+import fsPromises from 'node:fs/promises';
+import { symlinkSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+const swap = JSON.parse(process.env.DRS_TEST_SWAP);
+const prefix = '.' + basename(swap.result) + '.';
+let done = false;
+for (const name of ['open', 'writeFile']) {
+  const original = fsPromises[name];
+  fsPromises[name] = async (path, ...rest) => {
+    const value = await original(path, ...rest);
+    const leaf = basename(String(path));
+    if (!done && leaf.startsWith(prefix) && leaf.endsWith('.tmp')) {
+      done = true;
+      if (swap.marker) writeFileSync(join(swap.marker, 'capture.json'), '{}');
+      else symlinkSync(swap.target, swap.link, swap.type);
+    }
+    return value;
+  };
+}
+syncBuiltinESMExports();
+`)}`;
+
+test('T-023 P4: a --result whose folder becomes LBA\'s while the result is staged is not published; the staged file is removed (#109)', async (t) => {
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-staged-')));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  for (const [what, folder, swapOf] of [
+    ['a capture marker put in its folder', 'marker-parent', (out) => ({ marker: out })],
+    ['a NITraces link made to its folder', 'link-parent', (out) => ({ target: out, link: join(dirname(out), 'NITraces'), type: kind })],
+  ]) {
+    const out = join(parent, folder, 'out');
+    await mkdir(out, { recursive: true });
+    const result = join(out, 'result.txt');
+    const child = spawnSync(process.execPath, ['--import', SWAP_WHILE_STAGED, TOOL, 'add', '--instant-ns=0', `--label-hex=${hex(what)}`,
+      '--run-folder', run.runDir, '--station-root', args.stationRoot, `--result=${result}`],
+    { encoding: 'utf8', env: { ...process.env, DRS_TEST_SWAP: JSON.stringify({ result, ...swapOf(out) }) } });
+    assert.equal(child.status, RESULT_EXIT.changed, `${what}: ${child.stderr}`);
+    assert.match(child.stderr, /^The station marker step ended with ok, but --result changed during it, so no result was written\.$/m, what);
+    assert.deepEqual((await readdir(out)).filter((name) => name !== 'capture.json'), [], `${what}: no result, and no staged file, is left`);
+  }
+});
