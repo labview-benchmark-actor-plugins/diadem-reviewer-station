@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, enclosingLbaRun, injectedDettSource, isNitracesName, isWithin, lbaZone, realpathOfExisting,
+  addStationMarker, checkStationRoot, convertRun, ConvertRefusal, enclosingLbaRun, injectedDettSource, isNitracesName, isWithin, lbaZone, lbaZoneOfFiles, realpathOfExisting,
 } from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
 import { workDir } from './helpers/work-dir.mjs';
@@ -679,21 +679,24 @@ test('T-014.5: lbaZone and enclosingLbaRun take the path only, so no observation
   assert.equal(pass.size, 0, 'a second argument is ignored');
 });
 
-// The fs/promises calls that fail with EACCES (#109): each rule [name, where, folder] denies `name` ('readdir', 'lstat'
-// or 'realpath') on the folder itself ('at') or on a path inside it ('in'), as a folder without permissions does.
+// The fs/promises calls that fail (#109): each rule [name, where, folder, code] denies `name` ('readdir', 'lstat' or
+// 'realpath') on the folder itself ('at') or on a path inside it ('in'), as a folder without permissions does, with
+// `code` (EACCES by default); deniedBy gives that code, or null for a call no rule denies.
 function deniedBy(rules, name, path) {
-  return rules.some(([fn, where, dir]) => {
+  const rule = rules.find(([fn, where, dir]) => {
     if (fn !== name) return false;
     const rel = relative(dir, path);
     return where === 'at' ? rel === '' : rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
   });
+  return rule === undefined ? null : rule[3] ?? 'EACCES';
 }
 
 const DENIED_CALLS = ['readdir', 'lstat', 'realpath'];
 
 /** withFsSpies spies that deny as `rules` say (deniedBy). */
 const denySpies = (rules) => Object.fromEntries(DENIED_CALLS.map((name) => [name, (path) => {
-  if (deniedBy(rules, name, path)) throw Object.assign(new Error(`${name} ${path} denied`), { code: 'EACCES', path });
+  const code = deniedBy(rules, name, path);
+  if (code !== null) throw Object.assign(new Error(`${name} ${path} denied`), { code, syscall: name, path });
 }]));
 
 // Preloaded into tools/check-report-target.mjs: the calls that DRS_TEST_DENY, JSON rules (deniedBy), deny fail.
@@ -706,7 +709,8 @@ const rules = JSON.parse(process.env.DRS_TEST_DENY);
 for (const name of ${JSON.stringify(DENIED_CALLS)}) {
   const original = fsPromises[name];
   fsPromises[name] = async (path, ...rest) => {
-    if (deniedBy(rules, name, String(path))) throw Object.assign(new Error(name + ' ' + path + ' denied'), { code: 'EACCES', path: String(path) });
+    const code = deniedBy(rules, name, String(path));
+    if (code !== null) throw Object.assign(new Error(name + ' ' + path + ' denied'), { code, syscall: name, path: String(path) });
     return original(path, ...rest);
   };
 }
@@ -739,10 +743,10 @@ const utf16Hex = (path) => Array.from({ length: path.length }, (_, i) => path.ch
 /** tools/check-report-target.mjs for a reports folder and the report's files in it. */
 const checkReport = (...paths) => spawnSync(process.execPath, [REPORT_TARGET, ...paths.map(utf16Hex)], { encoding: 'utf8' });
 
-/** tools/check-report-target.mjs for `path`, with the calls that `rules` deny failing (deniedBy). */
-function reportTarget(path, rules = []) {
-  const hex = Array.from({ length: path.length }, (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join('');
-  return spawnSync(process.execPath, [...(rules.length > 0 ? ['--import', DENY] : []), REPORT_TARGET, hex],
+/** tools/check-report-target.mjs for `paths` (a reports folder, then the report's files), with the calls that `rules` deny failing (deniedBy). */
+function reportTarget(paths, rules = []) {
+  const hex = (path) => Array.from({ length: path.length }, (_, i) => path.charCodeAt(i).toString(16).padStart(4, '0')).join('');
+  return spawnSync(process.execPath, [...(rules.length > 0 ? ['--import', DENY] : []), REPORT_TARGET, ...[paths].flat().map(hex)],
     { encoding: 'utf8', env: { ...process.env, DRS_TEST_DENY: JSON.stringify(rules) } });
 }
 
@@ -845,6 +849,37 @@ test('T-014.3: on Linux, a folder without permissions leaves a report target unv
   assert.equal(status(uuidRun), 3, 'a run-<uuid> folder that lists NITraces');
   assert.equal(await withMode(uuidRun, 0o400, () => status(uuidRun)), 3, 'listing only: NITraces is seen');
   assert.equal(await withMode(uuidRun, 0o100, () => status(uuidRun)), 4, 'traversal only: DRS cannot list it for NITraces');
+});
+
+test('T-014.3: EIO or ESTALE resolving a prefix (its lstat or realpath) leaves a report target unverified (exit 4), not an uncaught error (1); a later marked path is LBA-owned (exit 3) (#109)', async (t) => {
+  const base = tempTree(t, 'report-eio');
+  const run = join(base, 'elsewhere', 'run');
+  mkdirSync(run, { recursive: true });
+  const plain = join(base, 'plain');
+  const reports = join(plain, 'station', 'run', 'reports');
+  mkdirSync(reports, { recursive: true });
+  const marked = join(base, 'marked');
+  mkdirSync(marked);
+  writeFileSync(join(marked, 'capture.json'), '{}');
+  for (const code of ['EIO', 'ESTALE']) {
+    for (const call of ['lstat', 'realpath']) {
+      const label = `${code} on the ${call} of a prefix`;
+      const rules = [[call, 'at', plain, code]];
+      const zone = await withFsSpies(denySpies(rules), () => lbaZone(reports));
+      assert.equal(zone?.unverified, code, `${label}: ${JSON.stringify(zone)}`);
+      const alone = reportTarget(reports, rules);
+      assert.equal(alone.status, 4, `${label}: ${alone.stderr}`);
+      assert.match(alone.stderr, new RegExp(`cannot inspect .*: ${code}$`, 'm'), label);
+      const withMarked = reportTarget([reports, join(marked, 'report.pdf')], rules);
+      assert.equal(withMarked.status, 3, `${label}, with a later path in an LBA run: ${withMarked.stderr}`);
+      await withFsSpies(denySpies(rules), () => refusedRoot(join(plain, 'station'), run, `to resolve its links: ${code}`, label));
+      // The strict resolver, which resolves each prefix by its realpath, still reports the error itself.
+      if (call === 'realpath') await assert.rejects(withFsSpies(denySpies(rules), () => realpathOfExisting(reports)), { code }, `${label}: realpathOfExisting`);
+    }
+  }
+  // A programming error is no file-system finding: it is thrown, not taken for an unverified path.
+  const broken = new TypeError('not a file-system error');
+  await assert.rejects(withFsSpies({ lstat: (path) => { if (path === plain) throw broken; } }, () => lbaZone(reports)), broken);
 });
 
 test('T-014.5: a two-hop dangling NITraces junction is refused before creating its target (#108)', async (t) => {
@@ -986,6 +1021,31 @@ test('T-014.3: check-report-target checks the reports folder, the PDF and its pa
   assert.equal(counts.get(`readdir ${reports}`), 1, 'the reports folder is listed');
   assert.equal(counts.get(`lstat ${join(reports, 'capture.json')}`), 1, 'the reports folder is checked for a capture marker');
   assert.deepEqual(repeatedWithin(counts, base), [], 'no folder is listed, and no path observed, twice');
+});
+
+test('T-014.5: one decision makes each lstat, realpath, readlink and readdir on each exact path once, for a leaf named NITraces (a regular file or absent) and an ordinary one; the next decision makes them afresh (#109)', async (t) => {
+  const base = tempTree(t, 'leaf-once');
+  const reports = join(base, 'station', 'reports');
+  const empty = join(base, 'station', 'empty');
+  mkdirSync(reports, { recursive: true });
+  mkdirSync(empty);
+  writeFileSync(join(reports, 'NITraces'), 'an earlier report');
+  for (const [label, folder, leaf] of [
+    ['an existing regular file named NITraces', reports, join(reports, 'NITraces')],
+    ['an absent leaf named NITraces', empty, join(empty, 'NITraces')],
+    ['an ordinary leaf', reports, join(reports, 'report.pdf')],
+  ]) {
+    const counts = new Map();
+    const spies = Object.fromEntries(['lstat', 'realpath', 'readlink', 'readdir'].map((name) => [name, (path) => {
+      counts.set(`${name} ${path}`, (counts.get(`${name} ${path}`) ?? 0) + 1);
+    }]));
+    for (const decisions of [1, 2]) {
+      assert.equal(await withFsSpies(spies, () => lbaZoneOfFiles(folder, [leaf])), null, `${label}: allowed`);
+      assert.deepEqual([...counts].filter(([, times]) => times !== decisions), [],
+        `${label}: after ${decisions} decision(s), each call on each exact path was made ${decisions} time(s)`);
+    }
+    assert.equal(counts.get(`lstat ${leaf}`), 2, `${label}: the leaf is observed once in each decision`);
+  }
 });
 
 test('T-014.5: a dangling NITraces link cycle fails closed (#108)', async (t) => {
