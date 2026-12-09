@@ -377,10 +377,22 @@ async function runsOutsideCaptures(label, count) {
     const generated = await writeSyntheticRun(parent);
     const runDir = join(parent, 'runs', generated.runName);
     mkdirSync(dirname(runDir), { recursive: true });
-    renameSync(generated.runDir, runDir);
+    await renameRetrying(generated.runDir, runDir);
     runs.push({ ...generated, runDir });
   }
   return { parent, runs };
+}
+
+/** renameSync, retried for a short while on EPERM, EACCES or EBUSY: Windows may still hold the just-written folder open (#116). */
+async function renameRetrying(from, to) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return renameSync(from, to);
+    } catch (error) {
+      if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+      await new Promise((done) => setTimeout(done, 10 + attempt * 10));
+    }
+  }
 }
 
 test('T-014.4: a station root that is, or is inside, another LBA run folder (outside captures) is refused, and that run stays', async () => {

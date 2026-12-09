@@ -6,6 +6,15 @@ All notable changes to this repository are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Parallel station marker writers on Windows are refused `busy`, not `root-in-run` or a raw `EPERM`, while another
+  writer makes or removes `markers.station.json.lock` (#116): before the lock is held, `EBADF` on the lock path and
+  `EPERM` or `EBADF` on a path directly beneath it (such as `<lock>\resources.jsonl`) are waited out as `EPERM` on
+  the lock already was, and an `EPERM` open of the lock until the deadline with no lock to read is refused `busy`,
+  naming both causes it may have: another writer releasing its lock, or a folder that denies writes. Any other error
+  or path is refused as before.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added
