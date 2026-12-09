@@ -380,6 +380,29 @@ stderr and exits with a code from the table under
 Linux captures without trace files have no absence finding: both `capture.json.plane`
 and `capture.json.meta.plane` must equal `LINUX`. Missing or conflicting origin metadata
 does not receive this exemption, and any actual trace files are still checked normally.
+The review host's OS and foreign paths in metadata do not establish capture origin.
+
+LBA also opens the review without asking when the verdict is `warn` and `no-traces`
+is the only finding: another run without trace files. Each finding has an `id`, a `level`, the converter's refusal code as
+`reason` (or `null`), a one-sentence `message` and a one-sentence `fix`:
+
+| Finding `id` | Level | When |
+| --- | --- | --- |
+| `nitraces`, `dett-det`, `dett-txt`, `utc-offset`, `iotrace-export` | `fail` | Conversion refuses the run at that step of reading the traces. |
+| `utc-offset-expected` | `fail` | The DETT pair's UTC offset differs from `-ExpectUtcOffset` modulo 24 hours (`utc-offset-mismatch`). |
+| `dett-no-events`, `iotrace-no-calls` | `fail` | The trace has no events or calls. |
+| `dett-no-overlap`, `iotrace-no-overlap` | `fail` | The trace's span does not overlap the capture's. |
+| `trace-span-limit` | `fail` | The traces span so long a time that the converter refuses the `Uniform` group. |
+| `dett-before-start`, `dett-after-stop`, `iotrace-before-start`, `iotrace-after-stop` | `warn` | The trace extends more than 2 s before the capture start or after its stop. |
+| `iotrace-history-depth` | `warn` | The I/O Trace export holds exactly 1000 calls, NI I/O Trace's default Call history depth (NI I/O Trace help, Capture Options), and its first call is more than 2 s after the capture start, so earlier calls were probably dropped. Raise Call history depth before the next capture. |
+| `capture-span` | `warn` | `capture.json` gives no duration, so the timing was not checked. |
+| `dett-txt-missing` | `warn` | A `.det` without its `.txt` export. |
+| `iotrace-export-missing` | `warn` | A `.nitrace` without an `.xml` or `.csv` export. |
+| `no-traces` | `warn` | `NITraces` is absent or holds no trace file, unless both capture-origin fields confirm Linux. Never beside a `fail` finding. |
+
+The tests run `tools/check-traces.ps1` with LBA's command line on synthetic runs, on
+every platform with PowerShell, with a DIAdem stub whose detection would fail the case
+(T-024). Synthetic results are not native acceptance.
 
 ## Draft findings for LBA (Windows laptop)
 
@@ -433,29 +456,6 @@ Marker drafts are not preselected; timing and trace-check drafts are. Refusals
 write one sanitized line to stderr and no stdout. See
 [DRS-REQ-027](docs/requirements/srs.md#drs-req-027-read-only-finding-drafts-for-lba)
 and [ADR-0023](docs/architecture/adr/ADR-0023-findings-drafts-targets-and-fingerprints.md).
-The review host's OS and foreign paths in metadata do not establish capture origin.
-
-LBA also opens the review without asking when the verdict is `warn` and `no-traces`
-is the only finding: another run without trace files. Each finding has an `id`, a `level`, the converter's refusal code as
-`reason` (or `null`), a one-sentence `message` and a one-sentence `fix`:
-
-| Finding `id` | Level | When |
-| --- | --- | --- |
-| `nitraces`, `dett-det`, `dett-txt`, `utc-offset`, `iotrace-export` | `fail` | Conversion refuses the run at that step of reading the traces. |
-| `utc-offset-expected` | `fail` | The DETT pair's UTC offset differs from `-ExpectUtcOffset` modulo 24 hours (`utc-offset-mismatch`). |
-| `dett-no-events`, `iotrace-no-calls` | `fail` | The trace has no events or calls. |
-| `dett-no-overlap`, `iotrace-no-overlap` | `fail` | The trace's span does not overlap the capture's. |
-| `trace-span-limit` | `fail` | The traces span so long a time that the converter refuses the `Uniform` group. |
-| `dett-before-start`, `dett-after-stop`, `iotrace-before-start`, `iotrace-after-stop` | `warn` | The trace extends more than 2 s before the capture start or after its stop. |
-| `iotrace-history-depth` | `warn` | The I/O Trace export holds exactly 1000 calls, NI I/O Trace's default Call history depth (NI I/O Trace help, Capture Options), and its first call is more than 2 s after the capture start, so earlier calls were probably dropped. Raise Call history depth before the next capture. |
-| `capture-span` | `warn` | `capture.json` gives no duration, so the timing was not checked. |
-| `dett-txt-missing` | `warn` | A `.det` without its `.txt` export. |
-| `iotrace-export-missing` | `warn` | A `.nitrace` without an `.xml` or `.csv` export. |
-| `no-traces` | `warn` | `NITraces` is absent or holds no trace file, unless both capture-origin fields confirm Linux. Never beside a `fail` finding. |
-
-The tests run `tools/check-traces.ps1` with LBA's command line on synthetic runs, on
-every platform with PowerShell, with a DIAdem stub whose detection would fail the case
-(T-024). Synthetic results are not native acceptance.
 
 ## Open an ecosystem requirements snapshot in DIAdem VIEW
 
