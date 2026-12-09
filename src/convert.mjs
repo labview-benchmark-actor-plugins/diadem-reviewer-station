@@ -866,8 +866,8 @@ function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
 }
 
 // Windows refuses a rename onto a file that another rename is replacing at that moment; that is transient.
-// `check` runs right before each attempt, so the station root is checked again after every wait.
-async function renameReplacing(from, to, renameFile = rename, check = async () => {}) {
+// `check` runs right before each attempt, so the station root is checked again after every wait; every caller gives one.
+async function renameReplacing(from, to, renameFile, check) {
   for (let attempt = 0; ; attempt += 1) {
     await check();
     try {
@@ -1428,7 +1428,7 @@ export async function releaseLock({ lockPath, body }) {
 
 /**
  * The staged write-and-rename of a station marker: `check` runs right before the staging file is created and again
- * before the rename. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
+ * before each rename attempt. The staging file is created with an exclusive handle and its identity kept; on any failure, a refusal
  * included, it is removed only while the path still names that same file, else it is left and the error names it.
  * A swap between the check and the create is the known limit of ADR-0008 (DRS#22).
  */
@@ -1442,8 +1442,8 @@ async function writeStagedOwned(path, bytes, openFile, renameFile, check) {
     identity = typeof handle.stat === 'function' ? await handle.stat({ bigint: true }) : null;
     await handle.writeFile(bytes);
     await handle.close();
-    await check();
-    await renameReplacing(staging, path, renameFile);
+    // The check runs again right before each rename attempt, a retry after a transient refusal included.
+    await renameReplacing(staging, path, renameFile, check);
   } catch (error) {
     await handle.close().catch(() => {});
     if (sameFile(identity, await lstat(staging, { bigint: true }).catch(() => null))) {

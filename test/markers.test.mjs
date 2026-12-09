@@ -473,6 +473,47 @@ test('T-014.1: a station run folder swapped for a link into the run during the s
   assert.deepEqual(listing(run.runDir), before);
 });
 
+test('T-014.1: a station run folder swapped for a link into the run while the sidecar rename waits to retry is refused before the retry (#109)', async (t) => {
+  const { run, station, stationRunDir } = await runWithUserEvents();
+  mkdirSync(stationRunDir, { recursive: true });
+  const before = listing(run.runDir);
+  let linked = null;
+  const renames = [];
+  // The first rename is refused as Windows refuses one onto a file another rename is replacing (EBUSY), and the folder
+  // is swapped while the writer waits to retry: only a check right before the retry can refuse it.
+  const fs = {
+    open,
+    async rename(from, to) {
+      renames.push(to);
+      if (renames.length > 1) return rename(from, to);
+      linked = swapIntoRun(stationRunDir, run.runDir);
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, rename '${from}' -> '${to}'`), { code: 'EBUSY', syscall: 'rename' });
+    },
+  };
+  const outcome = addStationMarker({ runDir: run.runDir, stationRoot: station, instantMs: 1, label: 'retried', createdAt: CREATED_AT, fs });
+  if (!(await outcome.then(() => linked, () => linked))) {
+    t.skip('junctions cannot be made here');
+    return;
+  }
+  await assertRootInRun(outcome);
+  assert.equal(renames.length, 1, 'the rename is not retried through the link');
+  assert.deepEqual(listing(run.runDir), before);
+
+  // Control: refused once with EBUSY and nothing swapped, the retry saves the marker.
+  const control = await runWithUserEvents();
+  let refusedOnce = false;
+  const retrying = {
+    open,
+    async rename(from, to) {
+      if (refusedOnce) return rename(from, to);
+      refusedOnce = true;
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY', syscall: 'rename' });
+    },
+  };
+  await addStationMarker({ runDir: control.run.runDir, stationRoot: control.station, instantMs: 1, label: 'retried', createdAt: CREATED_AT, fs: retrying });
+  assert.deepEqual((await readStationMarkers(control.stationRunDir)).map((marker) => marker.label), ['retried']);
+});
+
 test('T-014.1: a station run folder swapped for a link into the run just before the staging open is refused, and no staging file is left in the run', async (t) => {
   const { run, station, stationRunDir } = await runWithUserEvents();
   mkdirSync(stationRunDir, { recursive: true });
