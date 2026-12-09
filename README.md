@@ -113,9 +113,11 @@ later, as CI runs.
   changing it, and refuses one that breaks these rules.
 - Station markers are written under an exclusive lock, `markers.station.json.lock` in the same folder, which holds
   the writer's pid, the time it was taken and a token. A writer that finds it waits about 2 s, then is refused with
-  `busy`. A lock path DRS cannot inspect (`EPERM` on it alone, as while another writer makes or removes its lock)
-  is waited for the same way, with nothing opened, and refused `busy` at the deadline; any other error in that check
-  is refused with `root-in-run` at once (#109). The lock is removed when the write ends, also on failure, but a
+  `busy`. A lock path DRS cannot inspect (`EPERM` on it alone, as while another writer makes or removes its lock,
+  or a real path Windows gives in `$Extend\$Deleted`, `DELETE-PENDING`, a lock being deleted) is waited for the
+  same way, with nothing opened, and refused `busy` at the deadline; any other error in that check is refused with
+  `root-in-run` at once (#109). DRS never takes a `$Extend\$Deleted` real path for absence: on any other path it is
+  unverified and refused. The lock is removed when the write ends, also on failure, but a
   writer that was killed leaves it behind,
   and no writer ever removes another's lock. If the lock's body cannot be written or closed, the lock is removed only
   when it is provably the file this writer created: the same file identity as its handle and a non-empty start of

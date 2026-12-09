@@ -15,6 +15,7 @@ import {
   addStationMarker, checkStationRoot, convertRun, ConvertRefusal, enclosingLbaRun, injectedDettSource, isNitracesName, isWithin, lbaZone, lbaZoneOfFiles, realpathOfExisting,
 } from '../src/convert.mjs';
 import { writeSyntheticRun } from '../src/synthetic-run.mjs';
+import { eachCase, PENDING_PRELOAD, withDeletePending } from './helpers/delete-pending.mjs';
 import { workDir } from './helpers/work-dir.mjs';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'drs-convert.mjs');
@@ -880,6 +881,102 @@ test('T-014.3: EIO or ESTALE resolving a prefix (its lstat or realpath) leaves a
   // A programming error is no file-system finding: it is thrown, not taken for an unverified path.
   const broken = new TypeError('not a file-system error');
   await assert.rejects(withFsSpies({ lstat: (path) => { if (path === plain) throw broken; } }, () => lbaZone(reports)), broken);
+});
+
+test('T-014.1 (e): DELETE-PENDING (a real path Windows gives in $Extend\\$Deleted) on run.tdms, its staging file, the station root or an ancestor folder is unverified and refused root-in-run, not taken for absence; nothing is published there (#109)', async (t) => {
+  const base = tempTree(t, 'pending-convert');
+  // The station root's ancestor is no ancestor of the run folder, which the converter resolves strictly.
+  const run = await writeSyntheticRun(join(base, 'lba'));
+  const parent = join(base, 'ordinary');
+  const station = join(parent, 'station');
+  const stationRun = join(station, run.runName);
+  const renamed = [];
+  const fs = { open: openAsync, rename: async (from, to) => { renamed.push(String(to)); return renameAsync(from, to); } };
+  const convert = () => convertRun({ runDir: run.runDir, stationRoot: station, dett: injectedDettSource(run.dettTrace), stagingName: 'stage.tmp', fs });
+  await convert();
+  const before = readFileSync(join(stationRun, 'run.tdms'));
+  await eachCase([
+    ['run.tdms', join(stationRun, 'run.tdms')],
+    ['its staging file', join(stationRun, 'stage.tmp')],
+    ['the station root', station],
+    ['an ancestor folder', parent],
+  ], async (label, path) => {
+    renamed.length = 0;
+    const { outcome, inspected } = await withDeletePending({ pending: (at) => at === path }, convert);
+    assert.ok(outcome instanceof ConvertRefusal && outcome.code === 'root-in-run', `${label}: expected root-in-run, got ${outcome}`);
+    assert.ok(outcome.message.includes('DELETE-PENDING'), `${label}: ${outcome.message}`);
+    assert.deepEqual(renamed, [], `${label}: nothing is published`);
+    assert.deepEqual(inspected, [], `${label}: nothing under $Extend is inspected`);
+    assert.deepEqual(readFileSync(join(stationRun, 'run.tdms')), before, `${label}: run.tdms stays`);
+    rmSync(join(stationRun, 'stage.tmp'), { force: true });
+  });
+});
+
+test('T-014.5 (e): DELETE-PENDING on --result or the file beside it is unverified: tools/station-marker.mjs refuses it as for an LBA run it cannot verify (#109)', async (t) => {
+  const base = tempTree(t, 'pending-result');
+  const documents = join(base, 'operator', 'Documents');
+  const run = join(base, 'elsewhere', ['run', '00000000-0000-4000-8000-000000000012'].join('-'));
+  const station = join(base, 'station');
+  for (const dir of [documents, run, station]) mkdirSync(dir, { recursive: true });
+  const { resultTarget, RESULT_EXIT } = await import('../tools/station-marker.mjs');
+  const result = join(documents, 'result.txt');
+  const beside = '.result.txt.1.0123456789ab.tmp';
+  writeFileSync(result, '');
+  writeFileSync(join(documents, beside), '');
+  const args = ['--run-folder', run, '--station-root', station, `--result=${result}`];
+  await eachCase([['--result', result], ['the file beside it', join(documents, beside)]], async (label, path) => {
+    const { outcome, inspected } = await withDeletePending({ pending: (at) => at === path }, () => resultTarget(args, [beside]));
+    assert.equal(outcome?.reason, 'lba-run', `${label}: ${JSON.stringify(outcome)}`);
+    assert.equal(RESULT_EXIT[outcome.reason], 66);
+    assert.match(JSON.stringify(outcome), /DELETE-PENDING/, label);
+    assert.deepEqual(inspected, [], `${label}: nothing under $Extend is inspected`);
+  });
+  assert.equal((await resultTarget(args, [beside])).reason, undefined, 'accepted once nothing is delete-pending');
+});
+
+test('T-014.3 (e): DELETE-PENDING on the reports folder, the report PDF or its partial file leaves the report target unverified (exit 4), with a later LBA-owned path LBA-owned (exit 3) (#109)', async (t) => {
+  const base = tempTree(t, 'pending-report');
+  const reports = join(base, 'plain', 'station', 'run', 'reports');
+  mkdirSync(reports, { recursive: true });
+  const pdf = join(reports, 'report.pdf');
+  const partial = join(reports, 'report.pdf.partial');
+  writeFileSync(pdf, '');
+  writeFileSync(partial, '');
+  const marked = join(base, 'marked');
+  mkdirSync(marked);
+  writeFileSync(join(marked, 'capture.json'), '{}');
+  const hex = (paths) => paths.map(utf16Hex);
+  const pendingReport = (pending, paths) => spawnSync(process.execPath, ['--import', PENDING_PRELOAD, REPORT_TARGET, ...hex(paths)],
+    { encoding: 'utf8', env: { ...process.env, DRS_TEST_PENDING: JSON.stringify(pending) } });
+  assert.equal(pendingReport([], [reports, pdf, partial]).status, 0, 'accepted while nothing is delete-pending');
+  await eachCase([['the reports folder', reports], ['the report PDF', pdf], ['its partial file', partial]], async (label, path) => {
+    const alone = pendingReport([path], [reports, pdf, partial]);
+    assert.equal(alone.status, 4, `${label}: ${alone.stderr}`);
+    assert.match(alone.stderr, /DELETE-PENDING/, label);
+    const withMarked = pendingReport([path], [reports, pdf, partial, join(marked, 'report.pdf')]);
+    assert.equal(withMarked.status, 3, `${label}, with a later path in an LBA run: ${withMarked.stderr}`);
+  });
+});
+
+test('T-014.5 (f) and (g): realpathOfExisting rejects a path whose real path is delete-pending with DELETE-PENDING, never returning or inspecting a path under $Extend, and lbaZone leaves it unverified (#109)', async (t) => {
+  const base = tempTree(t, 'pending-strict');
+  const folder = join(base, 'folder');
+  const file = join(folder, 'file.txt');
+  mkdirSync(folder);
+  writeFileSync(file, '');
+  await eachCase([
+    ['a file', file, file],
+    ['a path in a folder', folder, join(folder, 'child')],
+  ], async (label, pending, path) => {
+    const strict = await withDeletePending({ pending: (at) => at === pending }, () => realpathOfExisting(path));
+    assert.ok(strict.outcome instanceof Error, `${label}: rejected, not resolved to ${strict.outcome}`);
+    assert.equal(strict.outcome.code, 'DELETE-PENDING', `${label}: ${strict.outcome}`);
+    assert.deepEqual(strict.inspected, [], `${label}: nothing under $Extend is inspected`);
+    const zone = await withDeletePending({ pending: (at) => at === pending }, () => lbaZone(path));
+    assert.equal(zone.outcome?.unverified, 'DELETE-PENDING', `${label}: ${JSON.stringify(zone.outcome)}`);
+    assert.deepEqual(zone.inspected, [], `${label}: nothing under $Extend is inspected by lbaZone`);
+  });
+  assert.equal(await realpathOfExisting(file), file, 'resolved once nothing is delete-pending');
 });
 
 test('T-014.5: a two-hop dangling NITraces junction is refused before creating its target (#108)', async (t) => {

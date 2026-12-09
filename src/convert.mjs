@@ -25,7 +25,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, platform } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { dettLimits as resolveDettLimits, readDettFile } from './dett.mjs';
 import { correlate } from './correlate.mjs';
@@ -97,34 +97,57 @@ export function injectedVisaSource(calls, file = 'injected') {
   return async () => (calls ? { calls, file } : null);
 }
 
-/** The file-system calls one decision makes, looked up at call time so that tests can replace them. */
+/**
+ * The file-system calls one decision makes, and the platform the delete-pending rule applies on, looked up at call
+ * time (node:fs/promises and node:os) so that tests can replace them.
+ */
 const RAW_CALLS = {
   lstat: (path) => lstat(path),
   realpath: (path) => realpath(path),
   readlink: (path) => readlink(path),
   readdir: (path) => readdir(path),
+  platform: () => platform(),
 };
 
 /** An error that only says the path, or a folder on it, is not there; any other error leaves the path unverified. */
 const isAbsent = (error) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
 
 /**
- * True for the real path Windows gives a file deleted while realpath held it open: NTFS moves a file deleted with
- * POSIX semantics, as Node deletes, to `<volume>\$Extend\$Deleted` until its last handle closes. Its name is already
- * gone, so the path that was resolved no longer names it, as if it were absent; such as another writer's station
- * marker lock being released (#109).
+ * The code of a realpath whose result Windows gives under `<volume>\$Extend\$Deleted` (isDeletePending): an
+ * uncertainty, never evidence that the name resolved is absent (#109).
  */
-const deletedWhileOpen = (real) => process.platform === 'win32' && /^\$Extend\\\$Deleted\\/i.test(real.slice(parse(real).root.length));
+export const DELETE_PENDING = 'DELETE-PENDING';
+
+/**
+ * True, on Windows only, for a real path directly under `$Extend\$Deleted` at the root of the path returned: NTFS moves
+ * a file deleted with POSIX semantics, as Node deletes, there until its last handle closes. That says the file realpath
+ * opened is being deleted, not that the name resolved is gone, so the path stays unverified (#109).
+ */
+const isDeletePending = (real) => RAW_CALLS.platform() === 'win32' && typeof real === 'string'
+  && /^\$Extend\\\$Deleted\\/i.test(real.slice(parse(real).root.length));
+
+/**
+ * realpath of `path`, rejected with DELETE_PENDING (isDeletePending) rather than resolved to a path under `$Extend`,
+ * which is never inspected or returned, nor taken for absence (#109).
+ */
+async function checkedRealpath(path) {
+  const real = await RAW_CALLS.realpath(path);
+  if (!isDeletePending(real)) return real;
+  throw Object.assign(new Error(`realpath ${path}: Windows gives its real path in $Extend\\$Deleted, a file being deleted, so DRS cannot verify it (${DELETE_PENDING})`), {
+    code: DELETE_PENDING, syscall: 'realpath', path,
+  });
+}
 
 /**
  * The file-system call `op` (lstat, realpath, readlink or readdir) on the exact spelling `path`: within the decision
  * `pass`, made once, its result or error shared by every check of that decision (the resolution walk, the marker and
  * inbox lookups and the typing of a file leaf), and an error other than isAbsent recorded in `pass.uncertain` as
- * `{ op, path, code }`; without a pass, made directly (#109).
+ * `{ op, path, code }`, DELETE_PENDING included; without a pass, made directly. realpath is checkedRealpath (#109).
  */
 function raw(pass, op, path) {
-  if (!pass) return RAW_CALLS[op](path);
-  return once(pass, op, path, () => RAW_CALLS[op](path).catch((error) => {
+  const call = op === 'realpath' ? checkedRealpath : RAW_CALLS[op];
+  if (!pass) return call(path);
+  return once(pass, op, path, () => call(path).catch((error) => {
     if (!isAbsent(error)) pass.uncertain.push({ op, path, code: error?.code ?? String(error) });
     throw error;
   }));
@@ -159,8 +182,7 @@ async function resolveExistingPath(path, prefixes, pass) {
       }
       if (!info.isSymbolicLink()) {
         try {
-          const real = await raw(pass, 'realpath', next);
-          head = deletedWhileOpen(real) ? next : real;
+          head = await raw(pass, 'realpath', next);
         } catch (error) {
           if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
           head = next;
@@ -186,7 +208,7 @@ async function resolveExistingPath(path, prefixes, pass) {
       continue;
     }
     try {
-      head = await realpath(next);
+      head = await raw(undefined, 'realpath', next);
       continue;
     } catch (error) {
       if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
@@ -461,12 +483,13 @@ function fileLeafIsFolder(path, pass) {
  * Windows' UNKNOWN), rather than a programming error such as a TypeError or an ERR_* code, which is rethrown (#109).
  */
 const isFsError = (error) => error instanceof Error && typeof error.code === 'string'
-  && (/^E[A-Z0-9]+$/.test(error.code) || (error.code === 'UNKNOWN' && typeof error.syscall === 'string'));
+  && (/^E[A-Z0-9]+$/.test(error.code) || error.code === DELETE_PENDING || (error.code === 'UNKNOWN' && typeof error.syscall === 'string'));
 
 /**
  * canonicalCandidates, and `unverified`: null, or the finding for a path whose links DRS could not inspect (any error
  * the file system reports for a prefix's lstat, realpath or readlink other than ENOENT and ENOTDIR, such as EACCES,
- * EPERM, EIO or ESTALE) or could not resolve for a link cycle (ELOOP). Its unresolved part is kept as given, so the
+ * EPERM, EIO or ESTALE, or a real path Windows gives in `$Extend\$Deleted`, DELETE_PENDING) or could not resolve for a
+ * link cycle (ELOOP). Its unresolved part is kept as given, so the
  * folders above it are still checked, and the other paths of the decision too (#109). One walk resolves the path:
  * after each of its components the walk's head is the real path of that prefix, so every ancestor's canonical path,
  * and every intermediate link target, is a candidate without resolving each ancestor again from the root. Within the
@@ -485,7 +508,9 @@ async function resolveCandidates(path, pass) {
   } catch (error) {
     if (!isFsError(error)) throw error;
     const at = typeof error.path === 'string' ? error.path : path;
-    const why = error.code === 'ELOOP' ? `DRS cannot resolve the links of ${at}, which form a cycle` : `DRS cannot inspect ${at} to resolve its links`;
+    const why = error.code === 'ELOOP' ? `DRS cannot resolve the links of ${at}, which form a cycle`
+      : error.code === DELETE_PENDING ? `DRS cannot verify ${at}: Windows gives its real path in $Extend${'\\'}$Deleted, a file being deleted`
+        : `DRS cannot inspect ${at} to resolve its links`;
     unverified = { dir: dirname(at), marker: null, reason: `${why}: ${error.code}`, unverified: error.code };
   }
   return { candidates: [...candidates], unverified };
@@ -621,12 +646,14 @@ export async function checkStationRoot(stationRoot, runDir, outputs = []) {
 /**
  * checkStationRoot, as `{ root, lockUnverified }`. With `lock`, one of `outputs` that names a lock DRS does not hold
  * yet, the lock path's finding is decided once every path has been checked: when it is unverified, and every call that
- * failed in the whole check (pass.uncertain: operation, path and code) is an lstat, realpath, readlink or readdir of
- * the lock path itself (as given, or under its parent's real path) that gave EPERM, it is not refused but returned as
- * `lockUnverified`: on Windows, another writer's lock being created or removed gives EPERM there, so the lock may be
- * held or being released (#109). The caller must not create the lock until a check passes cleanly. A finding that
- * shows ownership, any other failed call (another code such as EACCES, a link cycle, or another path: inside the lock,
- * an ancestor, the sidecar), and any finding for another path, is refused as by checkStationRoot.
+ * failed in the whole check (pass.uncertain: operation, path and code) is a lock-only uncertainty (lockOnly) of the
+ * lock path itself (as given, or under its parent's real path): an lstat, realpath, readlink or readdir that gave
+ * EPERM, or a realpath that gave DELETE_PENDING. It is not refused but returned as `lockUnverified`: on Windows,
+ * another writer's lock being created or removed gives EPERM there, and a lock deleted while realpath holds it open
+ * resolves into `$Extend\$Deleted`, so the lock may be held or being released (#109). The caller must not create the
+ * lock until a check passes cleanly. A finding that shows ownership, any other failed call (another code such as
+ * EACCES, a link cycle, or another path: inside the lock, an ancestor, the sidecar, DELETE_PENDING there too), and any
+ * finding for another path, is refused as by checkStationRoot.
  */
 async function stationRootCheck(stationRoot, runDir, outputs, lock) {
   if (typeof stationRoot !== 'string' || stationRoot === '') refuse('no-station-root', 'give a station root (--station-root)');
@@ -676,13 +703,20 @@ async function stationRootCheck(stationRoot, runDir, outputs, lock) {
   }
   if (lockFinding === null) return { root: absolute, lockUnverified: null };
   const spellings = await lockSpellings(lockAt, pass);
-  const other = pass.uncertain.find(({ op, path, code }) => code !== 'EPERM' || !LOCK_CALLS.has(op) || !spellings.has(path));
+  const other = pass.uncertain.find((call) => !lockOnly(call, spellings));
   if (pass.uncertain.length > 0 && other === undefined) return { root: absolute, lockUnverified: lockFinding };
   return refuseZone(stationRoot, lockAt, lockFinding, other);
 }
 
 /** The lock path's own calls that may give EPERM while another writer creates or removes it (stationRootCheck). */
 const LOCK_CALLS = new Set(['lstat', 'realpath', 'readlink', 'readdir']);
+
+/**
+ * Whether the failed call `{ op, path, code }` is one a lock another writer creates or removes gives on one of the lock
+ * path's `spellings`: EPERM from LOCK_CALLS, or DELETE_PENDING from realpath (stationRootCheck, #109).
+ */
+const lockOnly = ({ op, path, code }, spellings) => spellings.has(path)
+  && ((code === 'EPERM' && LOCK_CALLS.has(op)) || (code === DELETE_PENDING && op === 'realpath'));
 
 /** Refuse `what`, which the station root `stationRoot` puts in or under the finding `run`; `other`: another failed call. */
 function refuseZone(stationRoot, what, run, other) {
@@ -1556,8 +1590,9 @@ async function removeIfOurs(path, identity, remove, check) {
  * The read, append and write run under an exclusive lock, `markers.station.json.lock` beside the sidecar, created
  * with `wx` and holding the writer's pid, time and token, so two writers never lose each other's marker. A lock
  * held by another writer is retried for `lockTimeoutMs`, then refused with code `busy`; it is never removed here,
- * even when stale (the README says how to clear one by hand). So is a lock path DRS may not inspect for EPERM alone
- * (another writer's lock being created or removed, on Windows): no lock is made until a check passes cleanly (#109).
+ * even when stale (the README says how to clear one by hand). So is a lock path DRS may not inspect for EPERM alone,
+ * or whose real path Windows gives in `$Extend\$Deleted` (DELETE_PENDING): another writer's lock being created or
+ * removed, on Windows. No lock is made until a check passes cleanly (#109).
  *
  * `whileLocked({ path, marker, markers })`, when given, runs once the sidecar is saved and before the lock is released,
  * so work that must see this marker set and no later one, such as converting the run again and publishing run.tdms
@@ -1611,9 +1646,10 @@ async function editStationMarkers({ runDir, stationRoot, lockTimeoutMs, fs, whil
   // The sidecar, its lock and its staging file (`files`) are checked by the rule of the root too, so a NITraces link
   // that leads to one of them, dangling or not, is refused before it is made (#109).
   const recheck = (...files) => checkStationRoot(stationRoot, runDir, [path, lockPath, ...files]);
-  // Before the lock is held, a check in which the only calls that failed are EPERM on the lock path itself refuses
-  // nothing: another writer's lock may be being created or removed (Windows). acquireLock then waits and checks again,
-  // and creates the lock only after a clean check (#109); any other finding is refused as by recheck.
+  // Before the lock is held, a check in which the only calls that failed are EPERM on the lock path itself, or
+  // DELETE_PENDING from its realpath, refuses nothing: another writer's lock may be being created or removed (Windows).
+  // acquireLock then waits and checks again, and creates the lock only after a clean check (#109); any other finding
+  // is refused as by recheck.
   const lockCheck = async () => (await stationRootCheck(stationRoot, runDir, [path, lockPath], lockPath)).lockUnverified;
   await lockCheck();
   await mkdir(stationRunDir, { recursive: true });
