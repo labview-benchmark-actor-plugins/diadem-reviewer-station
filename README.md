@@ -147,7 +147,9 @@ later, as CI runs.
   is kept for the run's next conversion, which merges the sidecar. `--result` is checked before any
   edit, again before the result is written, and once more after it is staged, immediately before the rename, which
   then publishes nothing and removes the staged file (71); the staged file and the writability probe beside
-  `--result` are checked as files too (#109). The step writes nothing and exits with the reason on stderr and
+  `--result` are checked as files too, each check as one decision. The rename is made only while the staged file is
+  still the one written: another file under its name, as in a folder replaced meanwhile, is neither published nor
+  removed (71) (#109). The step writes nothing and exits with the reason on stderr and
   as its exit code (`RESULT_EXIT`, which the review names, as DIAdem runs the step without a console) when it is
   missing (64), in the run folder (65), in any other LBA run (66: a `captures\run-*` folder, or a folder at or above it
   holding an LBA run file such as `capture.json`, found as for the station root) or in the station root (67), each as

@@ -493,7 +493,11 @@ async function resolveCandidates(path, pass) {
 
 /** `path`, its real path and every prefix visited while resolving it and its ancestors (LBA ADR-0102). */
 export async function canonicalCandidates(path) {
-  const { candidates, unverified } = await canonicalCandidatesOf(path);
+  return strictCandidates(path);
+}
+
+async function strictCandidates(path, pass) {
+  const { candidates, unverified } = await canonicalCandidatesOf(path, pass);
   if (unverified !== null) {
     throw Object.assign(new Error(`${unverified.reason} (${path})`), { code: unverified.unverified });
   }
@@ -533,6 +537,34 @@ export async function lbaZoneOfFiles(folder, files) {
   const zones = [await lbaZoneIn(folder, pass)];
   for (const file of files) zones.push(await lbaZoneIn(file, pass, true));
   return definiteFirst(zones);
+}
+
+/**
+ * One check of several paths as one decision, for a caller that checks a folder, the files it writes there and other
+ * paths together, such as tools/station-marker.mjs its --result: `body` gets lbaZone, lbaZoneOfFile,
+ * canonicalCandidates, realpathOfExisting, realpath and lstat that share one fresh pass (newPass), so the check makes
+ * each lstat, realpath, readlink and readdir on each exact path spelling once. They serve only until `body` settles, so
+ * a recheck, another call, observes afresh and reuses nothing (#109).
+ */
+export async function oneCheck(body) {
+  const pass = newPass();
+  let open = true;
+  const within = (call) => (...args) => {
+    if (!open) throw new Error('a check serves only within its own oneCheck call (#109)');
+    return call(...args);
+  };
+  try {
+    return await body({
+      lbaZone: within((path) => lbaZoneIn(path, pass)),
+      lbaZoneOfFile: within((path) => lbaZoneIn(path, pass, true)),
+      canonicalCandidates: within((path) => strictCandidates(path, pass)),
+      realpathOfExisting: within((path) => resolveExistingPath(path, new Set(), pass)),
+      realpath: within((path) => raw(pass, 'realpath', path)),
+      lstat: within((path) => raw(pass, 'lstat', path)),
+    });
+  } finally {
+    open = false;
+  }
 }
 
 /**

@@ -29,21 +29,23 @@
 // that LBA owns, as checkStationRoot finds one: a NITraces folder or the target of a NITraces link, a folder holding a
 // capture marker or a run-<uuid> folder holding NITraces) and outside the station root, which holds each run's station
 // markers, both as given and once links on its path are resolved; and not itself a link or anything but a file. The
-// staged file, and check-result's probe, are checked as files of their own too. It is written as a new file renamed
-// over that name, so a link put there meanwhile is replaced, never followed. These are checks of path names, not
+// staged file, and check-result's probe, are checked as files of their own too, each check as one decision (oneCheck),
+// which observes each folder once. It is written as a new file renamed over that name, so a link put there meanwhile is
+// replaced, never followed, and only while the staged file is still the one written: another file put under its name,
+// in a folder swapped meanwhile, is neither published nor removed. These are checks of path names, not
 // locks: a folder swapped between the last check and the rename is not seen (#109). A refused --result writes nothing
 // and exits with its reason's code in RESULT_EXIT, the reason also on stderr: DIAdem runs the step without a console,
 // so the review names the reason from the code.
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { lstat, open, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, open, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { validInstant } from '../src/agent-contract.mjs';
 import {
-  addStationMarker, ConvertRefusal, convertRun, canonicalCandidates, describeLbaRun, insideCapturesRun, lbaZone, lbaZoneOfFile, isWithin, realpathOfExisting, removeStationMarker, sameFile,
+  addStationMarker, ConvertRefusal, convertRun, describeLbaRun, insideCapturesRun, isWithin, oneCheck, removeStationMarker, sameFile,
 } from '../src/convert.mjs';
 import { parseUtcOffset } from '../src/text-exports.mjs';
 
@@ -171,51 +173,53 @@ export async function resultTarget(args, siblings = []) {
   const runFolder = typeof values['run-folder'] === 'string' && values['run-folder'] !== '' ? resolve(values['run-folder']) : null;
   const inRun = refuse('run-folder', 'Give --result outside the LBA run folder');
   if (runFolder !== null && isWithin(given, runFolder)) return inRun;
-  let folder;
-  try {
-    folder = await realpath(dirname(given));
-  } catch {
-    return refuse('no-folder', 'Give --result in a folder that exists');
-  }
-  const path = join(folder, basename(given));
-  const candidates = new Set([given, path, ...(await canonicalCandidates(dirname(given)))]);
-  // Every canonical prefix against the run folder as given and as resolved, so a link into the run folder and a second
-  // one that leads back out of it is refused too.
-  const runPaths = runFolder === null ? [] : [runFolder, await realpathOfExisting(runFolder)];
-  for (const candidate of candidates) {
-    if (runPaths.some((run) => isWithin(candidate, run))) return inRun;
-  }
-  // Any other run is LBA's too: found as checkStationRoot finds one, failing closed on a folder it cannot read.
-  for (const candidate of candidates) {
-    if (insideCapturesRun(candidate)) return refuse('lba-run', `Give --result outside any LBA run folder (${candidate} is in a captures\\run-* folder)`);
-  }
-  // The rule of checkStationRoot (lbaZone): every canonical prefix, and every inbox link found on any of them.
-  for (const dir of [dirname(given)]) {
-    const run = await lbaZone(dir);
+  // One check (oneCheck) for the folder, the result, the files beside it, the run folder and the station root, so the
+  // folders they share are observed once, and each call, a recheck too, observes afresh (#109).
+  return oneCheck(async (check) => {
+    let folder;
+    try {
+      folder = await check.realpath(dirname(given));
+    } catch {
+      return refuse('no-folder', 'Give --result in a folder that exists');
+    }
+    const path = join(folder, basename(given));
+    const candidates = new Set([given, path, ...(await check.canonicalCandidates(dirname(given)))]);
+    // Every canonical prefix against the run folder as given and as resolved, so a link into the run folder and a second
+    // one that leads back out of it is refused too.
+    const runPaths = runFolder === null ? [] : [runFolder, await check.realpathOfExisting(runFolder)];
+    for (const candidate of candidates) {
+      if (runPaths.some((run) => isWithin(candidate, run))) return inRun;
+    }
+    // Any other run is LBA's too: found as checkStationRoot finds one, failing closed on a folder it cannot read.
+    for (const candidate of candidates) {
+      if (insideCapturesRun(candidate)) return refuse('lba-run', `Give --result outside any LBA run folder (${candidate} is in a captures\\run-* folder)`);
+    }
+    // The rule of checkStationRoot (lbaZone): every canonical prefix, and every inbox link found on any of them.
+    const run = await check.lbaZone(dirname(given));
     if (run !== null) {
       const why = run.marker !== null ? `${run.dir} holds ${run.marker}` : describeLbaRun(run);
       return refuse('lba-run', `Give --result outside any LBA run folder (${why})`);
     }
-  }
-  const stationRoot = typeof values['station-root'] === 'string' && values['station-root'] !== '' ? resolve(values['station-root']) : null;
-  if (stationRoot !== null) {
-    const roots = [stationRoot, await realpathOfExisting(stationRoot)];
-    if ([given, path].some((candidate) => roots.some((root) => isWithin(candidate, root)))) {
-      return refuse('station-root', 'Give --result outside the station root, which holds the station markers of each run');
+    const stationRoot = typeof values['station-root'] === 'string' && values['station-root'] !== '' ? resolve(values['station-root']) : null;
+    if (stationRoot !== null) {
+      const roots = [stationRoot, await check.realpathOfExisting(stationRoot)];
+      if ([given, path].some((candidate) => roots.some((root) => isWithin(candidate, root)))) {
+        return refuse('station-root', 'Give --result outside the station root, which holds the station markers of each run');
+      }
     }
-  }
-  const leaf = await lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
-  if (leaf !== null && !leaf.isFile()) return refuse('not-file', 'Give --result as a new or regular file, not a link or a folder');
-  // The result file itself too, so a NITraces link that leads to it, dangling or not, is refused, while its own name is
-  // no NITraces folder (#109); and each file written beside it.
-  for (const file of [given, ...siblings.map((name) => join(dirname(given), name))]) {
-    const zone = await lbaZoneOfFile(file);
-    if (zone !== null) {
-      const why = zone.marker !== null ? `${zone.dir} holds ${zone.marker}` : describeLbaRun(zone);
-      return refuse('lba-run', `Give --result outside any LBA run folder (${why})`);
+    const leaf = await check.lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+    if (leaf !== null && !leaf.isFile()) return refuse('not-file', 'Give --result as a new or regular file, not a link or a folder');
+    // The result file itself too, so a NITraces link that leads to it, dangling or not, is refused, while its own name is
+    // no NITraces folder (#109); and each file written beside it.
+    for (const file of [given, ...siblings.map((name) => join(dirname(given), name))]) {
+      const zone = await check.lbaZoneOfFile(file);
+      if (zone !== null) {
+        const why = zone.marker !== null ? `${zone.dir} holds ${zone.marker}` : describeLbaRun(zone);
+        return refuse('lba-run', `Give --result outside any LBA run folder (${why})`);
+      }
     }
-  }
-  return { path, folder };
+    return { path, folder };
+  });
 }
 
 /** The name of a new file beside the --result in `args`, such as the writability probe or the result's staging file. */
@@ -237,9 +241,10 @@ async function writable(probe) {
 
 /**
  * A new file `temp` beside the result, renamed over its name: a link at that name is replaced, never followed.
- * `recheck` checks the result again once that file is written, immediately before the rename; when it refuses, or the
- * result moved, nothing is published, and the file is removed while it is provably the one written here (sameFile).
- * Resolves to whether the result was published (#109).
+ * `recheck` checks the result again once that file is written, immediately before the rename, and the file at `temp`
+ * must still be the one written here (sameFile), not another put under that name in a folder swapped meanwhile. When
+ * either fails, or the result moved, nothing is published, and the file is removed only while it is provably the one
+ * written here, so another file is left as it is. Resolves to whether the result was published (#109).
  */
 async function writeResult({ path }, temp, text, recheck) {
   let identity = null;
@@ -254,6 +259,7 @@ async function writeResult({ path }, temp, text, recheck) {
     }
     const now = await recheck();
     if (now.refusal || now.path !== path) return false;
+    if (!sameFile(identity, await lstat(temp, { bigint: true }).catch(() => null))) return false;
     await rename(temp, path);
     published = true;
     return true;

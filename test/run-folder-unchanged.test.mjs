@@ -1048,6 +1048,34 @@ test('T-014.5: one decision makes each lstat, realpath, readlink and readdir on 
   }
 });
 
+test('T-014.5: tools/station-marker.mjs checks --result, its folder, the file beside it, the run folder and the station root as one decision, making each lstat, realpath, readlink and readdir on each exact path once; a recheck makes them afresh (#109)', async (t) => {
+  const base = tempTree(t, 'result-once');
+  const documents = join(base, 'operator', 'Documents');
+  const run = join(base, 'elsewhere', ['run', '00000000-0000-4000-8000-000000000012'].join('-'));
+  const station = join(base, 'station');
+  for (const dir of [documents, run, station]) mkdirSync(dir, { recursive: true });
+  const { resultTarget } = await import('../tools/station-marker.mjs');
+  const args = ['--run-folder', run, '--station-root', station, `--result=${join(documents, 'result.txt')}`];
+  const counts = new Map();
+  const spies = Object.fromEntries(['lstat', 'realpath', 'readlink', 'readdir'].map((name) => [name, (path) => {
+    counts.set(`${name} ${path}`, (counts.get(`${name} ${path}`) ?? 0) + 1);
+  }]));
+  for (const checks of [1, 2]) {
+    const target = await withFsSpies(spies, () => resultTarget(args, ['.result.txt.1.0123456789ab.tmp']));
+    assert.equal(target.refusal, undefined, JSON.stringify(target));
+    assert.deepEqual([...counts].filter(([, times]) => times !== checks), [],
+      `after ${checks} check(s), each call on each exact path was made ${checks} time(s)`);
+  }
+  assert.equal(counts.get(`readdir ${documents}`), 2, 'the result folder is listed once in each check');
+  assert.equal(counts.get(`lstat ${join(documents, 'capture.json')}`), 2, 'and looked in for a capture marker once');
+  const { oneCheck } = await import('../src/convert.mjs');
+  let kept;
+  await oneCheck(async (check) => {
+    kept = check;
+  });
+  assert.throws(() => kept.lbaZone(documents), /only within its own oneCheck call/, 'a check is not reused once it has settled');
+});
+
 test('T-014.5: a dangling NITraces link cycle fails closed (#108)', async (t) => {
   const base = tempTree(t, 'cyclic-inbox');
   const first = join(base, 'first');

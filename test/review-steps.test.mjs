@@ -1390,3 +1390,50 @@ test('T-023 P4: a --result whose folder becomes LBA\'s while the result is stage
     assert.deepEqual((await readdir(out)).filter((name) => name !== 'capture.json'), [], `${what}: no result, and no staged file, is left`);
   }
 });
+
+// A preload for tools/station-marker.mjs that, once its result's staging file is written and closed, moves the result's
+// folder away and makes an ordinary folder in its place, holding another file under the staging file's name.
+const REPLACE_WHILE_STAGED = `data:text/javascript,${encodeURIComponent(`
+import fsPromises from 'node:fs/promises';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+const swap = JSON.parse(process.env.DRS_TEST_SWAP);
+const prefix = '.' + basename(swap.result) + '.';
+const open = fsPromises.open;
+fsPromises.open = async (path, ...rest) => {
+  const handle = await open(path, ...rest);
+  const leaf = basename(String(path));
+  if (leaf.startsWith(prefix) && leaf.endsWith('.tmp')) {
+    const close = handle.close.bind(handle);
+    handle.close = async () => {
+      await close();
+      renameSync(dirname(String(path)), swap.moved);
+      mkdirSync(dirname(String(path)));
+      writeFileSync(String(path), 'another file');
+    };
+  }
+  return handle;
+};
+syncBuiltinESMExports();
+`)}`;
+
+test('T-023 P4: another file under the staging file\'s name, in a --result folder replaced while the result is staged, is neither published nor removed (#109)', async (t) => {
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'drs-result-replaced-')));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const { run, args } = await agentFixture(parent);
+  const out = join(parent, 'out');
+  const moved = join(parent, 'moved');
+  await mkdir(out);
+  const result = join(out, 'result.txt');
+  const child = spawnSync(process.execPath, ['--import', REPLACE_WHILE_STAGED, TOOL, 'add', '--instant-ns=0', `--label-hex=${hex('replaced')}`,
+    '--run-folder', run.runDir, '--station-root', args.stationRoot, `--result=${result}`],
+  { encoding: 'utf8', env: { ...process.env, DRS_TEST_SWAP: JSON.stringify({ result, moved }) } });
+  assert.equal(child.status, RESULT_EXIT.changed, child.stderr);
+  assert.match(child.stderr, /^The station marker step ended with ok, but --result changed during it, so no result was written\.$/m);
+  const left = await readdir(out);
+  assert.equal(left.length, 1, `only the other file is in the new folder: ${left}`);
+  assert.match(left[0], /^\.result\.txt\..+\.tmp$/);
+  assert.equal(await readFile(join(out, left[0]), 'utf8'), 'another file', 'the other file is left as it was');
+  assert.ok(!(await readdir(moved)).includes('result.txt'), 'nothing is published in the moved folder either');
+});
