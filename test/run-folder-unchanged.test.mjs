@@ -934,6 +934,57 @@ test('T-014.5 (e): DELETE-PENDING on --result or the file beside it is unverifie
   assert.equal((await resultTarget(args, [beside])).reason, undefined, 'accepted once nothing is delete-pending');
 });
 
+const STATION_MARKER = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'station-marker.mjs');
+
+test('T-014.5: a path tools/station-marker.mjs cannot verify for --result (a prefix, the run folder, the station root, the leaf) is a refusal with that check\'s exit code, never exit 1; a definite earlier refusal wins and a programming error is thrown (#109)', async (t) => {
+  const base = tempTree(t, 'result-unverified');
+  const operator = join(base, 'operator');
+  const documents = join(operator, 'Documents');
+  const elsewhere = join(base, 'elsewhere');
+  const run = join(elsewhere, ['run', '00000000-0000-4000-8000-000000000013'].join('-'));
+  const station = join(base, 'station');
+  const marked = join(base, 'marked');
+  for (const dir of [documents, run, station, marked]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(marked, 'capture.json'), '{}');
+  const { resultTarget, RESULT_EXIT } = await import('../tools/station-marker.mjs');
+  const result = join(documents, 'result.txt');
+  const beside = '.result.txt.1.0123456789ab.tmp';
+  const argsFor = (path) => ['--run-folder', run, '--station-root', station, `--result=${path}`];
+  const checkResult = (path, rules) => spawnSync(process.execPath, ['--import', DENY, STATION_MARKER, 'check-result', ...argsFor(path)],
+    { encoding: 'utf8', env: { ...process.env, DRS_TEST_DENY: JSON.stringify(rules) } });
+
+  await eachCase([
+    ...['EIO', 'ESTALE'].map((code) => [`${code} on the lstat of a prefix`, result, [['lstat', 'at', operator, code]], 'lba-run', code]),
+    ['EIO resolving the run folder', result, [['lstat', 'at', elsewhere, 'EIO']], 'run-folder', 'EIO'],
+    ['ESTALE resolving the station root', result, [['lstat', 'at', station, 'ESTALE']], 'station-root', 'ESTALE'],
+    ['EIO on the lstat of the result itself', result, [['lstat', 'at', result, 'EIO']], 'not-file', 'EIO'],
+    // The checks keep their order: a refusal an earlier check gives for certain wins over a later one's uncertainty.
+    ['an LBA run before an unverified station root', join(marked, 'result.txt'), [['lstat', 'at', station, 'EIO']], 'lba-run', 'capture.json'],
+    ['the station root before an unverified result', join(station, 'result.txt'), [['lstat', 'at', join(station, 'result.txt'), 'EIO']], 'station-root', null],
+  ], async (label, path, rules, reason, names) => {
+    const target = await withFsSpies(denySpies(rules), () => resultTarget(argsFor(path), [beside]));
+    assert.equal(target?.reason, reason, `${label}: ${JSON.stringify(target)}`);
+    if (names !== null) assert.ok(target.refusal.includes(names), `${label}: ${target.refusal}`);
+    const child = checkResult(path, rules);
+    assert.equal(child.status, RESULT_EXIT[reason], `${label}: check-result exits ${child.status}: ${child.stderr}`);
+    assert.match(child.stderr, /; nothing was saved\.$/m, label);
+  });
+  assert.match((await withFsSpies(denySpies([['lstat', 'at', operator, 'EIO']]), () => resultTarget(argsFor(result), [beside]))).refusal,
+    /could not be verified outside any LBA run folder/);
+
+  const { outcome, inspected } = await withDeletePending({ pending: (at) => at === operator }, () => resultTarget(argsFor(result), [beside]));
+  assert.equal(outcome?.reason, 'lba-run', `DELETE-PENDING on a prefix: ${outcome}`);
+  assert.match(outcome.refusal, /DELETE-PENDING/);
+  assert.deepEqual(inspected, [], 'nothing under $Extend is inspected');
+
+  const broken = new TypeError('not a file-system error');
+  for (const at of [operator, station, result]) {
+    await assert.rejects(withFsSpies({ lstat: (path) => { if (path === at) throw broken; } }, () => resultTarget(argsFor(result), [beside])), broken,
+      `a programming error on the lstat of ${at} is thrown`);
+  }
+  assert.equal((await resultTarget(argsFor(result), [beside])).reason, undefined, 'accepted when every path can be inspected');
+});
+
 test('T-014.3 (e): DELETE-PENDING on the reports folder, the report PDF or its partial file leaves the report target unverified (exit 4), with a later LBA-owned path LBA-owned (exit 3) (#109)', async (t) => {
   const base = tempTree(t, 'pending-report');
   const reports = join(base, 'plain', 'station', 'run', 'reports');

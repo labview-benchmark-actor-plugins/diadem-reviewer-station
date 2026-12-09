@@ -35,7 +35,8 @@
 // in a folder swapped meanwhile, is neither published nor removed. These are checks of path names, not
 // locks: a folder swapped between the last check and the rename is not seen (#109). A refused --result writes nothing
 // and exits with its reason's code in RESULT_EXIT, the reason also on stderr: DIAdem runs the step without a console,
-// so the review names the reason from the code.
+// so the review names the reason from the code. A path the check cannot inspect (EIO, ESTALE, DELETE-PENDING and the
+// like) is refused too, with the reason of the check it leaves unverified, never failing with exit 1 (#109).
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -45,7 +46,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { validInstant } from '../src/agent-contract.mjs';
 import {
-  addStationMarker, ConvertRefusal, convertRun, describeLbaRun, insideCapturesRun, isWithin, oneCheck, removeStationMarker, sameFile,
+  addStationMarker, ConvertRefusal, convertRun, describeLbaRun, insideCapturesRun, isFsError, isWithin, oneCheck, removeStationMarker, sameFile,
 } from '../src/convert.mjs';
 import { parseUtcOffset } from '../src/text-exports.mjs';
 
@@ -164,6 +165,11 @@ const refuse = (reason, refusal) => ({ reason, refusal });
  * of a `NITraces` link (lbaZoneOfFile of the result path, so a regular or new file named `NITraces` is no `NITraces`
  * folder). Each name in `siblings`, a file written beside the result (the writability probe, the result's staging
  * file), is checked as a file of its own by that rule too, so a `NITraces` link that leads to it is refused (#109).
+ * A path one of these checks depends on that DRS cannot inspect (an error the file system gives other than ENOENT, such
+ * as EIO, ESTALE, EPERM or DELETE-PENDING, isFsError) is refused with that check's reason, as not verified: a prefix of
+ * the result's folder, or a file's or folder's LBA zone, lba-run; the run folder run-folder; the station root
+ * station-root; the result itself not-file. The checks keep their order, so a refusal an earlier one gives for certain
+ * wins; any other error, a programming error, is thrown (#109).
  * The reason is a key of RESULT_EXIT.
  */
 export async function resultTarget(args, siblings = []) {
@@ -179,47 +185,82 @@ export async function resultTarget(args, siblings = []) {
     let folder;
     try {
       folder = await check.realpath(dirname(given));
-    } catch {
+    } catch (error) {
+      if (!isFsError(error)) throw error;
       return refuse('no-folder', 'Give --result in a folder that exists');
     }
     const path = join(folder, basename(given));
-    const candidates = new Set([given, path, ...(await check.canonicalCandidates(dirname(given)))]);
+    // The candidates DRS could resolve are checked as below; a prefix it could not is an LBA run it cannot rule out.
+    const resolved = await check.candidatesOf(dirname(given));
+    const candidates = new Set([given, path, ...resolved.candidates]);
     // Every canonical prefix against the run folder as given and as resolved, so a link into the run folder and a second
     // one that leads back out of it is refused too.
-    const runPaths = runFolder === null ? [] : [runFolder, await check.realpathOfExisting(runFolder)];
+    const runReal = runFolder === null ? null : await settle(() => check.realpathOfExisting(runFolder));
+    const runPaths = runFolder === null ? [] : [runFolder, ...(runReal.error ? [] : [runReal.value])];
     for (const candidate of candidates) {
       if (runPaths.some((run) => isWithin(candidate, run))) return inRun;
+    }
+    if (runReal?.error) {
+      return refuse('run-folder', `Give --result where DRS can resolve the run folder: it could not be verified outside the LBA run folder (${unverifiable(runReal.error, runFolder)})`);
     }
     // Any other run is LBA's too: found as checkStationRoot finds one, failing closed on a folder it cannot read.
     for (const candidate of candidates) {
       if (insideCapturesRun(candidate)) return refuse('lba-run', `Give --result outside any LBA run folder (${candidate} is in a captures\\run-* folder)`);
     }
     // The rule of checkStationRoot (lbaZone): every canonical prefix, and every inbox link found on any of them.
-    const run = await check.lbaZone(dirname(given));
-    if (run !== null) {
-      const why = run.marker !== null ? `${run.dir} holds ${run.marker}` : describeLbaRun(run);
-      return refuse('lba-run', `Give --result outside any LBA run folder (${why})`);
-    }
+    const run = await settle(() => check.lbaZone(dirname(given)));
+    if (run.error) return unverifiedRun(unverifiable(run.error, dirname(given)));
+    if ((run.value ?? resolved.unverified) !== null) return lbaRunRefusal(run.value ?? resolved.unverified);
     const stationRoot = typeof values['station-root'] === 'string' && values['station-root'] !== '' ? resolve(values['station-root']) : null;
     if (stationRoot !== null) {
-      const roots = [stationRoot, await check.realpathOfExisting(stationRoot)];
+      const real = await settle(() => check.realpathOfExisting(stationRoot));
+      const roots = [stationRoot, ...(real.error ? [] : [real.value])];
       if ([given, path].some((candidate) => roots.some((root) => isWithin(candidate, root)))) {
         return refuse('station-root', 'Give --result outside the station root, which holds the station markers of each run');
       }
+      if (real.error) {
+        return refuse('station-root', `Give --result where DRS can resolve the station root: it could not be verified outside the station root (${unverifiable(real.error, stationRoot)})`);
+      }
     }
-    const leaf = await check.lstat(path).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
-    if (leaf !== null && !leaf.isFile()) return refuse('not-file', 'Give --result as a new or regular file, not a link or a folder');
+    const leaf = await settle(() => check.lstat(path));
+    if (leaf.error && leaf.error.code !== 'ENOENT') {
+      return refuse('not-file', `Give --result as a new or regular file: DRS could not tell what is there (${unverifiable(leaf.error, path)})`);
+    }
+    if (!leaf.error && !leaf.value.isFile()) return refuse('not-file', 'Give --result as a new or regular file, not a link or a folder');
     // The result file itself too, so a NITraces link that leads to it, dangling or not, is refused, while its own name is
     // no NITraces folder (#109); and each file written beside it.
     for (const file of [given, ...siblings.map((name) => join(dirname(given), name))]) {
-      const zone = await check.lbaZoneOfFile(file);
-      if (zone !== null) {
-        const why = zone.marker !== null ? `${zone.dir} holds ${zone.marker}` : describeLbaRun(zone);
-        return refuse('lba-run', `Give --result outside any LBA run folder (${why})`);
-      }
+      const zone = await settle(() => check.lbaZoneOfFile(file));
+      if (zone.error) return unverifiedRun(unverifiable(zone.error, file));
+      if (zone.value !== null) return lbaRunRefusal(zone.value);
     }
     return { path, folder };
   });
+}
+
+/**
+ * `{ value }` of `call()`, or `{ error }` when it fails with an error the file system gave (isFsError: EIO, ESTALE,
+ * EPERM, DELETE-PENDING and the like, a link cycle too), which leaves the check it serves unverified; any other error, a
+ * programming error, is thrown (#109).
+ */
+async function settle(call) {
+  try {
+    return { value: await call() };
+  } catch (error) {
+    if (!isFsError(error)) throw error;
+    return { error };
+  }
+}
+
+/** What DRS could not verify, for a refusal: the path and the error's code. */
+const unverifiable = (error, path) => `DRS cannot inspect ${typeof error.path === 'string' ? error.path : path}: ${error.code}`;
+
+const unverifiedRun = (why) => refuse('lba-run', `Give --result in a folder DRS can inspect: it could not be verified outside any LBA run folder (${why})`);
+
+/** The refusal for what lbaZone or lbaZoneOfFile found: an LBA run, or a path that DRS could not verify is outside one. */
+function lbaRunRefusal(zone) {
+  const why = zone.marker !== null ? `${zone.dir} holds ${zone.marker}` : describeLbaRun(zone);
+  return zone.unverified ? unverifiedRun(why) : refuse('lba-run', `Give --result outside any LBA run folder (${why})`);
 }
 
 /** The name of a new file beside the --result in `args`, such as the writability probe or the result's staging file. */

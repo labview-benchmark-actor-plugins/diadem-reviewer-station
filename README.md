@@ -156,7 +156,9 @@ later, as CI runs.
   missing (64), in the run folder (65), in any other LBA run (66: a `captures\run-*` folder, or a folder at or above it
   holding an LBA run file such as `capture.json`, found as for the station root) or in the station root (67), each as
   given or once links on its path are resolved, in a folder that does not exist (68), or is itself a link or a folder
-  (69). A `--result` that changed during the step gets no result (71), though the change may be saved. The codes are
+  (69); a path one of these checks cannot inspect (`EIO`, `ESTALE`, `DELETE-PENDING` and the like) is refused with that
+  check's code, never exit 1 (#109). A `--result` that changed during the step gets no result (71), though the change
+  may be saved. The codes are
   outside those Node.js exits with itself (1 to 14), so the review reports any other code after the step, such as 5 for
   a fatal V8 error, as a change that may have been saved, never as nothing saved (#78). The result is
   written as a new file renamed over that name, so it never writes through a link. `check-result`, with

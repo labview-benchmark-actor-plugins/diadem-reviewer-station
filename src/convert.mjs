@@ -482,7 +482,7 @@ function fileLeafIsFolder(path, pass) {
  * Whether `error` is one the file system reported for a call (EACCES, EPERM, EIO, ESTALE, ELOOP and the like, or
  * Windows' UNKNOWN), rather than a programming error such as a TypeError or an ERR_* code, which is rethrown (#109).
  */
-const isFsError = (error) => error instanceof Error && typeof error.code === 'string'
+export const isFsError = (error) => error instanceof Error && typeof error.code === 'string'
   && (/^E[A-Z0-9]+$/.test(error.code) || error.code === DELETE_PENDING || (error.code === 'UNKNOWN' && typeof error.syscall === 'string'));
 
 /**
@@ -567,9 +567,11 @@ export async function lbaZoneOfFiles(folder, files) {
 /**
  * One check of several paths as one decision, for a caller that checks a folder, the files it writes there and other
  * paths together, such as tools/station-marker.mjs its --result: `body` gets lbaZone, lbaZoneOfFile,
- * canonicalCandidates, realpathOfExisting, realpath and lstat that share one fresh pass (newPass), so the check makes
- * each lstat, realpath, readlink and readdir on each exact path spelling once. They serve only until `body` settles, so
- * a recheck, another call, observes afresh and reuses nothing (#109).
+ * canonicalCandidates, candidatesOf, realpathOfExisting, realpath and lstat that share one fresh pass (newPass), so the
+ * check makes each lstat, realpath, readlink and readdir on each exact path spelling once. candidatesOf gives
+ * `{ candidates, unverified }` (canonicalCandidatesOf) where canonicalCandidates throws for an unverified prefix, so a
+ * caller can still check the candidates it has and refuse the rest as unverified. They serve only until `body`
+ * settles, so a recheck, another call, observes afresh and reuses nothing (#109).
  */
 export async function oneCheck(body) {
   const pass = newPass();
@@ -583,6 +585,7 @@ export async function oneCheck(body) {
       lbaZone: within((path) => lbaZoneIn(path, pass)),
       lbaZoneOfFile: within((path) => lbaZoneIn(path, pass, true)),
       canonicalCandidates: within((path) => strictCandidates(path, pass)),
+      candidatesOf: within((path) => canonicalCandidatesOf(path, pass)),
       realpathOfExisting: within((path) => resolveExistingPath(path, new Set(), pass)),
       realpath: within((path) => raw(pass, 'realpath', path)),
       lstat: within((path) => raw(pass, 'lstat', path)),
