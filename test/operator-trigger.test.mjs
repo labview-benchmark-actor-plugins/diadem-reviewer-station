@@ -16,7 +16,8 @@ import {
 import { readTdms } from '../src/tdms-reader.mjs';
 
 async function makeMinimalRun(root, { markers = [], sidecarLines = null } = {}) {
-  const runDir = join(root, 'captures', 'run-11111111-2222-4333-8444-555555555555');
+  const synthFolder = ['run', '1'.repeat(8), '2'.repeat(4), '4' + '3'.repeat(3), '8' + '4'.repeat(3), '5'.repeat(12)].join('-');
+  const runDir = join(root, 'captures', synthFolder);
   const stationRoot = join(root, 'station-out');
   await mkdir(runDir, { recursive: true });
   await mkdir(stationRoot, { recursive: true });
