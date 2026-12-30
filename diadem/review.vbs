@@ -450,7 +450,7 @@ Sub DrsBuildReview(tdms)
   If Not DrsHasUserCommand(View.Events.OnContextMenuPointSelected, "DrsReviewMenuSelected") Then
     Call AddUserCommandToEvent("View.Events.OnContextMenuPointSelected", "DrsReviewMenuSelected")
   End If
-  sheet.Cursor.X1 = xMin
+  sheet.Cursor.X1 = DrsInitialCursorX(groups, xMin, xMax, xMin)
   Call DrsCursorChanged(sheet.Cursor)
   ' The E6 timing starts here, before any step (diadem/time-steps.vbs).
   DrsReviewOpenX = sheet.Cursor.X1
@@ -898,8 +898,62 @@ Function DrsStepFrame(direction)
   DrsStepFrame = DrsStepTo(sheet, "frame", row, Empty, x, direction & " written frame")
 End Function
 
+Function DrsIsOperatorTriggerCols(cols, row)
+  Dim kindText, labelText
+  DrsIsOperatorTriggerCols = False
+  kindText = LCase(Trim(DrsText(cols("Kind"), row, "")))
+  If kindText = "operator-trigger" Then
+    DrsIsOperatorTriggerCols = True
+    Exit Function
+  End If
+  If kindText = "dett-user-event" Then
+    labelText = UCase(Trim(DrsText(cols("Label"), row, "")))
+    If Left(labelText, 15) = "OPERATOR_START|" Or labelText = "OPERATOR_START" _
+       Or Left(labelText, 14) = "OPERATOR_STOP|" Or labelText = "OPERATOR_STOP" Then
+      DrsIsOperatorTriggerCols = True
+    End If
+  End If
+End Function
+
+Function DrsIsOperatorStartCols(cols, row)
+  Dim labelText, idText
+  DrsIsOperatorStartCols = False
+  If Not DrsIsOperatorTriggerCols(cols, row) Then Exit Function
+  labelText = UCase(Trim(DrsText(cols("Label"), row, "")))
+  idText = LCase(Trim(DrsText(cols("Id"), row, "")))
+  If Left(labelText, 14) = "OPERATOR_STOP|" Or labelText = "OPERATOR_STOP" Or Left(idText, 8) = "op-stop-" Then Exit Function
+  DrsIsOperatorStartCols = True
+End Function
+
+Function DrsInitialCursorX(groups, xMin, xMax, defaultX)
+  Dim mCols, times, i, t, fallbackX
+  DrsInitialCursorX = defaultX
+  If Not groups.Exists("Markers") Then Exit Function
+  Set mCols = groups("Markers").Channels
+  Set times = mCols("Time_s")
+  If times.Size = 0 Then Exit Function
+  fallbackX = Empty
+  For i = 1 To times.Size
+    t = times.Values(i)
+    If DrsIsValue(t) Then
+      If t >= xMin And t <= xMax Then
+        If DrsIsOperatorStartCols(mCols, i) Then
+          DrsInitialCursorX = t
+          Exit Function
+        End If
+        If IsEmpty(fallbackX) And DrsIsOperatorTriggerCols(mCols, i) Then fallbackX = t
+      End If
+    End If
+  Next
+  If Not IsEmpty(fallbackX) Then DrsInitialCursorX = fallbackX
+End Function
+
 Function DrsStepMarker(direction)
   DrsStepMarker = DrsStepEvent(direction, "marker", "Markers", "marker", Empty, Empty)
+End Function
+
+Function DrsStepTrigger(direction)
+  DrsStepTrigger = DrsStepEvent(direction, "trigger", "Markers", "operator trigger", Empty, Empty)
 End Function
 
 Function DrsStepGap(direction)
@@ -1084,6 +1138,9 @@ Function DrsStepListFor(key, kind, cols, times, a, b)
         If IsArray(firstBlock) Then v = firstBlock(LBound(firstBlock) + row - 1) Else v = c1.Values(row)
         matched = DrsFirstMatches(kind, v, a)
       End If
+      If matched And kind = "trigger" Then
+        matched = DrsIsOperatorTriggerCols(cols, row)
+      End If
       If matched And kind = "dett" Then
         If Not IsEmpty(b) Then
           If IsArray(viBlock) Then v = "" & viBlock(LBound(viBlock) + row - 1) Else v = DrsText(c2, row, Null)
@@ -1256,6 +1313,7 @@ Function DrsMenuEntries(sheet)
   entries = Array(Array("First written frame", "frame:first"), Array("Previous written frame", "frame:previous"), _
     Array("Next written frame", "frame:next"), Array("Last written frame", "frame:last"), _
     Array("Previous marker", "marker:previous"), Array("Next marker", "marker:next"), _
+    Array("Previous operator trigger", "trigger:previous"), Array("Next operator trigger", "trigger:next"), _
     Array("Previous gap", "gap:previous"), Array("Next gap", "gap:next"), _
     Array("Previous DETT event of a type or VI...", "dett:previous"), Array("Next DETT event of a type or VI...", "dett:next"), _
     Array("Previous VISA call slower than...", "visa:previous"), Array("Next VISA call slower than...", "visa:next"), _
@@ -1316,6 +1374,8 @@ Sub DrsReviewMenuRun(sheet, tag)
       Call DrsStepFrame(arg)
     Case "marker"
       Call DrsStepMarker(arg)
+    Case "trigger"
+      Call DrsStepTrigger(arg)
     Case "gap"
       Call DrsStepGap(arg)
     Case "dett"
