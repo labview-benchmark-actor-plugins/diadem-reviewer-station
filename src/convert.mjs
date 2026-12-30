@@ -284,7 +284,10 @@ export const isWithin = (child, parent) => {
 };
 
 /** The files of a capture that LBA writes into a run folder; a folder holding any of them is a run, whatever its name or place. */
-export const CAPTURE_MARKERS = Object.freeze(['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json']);
+export const OPERATOR_TRIGGERS_FILE = 'operator-triggers.jsonl';
+export const OPERATOR_TRIGGER_KIND = 'operator-trigger';
+const OPERATOR_TRIGGER_SCHEMAS = new Set(['mprr/operator-trigger@1', 'labview-benchmark-actor/operator-trigger@1']);
+export const CAPTURE_MARKERS = Object.freeze(['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', OPERATOR_TRIGGERS_FILE]);
 /**
  * What LBA writes into a run folder. `NITraces` alone marks a run only in a folder named `run-<uuid>`: the trace
  * inbox `%USERPROFILE%\NITraces` does not make the profile a run (#108; LBA ADR-0102).
@@ -824,6 +827,11 @@ async function listSourceInputs(runPath, readLimits) {
   for (const name of SOURCE_INPUTS) {
     const path = join(runPath, name);
     inputs.push({ name, path, info: await statOrAbsent(path), bound: Infinity, xml: false });
+  }
+  const opTrigPath = join(runPath, OPERATOR_TRIGGERS_FILE);
+  const opTrigInfo = await statOrAbsent(opTrigPath);
+  if (opTrigInfo !== null) {
+    inputs.push({ name: OPERATOR_TRIGGERS_FILE, path: opTrigPath, info: opTrigInfo, bound: TEXT_EXPORT_MAX_MIB * MIB, xml: false });
   }
   const nitracesDir = join(runPath, NITRACES_DIR);
   const folder = await statOrAbsent(nitracesDir);
@@ -1416,20 +1424,62 @@ const isDettUserEvent = (e) => typeof e?.event === 'string' && e.event.trim().to
  * The Markers group (ADR-0008): capture.json markers[], the DETT User Defined events and the station markers, one
  * row each, in time order; equal times keep that source order. A field a marker lacks is empty or NaN.
  */
-function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
+export function parseOperatorTriggersText(textValue, path) {
+  if (textValue === null) return [];
+  const endsWithLf = textValue.endsWith('\n');
+  const lines = textValue.split('\n');
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed === '') continue;
+    const where = `${path}:${i + 1}`;
+    let rec;
+    try {
+      rec = JSON.parse(trimmed);
+    } catch {
+      if (!endsWithLf && i === lines.length - 1) continue;
+      refuse('bad-input', `${where} is not valid JSON`);
+    }
+    if (rec === null || typeof rec !== 'object' || Array.isArray(rec)) refuse('bad-input', `${where} is not an object`);
+    if (typeof rec.schema !== 'string' || !OPERATOR_TRIGGER_SCHEMAS.has(rec.schema)) {
+      refuse('unknown-schema', `${where} has schema ${JSON.stringify(rec.schema)}`);
+    }
+    if (rec.kind !== OPERATOR_TRIGGER_KIND) refuse('bad-input', `${where} has kind ${JSON.stringify(rec.kind)}; expected ${OPERATOR_TRIGGER_KIND}`);
+    if (typeof rec.id !== 'string' || rec.id.trim() === '' || rec.id.length > 80) {
+      refuse('bad-input', `${where} needs a non-empty string id of at most 80 characters`);
+    }
+    if (!finite(rec.epochMs)) refuse('bad-input', `${where} has no finite epochMs`);
+    if (typeof rec.label !== 'string' || [...rec.label].length > MARKER_LABEL_MAX) {
+      refuse('bad-input', `${where} needs a label of at most ${MARKER_LABEL_MAX} characters`);
+    }
+    if (/[\uD800-\uDFFF]/.test(rec.label)) refuse('label-unreadable', UNREADABLE_LABEL);
+    if (!isIsoDateTime(rec.emittedAtUtc)) refuse('bad-input', `${where} needs emittedAtUtc as an ISO 8601 date and time`);
+    if (!seen.has(rec.id)) {
+      seen.add(rec.id);
+      out.push(rec);
+    }
+  }
+  return out;
+}
+
+function markersGroup(capture, t0Ns, dettSource, stationMarkers, operatorTriggers = []) {
   const markers = Array.isArray(capture.markers) ? capture.markers : [];
   const lacking = { frameIndex: Number.NaN, grabDeltaMs: Number.NaN, grabAdmitted: Number.NaN, sourceKind: '', sourceSampleMs: Number.NaN };
   const onLbaAxis = (instantMs) => {
     const timeNs = t0Ns + BigInt(Math.round(instantMs * 1e6));
     return { timeS: timeSeconds(timeNs, t0Ns), timeNs };
   };
+  const seenIds = new Set();
   const rows = markers.map((m, i) => {
     if (m === null || typeof m !== 'object' || !finite(m.instantMs)) refuse('bad-input', `capture.json markers[${i}] has no finite instantMs`);
     const grab = m.imageGrab && typeof m.imageGrab === 'object' ? m.imageGrab : {};
     const source = m.source && typeof m.source === 'object' ? m.source : {};
+    const id = typeof m.id === 'string' ? m.id : '';
+    if (id !== '') seenIds.add(id);
     return {
       ...onLbaAxis(m.instantMs),
-      id: typeof m.id === 'string' ? m.id : '',
+      id,
       kind: typeof m.kind === 'string' ? m.kind : '',
       label: typeof m.label === 'string' ? m.label : '',
       frameIndex: numberOrNaN(m.frameIndex),
@@ -1439,6 +1489,21 @@ function markersGroup(capture, t0Ns, dettSource, stationMarkers) {
       sourceSampleMs: numberOrNaN(source.sampleMs),
     };
   });
+  for (const t of operatorTriggers) {
+    if (seenIds.has(t.id)) continue;
+    seenIds.add(t.id);
+    rows.push({
+      ...onLbaAxis(t.epochMs - capture.startMs),
+      id: t.id,
+      kind: OPERATOR_TRIGGER_KIND,
+      label: t.label,
+      frameIndex: Number.NaN,
+      grabDeltaMs: Number.NaN,
+      grabAdmitted: Number.NaN,
+      sourceKind: typeof t.sourceKind === 'string' ? t.sourceKind : '',
+      sourceSampleMs: t.epochMs,
+    });
+  }
   const events = Array.isArray(dettSource?.trace?.events) ? dettSource.trace.events : [];
   for (const e of events.filter(isDettUserEvent)) {
     const { timeS, timeNs } = usInstant(e.epochUs, t0Ns);
@@ -1803,7 +1868,9 @@ export async function convertRun({ runDir, stationRoot, dett, dettLimits = {}, v
   const firstFrameS = frames.channels[0].values.length > 0 ? frames.channels[0].values[0] : 0;
   const dettEvents = dettGroup(dettSource, t0Ns, firstFrameS);
   const visaCalls = visaGroup(visaSource, t0Ns, firstFrameS);
-  const markers = markersGroup(capture, t0Ns, dettSource, await readStationMarkers(join(root, lbaRun)));
+  const opTriggersText = await readText(join(runPath, OPERATOR_TRIGGERS_FILE));
+  const opTriggers = parseOperatorTriggersText(opTriggersText, OPERATOR_TRIGGERS_FILE);
+  const markers = markersGroup(capture, t0Ns, dettSource, await readStationMarkers(join(root, lbaRun)), opTriggers);
   const values = (group, name) => group.channels.find((c) => c.name === name).values;
   const correlation = correlate(
     values(frames, 'Time').map((timeNs, i) => ({
